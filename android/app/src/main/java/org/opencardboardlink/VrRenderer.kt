@@ -1,11 +1,11 @@
 package org.opencardboardlink
 
 import android.graphics.*
+import android.view.Surface
 import android.opengl.GLES20.*
 import android.opengl.GLSurfaceView
 import android.opengl.GLUtils
 import android.opengl.Matrix
-import android.os.SystemClock
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -13,27 +13,28 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
 private const val RADIUS = 2.5f
-private const val W = 0.9f
-private const val H = 0.45f
-private const val DWELL_MS = 1500L
+const val APP_WIDTH = 1280
+const val APP_HEIGHT = 720
+private const val EXTERNAL = 0x8D65 // GL_TEXTURE_EXTERNAL_OES
 
-class VrRenderer(private val tracked: Boolean, private val exit: () -> Unit) : GLSurfaceView.Renderer {
+class Menu(val labels: List<String>, val selected: Int, val status: String)
+
+class VrRenderer(private val surfaceReady: (Surface) -> Unit) : GLSurfaceView.Renderer {
     /** Latest head view matrix. Replaced (never mutated) by the sensor thread. */
     @Volatile var head: FloatArray? = null
+    @Volatile var menu = Menu(emptyList(), 0, "")
+    @Volatile var showApp = false
     @Volatile private var recenterRequested = true
     fun recenter() { recenterRequested = true }
 
-    private class Panel(val label: String, val yaw: Float, val y: Float = 0f) { var texture = 0 }
-    private val options = listOf(Panel("Apps", -36f), Panel("PC VR", -12f), Panel("Settings", 12f), Panel("Exit", 36f))
-    private val status = Panel(if (tracked) "OpenCardboardLink" else "No motion sensor", 0f, 0.6f)
-
     private var program = 0
+    private var appProgram = 0
+    private var appTexture = 0
+    private var frames: SurfaceTexture? = null
+    private val labels = HashMap<String, Int>()
     private var width = 1
     private var height = 1
     private var yawOffset = 0f
-    private var gazed: Panel? = null
-    private var gazeStart = 0L
-    private var fired = false
 
     private fun buffer(v: FloatArray): FloatBuffer = ByteBuffer.allocateDirect(v.size * 4)
         .order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(v); position(0) }
@@ -47,14 +48,27 @@ class VrRenderer(private val tracked: Boolean, private val exit: () -> Unit) : G
     private val quad = buffer(floatArrayOf(
         -.5f, -.5f, 0f, 0f, 1f,  .5f, -.5f, 0f, 1f, 1f,
         -.5f, .5f, 0f, 0f, 0f,   .5f, .5f, 0f, 1f, 0f))
-    private val dot = buffer(floatArrayOf(0f, 0f, -1f, 0f, 0f))
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-        program = glCreateProgram()
+        labels.clear()
+        program = link("", "sampler2D")
+        appProgram = link("#extension GL_OES_EGL_image_external : require\n", "samplerExternalOES")
+        val id = IntArray(1)
+        glGenTextures(1, id, 0)
+        appTexture = id[0]
+        glBindTexture(EXTERNAL, appTexture)
+        glTexParameteri(EXTERNAL, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+        glTexParameteri(EXTERNAL, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+        frames = SurfaceTexture(appTexture).apply { setDefaultBufferSize(APP_WIDTH, APP_HEIGHT) }
+        surfaceReady(Surface(frames))
+    }
+
+    private fun link(header: String, sampler: String): Int {
+        val id = glCreateProgram()
         listOf(
             GL_VERTEX_SHADER to "uniform mat4 m; attribute vec3 p; attribute vec2 t; varying vec2 uv;" +
-                "void main(){ uv=t; gl_Position=m*vec4(p,1.0); gl_PointSize=8.0; }",
-            GL_FRAGMENT_SHADER to "precision mediump float; uniform sampler2D s; uniform vec4 c; uniform float tex; varying vec2 uv;" +
+                "void main(){ uv=t; gl_Position=m*vec4(p,1.0); }",
+            GL_FRAGMENT_SHADER to header + "precision mediump float; uniform $sampler s; uniform vec4 c; uniform float tex; varying vec2 uv;" +
                 "void main(){ gl_FragColor = tex > 0.5 ? texture2D(s,uv)*c : c; }"
         ).forEach { (type, source) ->
             val shader = glCreateShader(type)
@@ -63,15 +77,15 @@ class VrRenderer(private val tracked: Boolean, private val exit: () -> Unit) : G
             val ok = IntArray(1)
             glGetShaderiv(shader, GL_COMPILE_STATUS, ok, 0)
             check(ok[0] != 0) { glGetShaderInfoLog(shader) }
-            glAttachShader(program, shader)
+            glAttachShader(id, shader)
         }
-        glBindAttribLocation(program, 0, "p")
-        glBindAttribLocation(program, 1, "t")
-        glLinkProgram(program)
+        glBindAttribLocation(id, 0, "p")
+        glBindAttribLocation(id, 1, "t")
+        glLinkProgram(id)
         val linked = IntArray(1)
-        glGetProgramiv(program, GL_LINK_STATUS, linked, 0)
-        check(linked[0] != 0) { glGetProgramInfoLog(program) }
-        (options + status).forEach { it.texture = label(it.label) }
+        glGetProgramiv(id, GL_LINK_STATUS, linked, 0)
+        check(linked[0] != 0) { glGetProgramInfoLog(id) }
+        return id
     }
 
     private fun label(text: String): Int {
@@ -101,8 +115,8 @@ class VrRenderer(private val tracked: Boolean, private val exit: () -> Unit) : G
             recenterRequested = false
         }
         Matrix.rotateM(view, 0, -yawOffset, 0f, 1f, 0f)
-        val progress = if (sample != null) updateGaze(Pose.forward(view)) else 0f
-
+        frames?.updateTexImage()
+        val current = menu
         glViewport(0, 0, width, height)
         glClearColor(0f, 0f, 0f, 1f)
         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
@@ -121,31 +135,41 @@ class VrRenderer(private val tracked: Boolean, private val exit: () -> Unit) : G
             val vp = FloatArray(16)
             Matrix.multiplyMM(vp, 0, projection, 0, eyeView, 0)
 
-            draw(grid, GL_LINES, 84, vp)
-            (options + status).forEach { p ->
-                val tint = if (p === gazed) 1.8f else 1f
-                drawPanel(vp, p, 0f, W, H, p.texture, tint)
-                if (p === gazed && progress > 0f) drawPanel(vp, p, -0.28f, W * progress, 0.04f, 0, 1f)
+            glUseProgram(program)
+            draw(program, grid, GL_LINES, 84, vp)
+            if (showApp) {
+                panel(appProgram, vp, 0f, 0f, 2.4f, 1.35f, appTexture, EXTERNAL, 1f)
+            } else {
+                current.labels.forEachIndexed { i, text ->
+                    val on = i == current.selected
+                    val size = if (on) 1.12f else 1f
+                    panel(program, vp, (i % 3 - 1) * 26f, 0.28f - (i / 3) * 0.56f, 0.95f * size, 0.47f * size,
+                        texture(text), GL_TEXTURE_2D, if (on) 2f else 1f)
+                }
+                panel(program, vp, 0f, 0.9f, 1f, 0.5f, texture(current.status), GL_TEXTURE_2D, 1f)
             }
-            draw(dot, GL_POINTS, 1, projection) // head-locked reticle
         }
     }
 
-    private fun drawPanel(vp: FloatArray, p: Panel, dy: Float, w: Float, h: Float, texture: Int, tint: Float) {
+    private fun texture(text: String) = labels[text] ?: label(text).also { labels[text] = it }
+
+    private fun panel(id: Int, vp: FloatArray, yaw: Float, y: Float, w: Float, h: Float, texture: Int, target: Int, tint: Float) {
         val model = FloatArray(16)
-        Matrix.setRotateM(model, 0, -p.yaw, 0f, 1f, 0f)
-        Matrix.translateM(model, 0, 0f, p.y + dy, -RADIUS)
+        Matrix.setRotateM(model, 0, -yaw, 0f, 1f, 0f)
+        Matrix.translateM(model, 0, 0f, y, -RADIUS)
         Matrix.scaleM(model, 0, w, h, 1f)
         val mvp = FloatArray(16)
         Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
-        draw(quad, GL_TRIANGLE_STRIP, 4, mvp, texture, tint)
+        glUseProgram(id)
+        draw(id, quad, GL_TRIANGLE_STRIP, 4, mvp, texture, target, tint)
     }
 
-    private fun draw(v: FloatBuffer, mode: Int, count: Int, mvp: FloatArray, texture: Int = 0, tint: Float = 1f) {
-        glUniformMatrix4fv(glGetUniformLocation(program, "m"), 1, false, mvp, 0)
-        glUniform4f(glGetUniformLocation(program, "c"), tint, tint, tint, 1f)
-        glUniform1f(glGetUniformLocation(program, "tex"), if (texture != 0) 1f else 0f)
-        glBindTexture(GL_TEXTURE_2D, texture)
+    private fun draw(id: Int, v: FloatBuffer, mode: Int, count: Int, mvp: FloatArray,
+                     texture: Int = 0, target: Int = GL_TEXTURE_2D, tint: Float = 1f) {
+        glUniformMatrix4fv(glGetUniformLocation(id, "m"), 1, false, mvp, 0)
+        glUniform4f(glGetUniformLocation(id, "c"), tint, tint, tint, 1f)
+        glUniform1f(glGetUniformLocation(id, "tex"), if (texture != 0) 1f else 0f)
+        glBindTexture(target, texture)
         v.position(0)
         glVertexAttribPointer(0, 3, GL_FLOAT, false, 20, v)
         v.position(3)
@@ -153,21 +177,5 @@ class VrRenderer(private val tracked: Boolean, private val exit: () -> Unit) : G
         glEnableVertexAttribArray(0)
         glEnableVertexAttribArray(1)
         glDrawArrays(mode, 0, count)
-    }
-
-    /** Returns dwell progress 0..1. An option fires once until the gaze leaves it. */
-    private fun updateGaze(forward: FloatArray): Float {
-        val now = SystemClock.elapsedRealtime()
-        val target = options.firstOrNull { Pose.hits(forward, it.yaw, RADIUS, W, H) }
-        if (target !== gazed) { gazed = target; gazeStart = now; fired = false }
-        if (target == null || fired) return 0f
-        val progress = (now - gazeStart) / DWELL_MS.toFloat()
-        if (progress < 1f) return progress
-        fired = true
-        if (target.label == "Exit") exit() else {
-            glDeleteTextures(1, intArrayOf(status.texture), 0)
-            status.texture = label("${target.label}: not built yet")
-        }
-        return 0f
     }
 }

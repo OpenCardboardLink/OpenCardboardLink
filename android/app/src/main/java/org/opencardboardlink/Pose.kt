@@ -23,15 +23,4 @@ object Pose {
         val f = forward(view)
         return Math.toDegrees(atan2(f[0], -f[2]).toDouble()).toFloat()
     }
-
-    /** True if a gaze ray from the origin hits an upright panel facing the origin at yawDeg. */
-    fun hits(f: FloatArray, yawDeg: Float, radius: Float, width: Float, height: Float): Boolean {
-        val a = Math.toRadians(yawDeg.toDouble())
-        val s = sin(a).toFloat()
-        val c = cos(a).toFloat()
-        val along = f[0] * s - f[2] * c
-        if (along <= 0f) return false
-        val t = radius / along
-        return abs((f[0] * c + f[2] * s) * t) <= width / 2 && abs(f[1] * t) <= height / 2
-    }
 }

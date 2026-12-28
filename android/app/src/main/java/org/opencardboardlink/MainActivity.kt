@@ -2,41 +2,219 @@ package org.opencardboardlink
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.hardware.*
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
 import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.view.*
+import java.io.PrintWriter
+import java.net.Socket
+import java.util.concurrent.Executors
+
+class Item(val label: String, val run: () -> Unit)
 
 class MainActivity : Activity(), SensorEventListener {
-    private lateinit var surface: GLSurfaceView
+    private lateinit var view: GLSurfaceView
     private lateinit var renderer: VrRenderer
     private lateinit var sensors: SensorManager
-    private var sensor: Sensor? = null
+    private var projection: MediaProjection? = null
+    private var display: VirtualDisplay? = null
+    private var appSurface: Surface? = null
+    private var appOpen = false
+    private var pending: String? = null
+
+    private var items = listOf<Item>()
+    private var selected = 0
+    private var back: () -> Unit = {}
+    private var message = ""
+    private var binding = -1 // index of the action being bound, or -1
+    private val prefs by lazy { getSharedPreferences("controls", Context.MODE_PRIVATE) }
+
+    private val io = Executors.newSingleThreadExecutor()
+    @Volatile private var helper: PrintWriter? = null
+    @Volatile private var socket: Socket? = null
+    @Volatile private var active = false
+    @Volatile private var generation = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         sensors = getSystemService(Context.SENSOR_SERVICE) as SensorManager
-        sensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+        renderer = VrRenderer { surface -> runOnUiThread { appSurface = surface; display?.surface = surface } }
+        view = GLSurfaceView(this)
+        view.setEGLContextClientVersion(2)
+        view.preserveEGLContextOnPause = true
+        view.setRenderer(renderer)
+        view.setOnClickListener { renderer.recenter() }
+        setContentView(view)
+        home()
+        askProjection() // accept this before putting the phone in the viewer
+    }
+
+    private fun askProjection() {
+        val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        startActivityForResult(manager.createScreenCaptureIntent(), 1) // needed for a public virtual display
+    }
+
+    private fun show(list: List<Item>, onBack: () -> Unit = { home() }) {
+        items = list; back = onBack; selected = 0; render()
+    }
+
+    private fun render() {
+        val page = selected / 6
+        val status = if (binding >= 0) "Press a button for ${Action.values()[binding]}"
+            else if (message.isNotEmpty()) message
+            else if (helper == null) "Helper not connected"
+            else "OpenCardboardLink ${page + 1}/${(items.size + 5) / 6}"
+        renderer.menu = Menu(items.drop(page * 6).take(6).map { it.label }, selected % 6, status)
+    }
+
+    private fun home(): Unit = show(listOf(
+        Item("Apps") { apps() },
+        Item("PC VR") { message = "PC VR is not built yet" },
+        Item("Settings") {
+            show(listOf(Item("Controller setup") { prefs.edit().clear().apply(); binding = 0 }, Item("Recenter") { renderer.recenter() }, Item("Back") { home() }))
+        },
+        Item("Exit") { finish() }
+    ), {})
+
+    private fun apps(): Unit {
+        val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        show(packageManager.queryIntentActivities(query, 0)
+            .filter { it.activityInfo.packageName != packageName }
+            .map { info ->
+                val component = info.activityInfo.packageName + "/" + info.activityInfo.name
+                Item(info.loadLabel(packageManager).toString()) { open(component) }
+            }
+            .toMutableList().also { list ->
+                java.util.Collections.sort(list) { a, b -> a.label.compareTo(b.label, true) }
+                list.add(0, Item("Back") { home() })
+            })
+    }
+
+    private fun open(component: String) {
+        if (helper == null) { message = "Start the helper first (see README)"; return }
+        pending = component
+        if (display != null) launch() else askProjection()
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (resultCode != RESULT_OK || data == null) { message = "Screen permission denied"; return render() }
+        try {
+            val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            projection = manager.getMediaProjection(resultCode, data)
+            display = projection!!.createVirtualDisplay("vr-app", APP_WIDTH, APP_HEIGHT, 240,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
+                appSurface, null, null)
+            launch()
+        } catch (e: Exception) { message = "No virtual display: ${e.message}"; render() }
+    }
+
+    private fun launch() {
+        val component = pending ?: return
+        val id = display!!.display.displayId
+        appOpen = true
+        renderer.showApp = true
+        send("L $id $component")
+    }
+
+    private fun send(line: String) { io.execute { helper?.println(line) } }
+
+    private fun press(token: String) {
+        if (binding >= 0) {
+            prefs.edit().putString(token, Action.values()[binding].name).apply()
+            binding = if (binding + 1 < Action.values().size) binding + 1 else -1
+            return render()
+        }
+        if (prefs.all.isEmpty()) { binding = 0; return render() }
+        val action = prefs.getString(token, null)?.let { Action.valueOf(it) } ?: return
+        message = ""
+        if (appOpen) {
+            val code = when (action) {
+                Action.UP -> KeyEvent.KEYCODE_DPAD_UP
+                Action.DOWN -> KeyEvent.KEYCODE_DPAD_DOWN
+                Action.LEFT -> KeyEvent.KEYCODE_DPAD_LEFT
+                Action.RIGHT -> KeyEvent.KEYCODE_DPAD_RIGHT
+                Action.SELECT -> KeyEvent.KEYCODE_DPAD_CENTER
+                Action.BACK -> KeyEvent.KEYCODE_BACK
+                Action.HOME -> { appOpen = false; renderer.showApp = false; send("H"); return render() }
+            }
+            return send("K $code")
+        }
+        when (action) {
+            Action.SELECT -> items.getOrNull(selected)?.run?.invoke()
+            Action.BACK -> back()
+            Action.HOME -> home()
+            else -> selected = moveSelection(selected, action, items.size)
+        }
+        render()
+    }
+
+    private fun connect() {
+        val mine = ++generation
+        Thread {
+            var askedRoot = false
+            while (active && mine == generation) {
+                try {
+                    val s = Socket("127.0.0.1", PORT)
+                    socket = s
+                    helper = PrintWriter(s.getOutputStream(), true)
+                    runOnUiThread { render() }
+                    s.getInputStream().bufferedReader().forEachLine { line ->
+                        runOnUiThread {
+                            if (line.startsWith("B ")) press(line.substring(2))
+                            else if (line.startsWith("S ")) { message = line.substring(2); render() }
+                        }
+                    }
+                } catch (e: Exception) {
+                    if (!askedRoot) {
+                        askedRoot = true
+                        try {
+                            Runtime.getRuntime().exec(arrayOf("su", "-c",
+                                "CLASSPATH=$packageCodePath app_process /system/bin ${Helper::class.java.name} >/dev/null 2>&1"))
+                        } catch (e2: Exception) { /* not rooted: start it over adb */ }
+                    }
+                }
+                helper = null
+                Thread.sleep(1500)
+            }
+        }.start()
+    }
+
+    // With an app open this activity may lose focus or be paused, so work stops in onStop only when idle.
+    override fun onStart() {
+        super.onStart()
+        view.onResume()
+        if (!active) { active = true; connect() }
+        val sensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
             ?: sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-        renderer = VrRenderer(sensor != null) { runOnUiThread { finish() } }
-        surface = GLSurfaceView(this)
-        surface.setEGLContextClientVersion(2)
-        surface.setRenderer(renderer)
-        surface.setOnClickListener { renderer.recenter() }
-        setContentView(surface)
+        if (sensor == null) message = "No motion sensor"
+        else sensors.registerListener(this, sensor, SensorManager.SENSOR_DELAY_FASTEST)
+        render()
     }
 
-    override fun onResume() {
-        super.onResume()
-        surface.onResume()
-        sensor?.let { sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST) }
+    override fun onStop() {
+        if (!appOpen) release()
+        super.onStop()
     }
 
-    override fun onPause() {
+    private fun release() {
+        active = false
+        io.execute { socket?.close() }
         sensors.unregisterListener(this)
-        surface.onPause()
-        super.onPause()
+        view.onPause()
+    }
+
+    override fun onDestroy() {
+        release()
+        display?.release()
+        projection?.stop()
+        io.shutdown()
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -46,9 +224,23 @@ class MainActivity : Activity(), SensorEventListener {
             View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (keyCode != KeyEvent.KEYCODE_VOLUME_UP) return super.onKeyDown(keyCode, event)
-        renderer.recenter()
+    // Used when the helper is not running: the controller arrives as ordinary Android input.
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val gamepad = event.source and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD
+        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) { renderer.recenter(); return true }
+        if (!gamepad) return super.dispatchKeyEvent(event)
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) press("k:${event.keyCode}")
+        return true
+    }
+
+    private var hatX = 0
+    private var hatY = 0
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.source and InputDevice.SOURCE_JOYSTICK != InputDevice.SOURCE_JOYSTICK) return super.dispatchGenericMotionEvent(event)
+        val x = Math.round(event.getAxisValue(MotionEvent.AXIS_HAT_X))
+        val y = Math.round(event.getAxisValue(MotionEvent.AXIS_HAT_Y))
+        if (x != hatX) { hatX = x; if (x != 0) press("x:$x") }
+        if (y != hatY) { hatY = y; if (y != 0) press("y:$y") }
         return true
     }
 
@@ -58,12 +250,9 @@ class MainActivity : Activity(), SensorEventListener {
         SensorManager.getRotationMatrixFromVector(device, event.values)
         @Suppress("DEPRECATION")
         val flipped = windowManager.defaultDisplay.rotation == Surface.ROTATION_270
-        SensorManager.remapCoordinateSystem(
-            device,
+        SensorManager.remapCoordinateSystem(device,
             if (flipped) SensorManager.AXIS_MINUS_Y else SensorManager.AXIS_Y,
-            if (flipped) SensorManager.AXIS_X else SensorManager.AXIS_MINUS_X,
-            screen
-        )
+            if (flipped) SensorManager.AXIS_X else SensorManager.AXIS_MINUS_X, screen)
         renderer.head = Pose.viewFromSensor(screen)
     }
 

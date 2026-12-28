@@ -12,10 +12,9 @@ class PoseTest {
         assertArrayEquals(floatArrayOf(0f, 0f, -1f), f, 1e-5f)
     }
 
-    @Test fun gazeHitsOnlyThePanelAhead() {
-        val f = floatArrayOf(0f, 0f, -1f)
-        assertTrue(Pose.hits(f, 0f, 2.5f, 0.9f, 0.45f))
-        assertFalse(Pose.hits(f, 36f, 2.5f, 0.9f, 0.45f))
-        assertFalse(Pose.hits(f, 180f, 2.5f, 0.9f, 0.45f))
+    @Test fun menuSelectionStaysInRange() {
+        assertEquals(4, moveSelection(1, Action.DOWN, 8))
+        assertEquals(0, moveSelection(0, Action.LEFT, 8))
+        assertEquals(7, moveSelection(6, Action.DOWN, 8))
     }
 }
