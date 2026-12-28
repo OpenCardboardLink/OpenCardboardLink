@@ -115,13 +115,15 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun nextTick() { Choreographer.getInstance().postFrameCallback(tick) }
 
+    // The helper has no way to touch another display on Android 8.0.
+    private val canTouch = Build.VERSION.SDK_INT != 26
+
     private fun drawPointer() { renderer.pointer = floatArrayOf(pointer.x / APP_WIDTH, pointer.y / APP_HEIGHT) }
 
     private fun touch(action: Int) = send("T $action ${pointer.x} ${pointer.y}")
 
     private fun stickMoved(x: Float, y: Float) {
-        // Touch injection needs Android 8.1.
-        if (Build.VERSION.SDK_INT < 27 || !appOpen) return
+        if (!canTouch || !appOpen) return
         pointer.stick(x, y)
         if (!pointer.moving) return
         drawPointer()
@@ -133,7 +135,7 @@ class MainActivity : Activity(), SensorEventListener {
         val token = DualSense.token(DualSense.Button.R2)
         if (!down) endTouch(MotionEvent.ACTION_UP)
         else if (!appOpen || binding >= 0 || prefs.contains(token)) press(token)
-        else if (Build.VERSION.SDK_INT >= 27) {
+        else if (canTouch) {
             if (renderer.pointer == null) drawPointer() // first pull only shows where it would touch
             else { touching = true; touch(MotionEvent.ACTION_DOWN) }
         }
@@ -190,6 +192,12 @@ class MainActivity : Activity(), SensorEventListener {
         val action = prefs.getString(token, null)?.let { Action.valueOf(it) } ?: preset ?: return
         message = ""
         if (appOpen) {
+            // Many apps ignore D-pad keys, so Select taps while the pointer is visible.
+            if (action == Action.SELECT && renderer.pointer != null) {
+                if (!touching) { touch(MotionEvent.ACTION_DOWN); touch(MotionEvent.ACTION_UP) }
+                return
+            }
+            if (action != Action.BACK && action != Action.HOME) renderer.pointer = null // back to D-pad navigation
             val code = when (action) {
                 Action.UP -> KeyEvent.KEYCODE_DPAD_UP
                 Action.DOWN -> KeyEvent.KEYCODE_DPAD_DOWN

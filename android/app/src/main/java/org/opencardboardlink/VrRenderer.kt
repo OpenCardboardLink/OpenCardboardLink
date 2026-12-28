@@ -13,8 +13,11 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
 private const val RADIUS = 2.5f
-const val APP_WIDTH = 1280
-const val APP_HEIGHT = 720
+// Apps run in portrait: many phone apps do not work in a widescreen window.
+const val APP_WIDTH = 720
+const val APP_HEIGHT = 1280
+private const val PANEL_HEIGHT = 2.2f
+private const val PANEL_WIDTH = PANEL_HEIGHT * APP_WIDTH / APP_HEIGHT
 private const val EXTERNAL = 0x8D65 // GL_TEXTURE_EXTERNAL_OES
 
 class Menu(val labels: List<String>, val selected: Int, val status: String)
@@ -140,10 +143,10 @@ class VrRenderer(private val surfaceReady: (Surface) -> Unit) : GLSurfaceView.Re
             glUseProgram(program)
             draw(program, grid, GL_LINES, 84, vp)
             if (showApp) {
-                panel(appProgram, vp, 0f, 0f, 2.4f, 1.35f, appTexture, EXTERNAL, 1f)
+                panel(appProgram, vp, 0f, 0f, PANEL_WIDTH, PANEL_HEIGHT, appTexture, EXTERNAL, 1f)
                 pointer?.let { // white square with a black rim, visible on any background
-                    val x = (it[0] - 0.5f) * 2.4f
-                    val y = (0.5f - it[1]) * 1.35f
+                    val x = (it[0] - 0.5f) * PANEL_WIDTH
+                    val y = (0.5f - it[1]) * PANEL_HEIGHT
                     panel(program, vp, 0f, y, 0.04f, 0.04f, 0, GL_TEXTURE_2D, 0f, x, 0.01f)
                     panel(program, vp, 0f, y, 0.025f, 0.025f, 0, GL_TEXTURE_2D, 1f, x, 0.02f)
                 }
