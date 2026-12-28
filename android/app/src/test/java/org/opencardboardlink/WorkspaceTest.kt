@@ -1,0 +1,77 @@
+package org.opencardboardlink
+
+import org.junit.Assert.*
+import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.abs
+
+class WorkspaceTest {
+    private fun overlap(a: Placement, b: Placement) = abs(wrap(a.yaw - b.yaw)) < (a.shape.arc + b.shape.arc) / 2 - 1e-3f
+
+    @Test fun windowsStandSideBySideAroundTheCenter() {
+        val one = Placement()
+        arrange(listOf(one), one)
+        assertEquals(0f, one.yaw, 1e-4f)
+        val two = Placement()
+        arrange(listOf(one, two), two)
+        assertEquals(-one.yaw, two.yaw, 1e-4f)
+        assertTrue(one.yaw < 0f)
+        assertFalse(overlap(one, two))
+        two.rotate(true)
+        arrange(listOf(one, two))
+        assertFalse(overlap(one, two))
+    }
+
+    @Test fun aDraggedWindowStaysAndNewOnesFindAFreeSpot() {
+        val all = arrayListOf(Placement(), Placement())
+        arrange(all)
+        all[0].drag(0.1f, 0.4f)
+        val before = all.map { it.yaw }
+        val added = Placement()
+        all.add(added)
+        arrange(all, added, around = 0.1f)
+        assertEquals(before, all.take(2).map { it.yaw })
+        assertFalse(overlap(added, all[0]))
+        assertFalse(overlap(added, all[1]))
+        val behind = Placement()
+        all.add(behind)
+        arrange(all, behind, around = 3f)
+        assertEquals(3f, behind.yaw, 1e-4f)
+    }
+
+    @Test fun draggingWrapsAroundAndStaysAboveTheBar() {
+        val window = Placement()
+        window.drag(PI.toFloat() + 0.5f, -5f)
+        assertEquals(-PI.toFloat() + 0.5f, window.yaw, 1e-4f)
+        assertEquals(-0.7f, window.y - window.shape.height / 2, 1e-4f)
+        assertNotNull(window.hit(PI.toFloat() + 0.45f, window.y))
+        window.drag(0f, 9f)
+        assertEquals(1.5f, window.y, 1e-4f)
+    }
+
+    @Test fun hitsMatchWhereTheWindowIsDrawn() {
+        val window = Placement()
+        window.drag(1f, 0.5f)
+        val (u, v) = window.hit(1f + window.shape.arc / 4, 0.5f + window.shape.height / 4)!!
+        assertEquals(0.75f, u, 1e-4f)
+        assertEquals(0.25f, v, 1e-4f)
+        assertNull(window.hit(0f, 0.5f))
+        assertNull(window.hit(1f, window.titleY))
+        assertNotNull(window.hitTitle(1f, window.titleY))
+        assertEquals(1f to 0f, window.nearest(2f, 3f))
+    }
+
+    @Test fun cursorAndAimAgree() {
+        val cursor = Cursor()
+        cursor.set(-2f, 0.8f)
+        val (yaw, y) = aim(cursor.direction())
+        assertEquals(-2f, yaw, 1e-4f)
+        assertEquals(0.8f, y, 1e-4f)
+        cursor.stick(0f, -1f) // up
+        cursor.move(0.5f)
+        assertEquals(1.5f, cursor.y, 1e-3f)
+        cursor.stick(0.1f, 0f)
+        assertFalse(cursor.moving)
+        aim(floatArrayOf(0f, 1f, 0f)) // straight up must not divide by zero
+    }
+}

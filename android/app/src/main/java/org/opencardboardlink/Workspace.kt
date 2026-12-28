@@ -1,0 +1,121 @@
+package org.opencardboardlink
+
+import kotlin.math.*
+
+/** Layout of the app windows around the viewer, without Android dependencies, so it is unit tested. */
+
+const val MAX_WINDOWS = 6
+const val WORKSPACE_RADIUS = 2.5f
+const val TITLE_WIDTH = 688
+const val TITLE_HEIGHT = 72
+
+private const val GAP = 0.04f // radians between windows
+private const val TITLE_GAP = 0.01f
+private const val CENTER_Y = 0.12f
+private const val LOWEST = -0.7f // the bottom bar starts below this
+private const val HIGHEST = 1.5f
+
+// Centered on yaw 0 and height 0. A window's own position is applied on top.
+val LANDSCAPE_SHAPE = Curved(WORKSPACE_RADIUS, 2.56f, 0f, 1.44f)
+val PORTRAIT_SHAPE = Curved(WORKSPACE_RADIUS, 0.956f, 0f, 1.7f)
+val TITLE_SHAPE = Curved(WORKSPACE_RADIUS, 0.956f, 0f, 0.1f)
+
+/** The same angle in radians, from -pi to pi. */
+fun wrap(angle: Float): Float = atan2(sin(angle), cos(angle))
+
+/** Where a direction from the viewer meets the workspace cylinder: yaw in radians (right is positive), height. */
+fun aim(direction: FloatArray): Pair<Float, Float> {
+    val flat = hypot(direction[0], direction[2]).coerceAtLeast(1e-3f)
+    return atan2(direction[0], -direction[2]) to (direction[1] * WORKSPACE_RADIUS / flat).coerceIn(-3f, 3f)
+}
+
+/**
+ * Position of one window: yaw in radians, height of its center in meters. Changed on the main thread and
+ * read by the render thread.
+ */
+class Placement {
+    @Volatile var yaw = 0f
+        private set
+    @Volatile var y = CENTER_Y
+        private set
+    @Volatile var landscape = false
+        private set
+    /** The user dragged this window, so automatic layout leaves it alone. */
+    var moved = false
+        private set
+    val shape get() = if (landscape) LANDSCAPE_SHAPE else PORTRAIT_SHAPE
+    val titleY get() = y + (shape.height + TITLE_SHAPE.height) / 2 + TITLE_GAP
+
+    fun place(newYaw: Float) { yaw = wrap(newYaw) }
+
+    fun drag(newYaw: Float, newY: Float) {
+        yaw = wrap(newYaw)
+        y = clampY(newY)
+        moved = true
+    }
+
+    fun rotate(toLandscape: Boolean) { landscape = toLandscape; y = clampY(y) }
+
+    /** Position on the window's screen as fractions from the top left, or null. */
+    fun hit(atYaw: Float, atY: Float) = hit(shape, y, atYaw, atY)
+
+    fun hitTitle(atYaw: Float, atY: Float) = hit(TITLE_SHAPE, titleY, atYaw, atY)
+
+    /** Like [hit], but limited to the window's edge, for a touch dragged past it. */
+    fun nearest(atYaw: Float, atY: Float): Pair<Float, Float> =
+        (0.5f + wrap(atYaw - yaw) / shape.arc).coerceIn(0f, 1f) to (0.5f - (atY - y) / shape.height).coerceIn(0f, 1f)
+
+    private fun hit(on: Curved, centerY: Float, atYaw: Float, atY: Float): Pair<Float, Float>? {
+        val u = 0.5f + wrap(atYaw - yaw) / on.arc
+        val v = 0.5f - (atY - centerY) / on.height
+        return if (u in 0f..1f && v in 0f..1f) u to v else null
+    }
+
+    private fun clampY(value: Float) = value.coerceIn(LOWEST + shape.height / 2, HIGHEST)
+}
+
+/**
+ * Places windows side by side in a centered row. Once the user has dragged a window nothing else moves:
+ * only [added] is placed, in the free spot closest to the direction [around].
+ */
+fun arrange(all: List<Placement>, added: Placement? = null, around: Float = 0f) {
+    if (all.none { it.moved }) {
+        var left = -(all.sumOf { it.shape.arc.toDouble() }.toFloat() + GAP * (all.size - 1)) / 2
+        for (window in all) {
+            window.place(left + window.shape.arc / 2)
+            left += window.shape.arc + GAP
+        }
+        return
+    }
+    val window = added ?: return
+    val others = all.filter { it !== window }
+    fun apart(other: Placement) = (other.shape.arc + window.shape.arc) / 2 + GAP
+    val spots = listOf(around) + others.flatMap { listOf(it.yaw - apart(it), it.yaw + apart(it)) }
+    fun free(yaw: Float) = others.all { abs(wrap(yaw - it.yaw)) >= apart(it) - 1e-3f }
+    window.place(spots.filter(::free).minByOrNull { abs(wrap(it - around)) } ?: around)
+}
+
+/** The pointer in the workspace: a yaw and height moved by the stick, or carried along by the head. */
+class Cursor {
+    var yaw = 0f
+        private set
+    var y = CENTER_Y
+        private set
+    private var velocityX = 0f
+    private var velocityY = 0f
+    val moving get() = velocityX != 0f || velocityY != 0f
+
+    fun set(newYaw: Float, newY: Float) { yaw = wrap(newYaw); y = newY.coerceIn(-1.1f, 2.4f) }
+
+    fun stick(horizontal: Float, vertical: Float) {
+        val (x, down) = stickSpeed(horizontal, vertical)
+        velocityX = x * SPEED
+        velocityY = -down * SPEED
+    }
+
+    fun move(seconds: Float) = set(yaw + velocityX * seconds / WORKSPACE_RADIUS, y + velocityY * seconds)
+
+    fun direction() = floatArrayOf(WORKSPACE_RADIUS * sin(yaw), y, -WORKSPACE_RADIUS * cos(yaw))
+
+    private companion object { const val SPEED = 1.4f } // meters per second at full deflection
+}

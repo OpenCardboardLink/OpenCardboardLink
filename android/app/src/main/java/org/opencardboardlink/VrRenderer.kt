@@ -27,14 +27,31 @@ const val BROWSER_HEIGHT = 800
 
 val WINDOW_SHAPE = Curved(2.5f, 2.56f, 0.12f, 2.56f * WINDOW_HEIGHT / PANEL_WIDTH)
 val DOCK_SHAPE = Curved(2.4f, 2.1f, -0.95f, 2.1f * DOCK_HEIGHT / PANEL_WIDTH)
-private val LANDSCAPE_SHAPE = Curved(2.5f, 2.56f, 0.12f, 1.44f)
-private val PORTRAIT_SHAPE = Curved(2.5f, 0.956f, 0.17f, 1.7f)
 
-enum class Screen { NONE, APP, BROWSER }
+enum class Screen { NONE, APPS, BROWSER }
+
+/** An app window in the scene. [ready] is called on the GL thread with the surface its display draws into. */
+class AppPanel(val ready: (Surface) -> Unit) {
+    val placement = Placement()
+    @Volatile var title: Bitmap? = null
+    // Apps start in portrait: many phone apps do not work in a widescreen window.
+    val width get() = if (placement.landscape) APP_LONG_SIDE else APP_SHORT_SIDE
+    val height get() = if (placement.landscape) APP_SHORT_SIDE else APP_LONG_SIDE
+    @Volatile internal var frames: SurfaceTexture? = null
+    internal var texture = 0 // GL thread only, like the title's
+    internal val titleSlot = Slot()
+
+    fun rotate(landscape: Boolean) {
+        placement.rotate(landscape)
+        frames?.setDefaultBufferSize(width, height)
+    }
+}
+
+internal class Slot(var texture: Int = 0, var source: Bitmap? = null)
 
 class VrRenderer(
-    /** Called on the GL thread with the surfaces the app and browser displays draw into. */
-    private val surfacesReady: (app: Surface, browser: Surface) -> Unit,
+    /** Called on the GL thread with the surface the browser's display draws into. */
+    private val browserReady: (Surface) -> Unit,
 ) : GLSurfaceView.Renderer {
     /** Latest head view matrix. Replaced (never mutated) by the sensor thread. */
     @Volatile var head: FloatArray? = null
@@ -51,16 +68,8 @@ class VrRenderer(
     @Volatile var dwell = 0f
     /** Lens correction, 0 (off) to 1. */
     @Volatile var lens = 0f
-    // Apps start in portrait: many phone apps do not work in a widescreen window.
-    @Volatile var landscape = false
-        private set
-    val appWidth get() = if (landscape) APP_LONG_SIDE else APP_SHORT_SIDE
-    val appHeight get() = if (landscape) APP_SHORT_SIDE else APP_LONG_SIDE
-    val appShape get() = if (landscape) LANDSCAPE_SHAPE else PORTRAIT_SHAPE
-    fun rotate(toLandscape: Boolean) {
-        landscape = toLandscape
-        appFrames?.setDefaultBufferSize(appWidth, appHeight)
-    }
+    /** App windows, the frontmost last. Replaced, never mutated. */
+    @Volatile var panels = listOf<AppPanel>()
     @Volatile private var recenterRequested = true
     fun recenter() { recenterRequested = true }
 
@@ -72,14 +81,10 @@ class VrRenderer(
 
     private class Mesh(val data: FloatBuffer, val mode: Int, val count: Int)
 
-    private class Slot(var texture: Int = 0, var source: Bitmap? = null)
-
     private val identity = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
     private lateinit var flat: Program
     private lateinit var external: Program
-    private var appTexture = 0
     private var browserTexture = 0
-    @Volatile private var appFrames: SurfaceTexture? = null
     @Volatile private var browserFrames: SurfaceTexture? = null
     private val sky = Slot()
     private var shownBackdrop: Backdrop? = null
@@ -151,16 +156,34 @@ class VrRenderer(
         for (slot in listOf(sky, windowSlot, dockSlot)) { slot.texture = 0; slot.source = null }
         shownBackdrop = null
         eyeTexture = 0; eyeBuffer = 0; eyeWidth = 0; eyeHeight = 0; eyeFailed = false
-        val ids = IntArray(2)
-        glGenTextures(2, ids, 0)
-        ids.forEach { parameters(EXTERNAL, it) }
-        appTexture = ids[0]
-        browserTexture = ids[1]
-        val app = SurfaceTexture(appTexture).apply { setDefaultBufferSize(appWidth, appHeight) }
+        browserTexture = externalTexture()
         val browser = SurfaceTexture(browserTexture).apply { setDefaultBufferSize(BROWSER_WIDTH, BROWSER_HEIGHT) }
-        appFrames = app
         browserFrames = browser
-        surfacesReady(Surface(app), Surface(browser))
+        browserReady(Surface(browser))
+        // After a lost context the open windows need new textures too.
+        for (panel in panels) { panel.frames?.release(); panel.titleSlot.texture = 0; panel.titleSlot.source = null; attach(panel) }
+    }
+
+    private fun externalTexture(): Int {
+        val id = IntArray(1)
+        glGenTextures(1, id, 0)
+        parameters(EXTERNAL, id[0])
+        return id[0]
+    }
+
+    /** Gives a window its texture. GL thread only. */
+    fun attach(panel: AppPanel) {
+        panel.texture = externalTexture()
+        val frames = SurfaceTexture(panel.texture).apply { setDefaultBufferSize(panel.width, panel.height) }
+        panel.frames = frames
+        panel.ready(Surface(frames))
+    }
+
+    /** Frees a window that is no longer in [panels]. GL thread only. */
+    fun detach(panel: AppPanel) {
+        panel.frames?.release()
+        panel.frames = null
+        glDeleteTextures(2, intArrayOf(panel.texture, panel.titleSlot.texture), 0)
     }
 
     private fun showBackdrop(next: Backdrop) {
@@ -264,7 +287,11 @@ class VrRenderer(
         }
         Matrix.rotateM(current, 0, -yawOffset, 0f, 1f, 0f)
         view = current
-        appFrames?.updateTexImage()
+        val open = panels
+        for (panel in open) {
+            panel.frames?.updateTexImage()
+            panel.title?.let { upload(panel.titleSlot, it) }
+        }
         browserFrames?.updateTexImage()
         backdrop?.let { showBackdrop(it) }
         window?.let { upload(windowSlot, it) }
@@ -304,7 +331,12 @@ class VrRenderer(
             Matrix.multiplyMM(vp, 0, projection, 0, eyeView, 0)
 
             if (shownBackdrop != null) draw(flat, sphere, distant, sky.texture)
-            if (shown == Screen.APP) draw(external, curved(appShape), vp, appTexture, EXTERNAL)
+            if (shown == Screen.APPS) for (panel in open) {
+                val at = panel.placement
+                if (panel.frames != null) draw(external, curved(at.shape), placed(vp, at.yaw, at.y), panel.texture, EXTERNAL)
+                if (panel.titleSlot.texture != 0)
+                    draw(flat, curved(TITLE_SHAPE), placed(vp, at.yaw, at.titleY), panel.titleSlot.texture)
+            }
             if (shown == Screen.BROWSER) draw(external, curved(WINDOW_SHAPE), vp, browserTexture, EXTERNAL)
             if (showWindow) draw(flat, curved(WINDOW_SHAPE), vp, windowSlot.texture)
             if (dockSlot.texture != 0) draw(flat, curved(DOCK_SHAPE), vp, dockSlot.texture)
@@ -331,6 +363,14 @@ class VrRenderer(
                 draw(flat, lensMesh(strength, aspect), identity, eyeTexture)
             }
         }
+    }
+
+    /** [vp] for a shape turned to a yaw in radians and raised to a height. */
+    private fun placed(vp: FloatArray, yaw: Float, y: Float): FloatArray {
+        val model = FloatArray(16)
+        Matrix.setRotateM(model, 0, -Math.toDegrees(yaw.toDouble()).toFloat(), 0f, 1f, 0f)
+        model[13] = y
+        return FloatArray(16).also { Matrix.multiplyMM(it, 0, vp, 0, model, 0) }
     }
 
     private fun dots(mvp: FloatArray) {

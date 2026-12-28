@@ -1,5 +1,6 @@
 package org.opencardboardlink
 
+import android.content.Intent
 import android.os.Build
 import android.os.Process
 import android.os.SystemClock
@@ -8,6 +9,7 @@ import java.io.*
 import java.net.*
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 const val PORT = 38917
@@ -17,11 +19,23 @@ private const val PKG = "org.opencardboardlink"
 object Helper {
     @Volatile private var out: PrintWriter? = null
     private val grabbed = HashMap<String, FileInputStream>()
-    @Volatile private var appDisplay = 0
-    private var touchStart = 0L
-    private var forwarder: Pair<Int, Any>? = null // display id, IInputForwarder (Android 8.1 and 9)
-    private var container: Any? = null // IActivityContainer of the app's stack (Android 6 and 7)
-    private var appPackage: String? = null
+
+    /** One VR window: a task on a virtual display of the app. */
+    private class AppWindow(val display: Int, val pkg: String) {
+        var task = -1
+        var container: Any? = null // IActivityContainer of the task's stack (Android 6 and 7)
+        var stack = 0
+        var forwarder: Any? = null // IInputForwarder (Android 8.1 and 9)
+        var touchStart = 0L
+        var missing = 0 // scans in a row in which the task was gone
+    }
+
+    // Opening, closing and watching windows hold the lock on [windows]. Input only looks one up.
+    private val windows = ConcurrentHashMap<Int, AppWindow>() // by display id
+    private val launched = HashSet<String>() // packages the user opened, which closing force-stops
+    private var tasksBefore = setOf<Int>()
+    private val offered = HashSet<Int>() // new tasks the app was asked to make a window for
+    private val moves = ArrayList<Pair<String, Long>>() // recently moved activities and when
 
     @JvmStatic fun main(args: Array<String>) {
         val server = ServerSocket(PORT, 4, InetAddress.getByName("127.0.0.1"))
@@ -33,15 +47,18 @@ object Helper {
             out = PrintWriter(client.getOutputStream(), true)
             val scanner = Thread { try { while (true) { scan(); Thread.sleep(2000) } } catch (e: InterruptedException) {} }
             scanner.start()
+            val watcher = Thread { try { while (true) { Thread.sleep(300); watch() } } catch (e: InterruptedException) {} }
+            if (Build.VERSION.SDK_INT < 26 && Process.myUid() == 0) watcher.start()
             try {
                 client.getInputStream().bufferedReader().forEachLine { handle(it.split(" ")) }
             } catch (e: Exception) { println(e) }
             scanner.interrupt()
+            watcher.interrupt()
             scanner.join()
+            watcher.join()
             synchronized(grabbed) { grabbed.values.forEach { it.close() }; grabbed.clear() } // releases the grab
             out = null
-            appDisplay = 0
-            container = null
+            forgetWindows()
             client.close()
         }
     }
@@ -106,6 +123,7 @@ object Helper {
             if (type == 1) {
                 val button = DualSense.button(code, genericDriver)
                 if (button == DualSense.Button.R2) "R $value" // release matters: it ends a touch
+                else if (button == DualSense.Button.L2) "G $value" // and this one drops a window
                 else if (value == 1) press(button) else if (value == 0) "U" else null
             } else if (type != 3) null
             else if (code == 16 || code == 17) press(DualSense.direction(code == 16, value)) ?: "U" // d-pad
@@ -144,6 +162,7 @@ object Helper {
             } catch (e: IOException) {
                 synchronized(grabbed) { if (grabbed[path] === input) grabbed.remove(path) }
                 out?.println("R 0") // a controller that drops out must not leave a touch or pointer moving
+                out?.println("G 0")
                 out?.println("P 0 0")
                 out?.println("U")
             }
@@ -163,100 +182,240 @@ object Helper {
 
     private fun handle(c: List<String>) {
         when (c[0]) {
-            "K" -> try { key(c[1].toInt()) } catch (e: Exception) { println("Key failed: ${e.cause ?: e}") }
-            "T" -> try { touch(c[1].toInt(), c[2].toFloat(), c[3].toFloat()) } catch (e: Exception) { println("Touch failed: ${e.cause ?: e}") }
-            "H" -> closeApp()
-            "L" -> {
-                appDisplay = c[1].toInt()
-                out?.println("S " + try { launch(appDisplay, c[2]) } catch (e: Exception) { "Launch failed: ${e.cause ?: e}" })
-            }
+            "K" -> attempt("Key") { windows[c[1].toInt()]?.let { key(it, c[2].toInt()) } }
+            "T" -> attempt("Touch") { windows[c[1].toInt()]?.let { touch(it, c[2].toInt(), c[3].toFloat(), c[4].toFloat()) } }
+            "F" -> attempt("Focus") { windows[c[1].toInt()]?.let { focus(it) } }
+            "L" -> open(c[1].toInt()) { launch(it, c[2]) }
+            "W" -> if (c[1] == "0") refuse(c[2].toInt()) else open(c[1].toInt()) { adopt(it, c[2].toInt()) }
+            "C" -> attempt("Close") { close(c[1].toInt()) }
+            "Q" -> attempt("Close") { synchronized(windows) { windows.values.toList().forEach { stop(it) }; forgetWindows() } }
         }
     }
 
-    /** Home: kills the app and brings the VR menu back. */
-    private fun closeApp() {
-        appDisplay = 0
-        container = null
-        appPackage?.let { sh("am force-stop '$it'") }
-        appPackage = null
-        sh("am start -n $PKG/.MainActivity")
+    private fun attempt(what: String, run: () -> Unit) {
+        try { run() } catch (e: InterruptedException) { throw e } // the watcher was told to stop
+        catch (e: Exception) { println("$what failed: ${e.cause ?: e}") }
     }
+
+    /** Fills a display. Reports what happened, and that the window is closed if that failed. */
+    private fun open(display: Int, fill: (Int) -> String) {
+        val status = synchronized(windows) {
+            try { fill(display) } catch (e: Exception) { windows.remove(display); "Launch failed: ${e.cause ?: e}" }
+        }
+        out?.println("S $status")
+        if (!windows.containsKey(display)) { out?.println("X $display"); showVr() }
+    }
+
+    private fun forgetWindows() = synchronized(windows) {
+        windows.clear()
+        launched.clear()
+        offered.clear()
+        moves.clear()
+    }
+
+    private fun quote(text: String) = "'" + text.replace("'", "'\\''") + "'"
+
+    /** Closes a window's app, and brings VR back to the phone's screen after the last one. */
+    private fun close(display: Int) = synchronized(windows) {
+        windows.remove(display)?.let { stop(it) }
+        showVr()
+    }
+
+    private fun showVr() { if (windows.isEmpty()) sh("am start -n $PKG/.MainActivity") }
+
+    /** Ends the window's task. The app itself is stopped only if the user opened it and no other window needs it. */
+    private fun stop(window: AppWindow) {
+        val shared = windows.values.any { it !== window && it.pkg == window.pkg }
+        if (!shared && launched.remove(window.pkg)) sh("am force-stop ${quote(window.pkg)}")
+        else if (window.task >= 0) call("removeTask", window.task)
+    }
+
+    private val activityManager by lazy { Class.forName("android.app.ActivityManagerNative").getMethod("getDefault").invoke(null)!! }
+
+    /** Calls a method of the hidden activity manager interface (Android 6 and 7). */
+    private fun call(name: String, vararg args: Any?): Any? =
+        Class.forName("android.app.IActivityManager").methods.first { it.name == name }.invoke(activityManager, *args)
+
+    private fun runningTasks() = (call("getTasks", 100, 0) as List<*>)
+        .map { it as android.app.ActivityManager.RunningTaskInfo }.filter { it.baseActivity != null }
 
     private fun launch(display: Int, component: String): String {
         val pkg = component.substringBefore('/')
-        appPackage = pkg
-        container = null
-        val quoted = "'" + component + "'"
-        sh("am force-stop $pkg") // a running task would otherwise stay on the phone screen
-        if (Build.VERSION.SDK_INT >= 26) return sh("am start --display $display -n $quoted").lines().last { it.isNotBlank() }
+        val quoted = quote(component)
+        sh("am force-stop ${quote(pkg)}") // a running task would otherwise stay on the phone screen
+        val window = AppWindow(display, pkg)
+        if (Build.VERSION.SDK_INT >= 26) {
+            val result = sh("am start --display $display -n $quoted").lines().last { it.isNotBlank() }
+            if ("Error" !in result && "Exception" !in result) { windows[display] = window; launched.add(pkg) }
+            return result
+        }
         if (Process.myUid() != 0) return "Root is required to launch apps before Android 8"
-        val am = Class.forName("android.app.ActivityManagerNative").getMethod("getDefault").invoke(null)!!
-        fun call(name: String) = Class.forName("android.app.IActivityManager").methods.first { it.name == name }
-        val created = call("createStackOnDisplay").invoke(am, display) ?: return "No stack on that display"
-        container = created
-        val stack = Class.forName("android.app.IActivityContainer").getMethod("getStackId").invoke(created) as Int
+        if (windows.isEmpty()) tasksBefore = runningTasks().map { it.id }.toSet()
+        createStack(window)
         sh("am start -n $quoted")
         for (attempt in 1..20) {
             Thread.sleep(250)
-            val tasks = call("getTasks").invoke(am, 50, 0) as List<*>
-            val task = tasks.map { it as android.app.ActivityManager.RunningTaskInfo }
-                .firstOrNull { it.baseActivity?.packageName == pkg } ?: continue
-            call("moveTaskToStack").invoke(am, task.id, stack, true)
+            val task = runningTasks().firstOrNull { it.baseActivity!!.packageName == pkg } ?: continue
+            window.task = task.id
+            call("moveTaskToStack", task.id, window.stack, true)
             // An activity keeps the display it was created on, so one created before the move draws on the
             // phone's screen. Restarting the task recreates it on the app's display.
             sh("am start -n $quoted -f 0x10008000") // NEW_TASK | CLEAR_TASK
-            call("setFocusedStack").invoke(am, stack)
+            windows[display] = window
+            launched.add(pkg)
+            focus(window)
             return "Opened $pkg"
         }
         return "App did not start"
     }
 
-    private fun key(code: Int) {
-        val time = SystemClock.uptimeMillis()
-        for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
-            val event = KeyEvent(time, time, action, code, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
-            if (appDisplay != 0) try { target(event) }
-            catch (e: Exception) { println("Could not target display: $e") }
-            // Before Android 8 the app's container delivers to its own display.
-            if (Build.VERSION.SDK_INT < 26 && container != null) injectIntoContainer(event) else inject(event)
+    private fun createStack(window: AppWindow) {
+        val created = checkNotNull(call("createStackOnDisplay", window.display)) { "No stack on that display" }
+        window.container = created
+        window.stack = Class.forName("android.app.IActivityContainer").getMethod("getStackId").invoke(created) as Int
+    }
+
+    /** Before Android 8 keys go to the focused stack, whatever their display. */
+    private fun focus(window: AppWindow) {
+        if (Build.VERSION.SDK_INT < 26) call("setFocusedStack", window.stack)
+    }
+
+    /**
+     * Before Android 8 every new task opens on the phone's screen, over VR, even when an app on another
+     * display starts it. Asks for a window for each, and reports windows whose app is gone.
+     */
+    private fun watch() = attempt("Watching windows") {
+        synchronized(windows) {
+            if (windows.isEmpty()) return@synchronized
+            val running = runningTasks().associate { it.id to it.baseActivity!!.packageName }
+            val stacks = (call("getAllStackInfos") as List<*>).associate {
+                val type = it!!.javaClass
+                type.getField("stackId").getInt(it) to (type.getField("taskIds").get(it) as IntArray).toList()
+            }
+            for (window in windows.values) window.missing = if (window.task in running) 0 else window.missing + 1
+            offered.retainAll(running.keys)
+            val known = windows.values.map { it.task }.toSet() + offered
+            for (task in Tasks.wanted(running, stacks, known, tasksBefore, PKG)) {
+                val pkg = running.getValue(task)
+                // A start screen that opened the real one and closed: keep using its window.
+                val old = windows.values.firstOrNull { it.missing > 0 && it.pkg == pkg }
+                if (old != null) attempt("Moving a window") { out?.println("S " + adopt(old.display, task)) }
+                else { offered.add(task); out?.println("N $task $pkg") }
+            }
+            for (window in windows.values.filter { it.missing > 1 }) {
+                windows.remove(window.display)
+                out?.println("X ${window.display}")
+                showVr()
+            }
         }
     }
 
-    private fun injectIntoContainer(event: InputEvent) {
-        val target = container ?: return // never fall back to the phone's own screen
+    /** Moves a task from the phone's screen to a display. */
+    private fun adopt(display: Int, id: Int): String {
+        fun find() = runningTasks().firstOrNull { it.id == id }
+        var task = find() ?: return "The new window closed again"
+        // A task whose first activity has not started yet would be removed by the restart below.
+        for (attempt in 1..20) {
+            if (task.numRunning > 0) break
+            Thread.sleep(100)
+            task = find() ?: return "The new window closed again"
+        }
+        val base = task.baseActivity!!
+        val now = SystemClock.uptimeMillis()
+        moves.removeAll { now - it.second > 10_000 }
+        if (moves.count { it.first == base.flattenToString() } >= 3) { // it opens a new task each time it starts
+            offered.remove(id)
+            call("removeTask", id)
+            return "${base.packageName} cannot open in a window"
+        }
+        moves.add(base.flattenToString() to now)
+        val window = AppWindow(display, base.packageName)
+        window.task = id
+        createStack(window)
+        val intent = baseIntent(id) ?: Intent().setComponent(base)
+        call("moveTaskToStack", id, window.stack, true)
+        // As in launch: recreate it on its display. Android looks for the task on the newest display first,
+        // so this finds the moved one even if the app has other windows.
+        val drop = Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_TASK_ON_HOME or
+            Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED or Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY
+        intent.flags = (intent.flags and drop.inv()) or Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+        try { start(intent) } catch (e: Exception) { call("removeTask", id); throw e }
+        windows[display] = window
+        offered.remove(id)
+        focus(window)
+        return "Opened a new window"
+    }
+
+    /** What the task was started with, such as the page to show. */
+    private fun baseIntent(id: Int): Intent? {
+        val result = call("getRecentTasks", 100, 1 /* RECENT_WITH_EXCLUDED */, 0)!!
+        val list = result as? List<*> ?: result.javaClass.getMethod("getList").invoke(result) as List<*> // Android 7
+        return list.map { it as android.app.ActivityManager.RecentTaskInfo }.firstOrNull { it.persistentId == id }?.baseIntent
+    }
+
+    private fun start(intent: Intent) {
+        val method = Class.forName("android.app.IActivityManager").methods.first { it.name == "startActivity" }
+        val at = method.parameterTypes.indexOf(Intent::class.java)
+        val args = method.parameterTypes.mapIndexed { i, type ->
+            when {
+                i == at -> intent
+                i == at + 1 -> intent.type
+                type == Int::class.javaPrimitiveType -> 0
+                else -> null
+            }
+        }
+        val result = method.invoke(activityManager, *args.toTypedArray()) as Int
+        check(result >= 0) { "Android refused to start it ($result)" }
+    }
+
+    /** The app has no room for this task. Left alone, it would cover VR. */
+    private fun refuse(id: Int) = attempt("Close") {
+        synchronized(windows) { offered.remove(id); call("removeTask", id) }
+    }
+
+    private fun key(window: AppWindow, code: Int) {
+        val time = SystemClock.uptimeMillis()
+        for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+            val event = KeyEvent(time, time, action, code, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
+            try { target(event, window.display) } catch (e: Exception) { println("Could not target display: $e") }
+            // Before Android 8 the app's container delivers to its own display.
+            if (Build.VERSION.SDK_INT < 26) injectIntoContainer(window, event) else inject(event)
+        }
+    }
+
+    private fun injectIntoContainer(window: AppWindow, event: InputEvent) {
+        val target = window.container ?: return // never fall back to the phone's own screen
         Class.forName("android.app.IActivityContainer").getMethod("injectEvent", InputEvent::class.java)
             .invoke(target, event)
     }
 
-    /** Touches the app's display. Never injects without a target, which would touch the phone's own screen. */
-    private fun touch(action: Int, x: Float, y: Float) {
-        val display = appDisplay
-        if (display == 0 || Build.VERSION.SDK_INT == 26) return
+    /** Touches the window's display. */
+    private fun touch(window: AppWindow, action: Int, x: Float, y: Float) {
+        if (Build.VERSION.SDK_INT == 26) return
         val time = SystemClock.uptimeMillis()
-        if (action == MotionEvent.ACTION_DOWN) touchStart = time
-        val event = MotionEvent.obtain(touchStart, time, action, x, y, 0)
+        if (action == MotionEvent.ACTION_DOWN) window.touchStart = time
+        val event = MotionEvent.obtain(window.touchStart, time, action, x, y, 0)
         event.source = InputDevice.SOURCE_TOUCHSCREEN
         try {
-            target(event)
+            target(event, window.display)
             if (Build.VERSION.SDK_INT >= 29) inject(event)
-            else if (Build.VERSION.SDK_INT < 26) injectIntoContainer(event)
+            else if (Build.VERSION.SDK_INT < 26) injectIntoContainer(window, event)
             else {
-                val current = forwarder?.takeIf { it.first == display }
-                    ?: (display to createForwarder(display)).also { forwarder = it }
+                val forwarder = window.forwarder ?: createForwarder(window.display).also { window.forwarder = it }
                 Class.forName("android.app.IInputForwarder").getMethod("forwardEvent", InputEvent::class.java)
-                    .invoke(current.second, event)
+                    .invoke(forwarder, event)
             }
         } finally { event.recycle() }
     }
 
     /**
-     * Names the app's display on the event itself. Android 10+ needs this, and so does Samsung's Android 6,
+     * Names the display on the event itself. Android 10+ needs this, and so does Samsung's Android 6,
      * which ignores the display given at injection. Older stock Android has no such method.
      */
-    private fun target(event: InputEvent) {
+    private fun target(event: InputEvent, display: Int) {
         val set = try { event.javaClass.getMethod("setDisplayId", Int::class.javaPrimitiveType) }
         catch (e: NoSuchMethodException) { if (Build.VERSION.SDK_INT >= 29) throw e else return }
-        set.invoke(event, appDisplay)
+        set.invoke(event, display)
     }
 
     private fun inputManager(): Any =

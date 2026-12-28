@@ -22,7 +22,7 @@ The sections below describe direction and rules. This one describes what exists.
 - Stereo VR home with a 360 environment and ambient sound, curved menus, icon bar, app grid, optional gaze selection (off by default).
 - User-chosen background: JPG image and MP3 sound, picked from storage inside VR.
 - WebView browser with downloads on a private virtual display.
-- 2D apps on a virtual display, controlled through a privileged helper (root, or ADB on Android 8+).
+- 2D apps in up to six draggable windows, each on its own virtual display, controlled through a privileged helper (root, or ADB on Android 8+).
 - First-run setup in VR: root check, controller question, controller layout. It runs with gaze on.
 - DualSense and Joy-Con input, 3DoF tracking, recentering.
 - Lens correction with one strength setting (`Lens.kt`), on by default.
@@ -31,8 +31,8 @@ The sections below describe direction and rules. This one describes what exists.
 restore, startup integration, media projection service (needed to open apps on Android 14+), CI.
 
 **Verified on hardware:** only showing an app and pointer taps with a DualSense on a rooted Galaxy Note 4
-(Android 6.0.1), before the current menus. The current menus, setup, file picker, gaze, browser, environment, sound
-and lens correction have not been run on any device.
+(Android 6.0.1), before the current menus. The current menus, app windows, setup, file picker, gaze, browser,
+environment, sound and lens correction have not been run on any device.
 
 **Build and test**, from `android/`:
 
@@ -48,7 +48,7 @@ and lens correction have not been run on any device.
 - Gaze navigation is unimportant (maintainer's call). The existing gaze selection is not a requirement for new features.
 - Menus are drawn with Canvas into textures; Android views are used only inside the browser.
 - Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Setup.kt`, `Files.kt`, `Lens.kt`,
-  `Pointer.kt`, `DualSense.kt`, `DownloadInfo.kt`) with tests.
+  `Workspace.kt`, `Tasks.kt`, `Pointer.kt`, `DualSense.kt`, `DownloadInfo.kt`) with tests.
 - Bundled assets `bg.jpg` and `bg.mp3` are CC0. Only add assets that may be redistributed.
 
 ## 2. Product principles
