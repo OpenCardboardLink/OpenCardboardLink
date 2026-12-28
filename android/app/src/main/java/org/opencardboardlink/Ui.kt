@@ -107,3 +107,12 @@ fun toUrl(input: String): String {
     return if (' ' !in text && ('.' in host.trim('.') || host == "localhost")) "https://$text"
     else "https://duckduckgo.com/?q=" + URLEncoder.encode(text, "UTF-8")
 }
+
+/**
+ * How much to scale a page so it appears at [wanted] density, given the density the WebView [reported] from
+ * JavaScript. An answer that makes no sense leaves the page as it is.
+ */
+fun pageZoom(reported: String?, wanted: Float): Float {
+    val actual = reported?.toFloatOrNull() ?: return 1f
+    return if (actual in 0.5f..8f) wanted / actual else 1f
+}

@@ -21,7 +21,9 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `Backdrop.kt` | Loads and imports the background image and sound |
 | `Setup.kt` | First-run setup steps, root check result and its message |
 | `Lens.kt` | Lens correction math and the slider that adjusts it |
-| `Browser.kt` | WebView, toolbar and keyboard on a private virtual display |
+| `Browser.kt` | WebView, toolbar, keyboard and downloads list on a private virtual display |
+| `Downloads.kt` | Saves browser files with Android's DownloadManager |
+| `DownloadInfo.kt` | Download file names and status text |
 | `Helper.kt` | Privileged process |
 | `DualSense.kt` | DualSense button and axis mapping, shared by both processes |
 | `Controls.kt` | The actions controllers can be bound to, and Joy-Con stick detection |
@@ -82,5 +84,5 @@ resumed and no app is open.
 ## Tests
 
 JUnit tests in `android/app/src/test/` cover pose math, the pointer, DualSense and Joy-Con detection, lens correction,
-the setup logic in `Setup.kt`, the file logic in `Files.kt` and the menu logic in `Ui.kt`. Rendering, the browser and
-the helper have no automated tests.
+download names and status, the setup logic in `Setup.kt`, the file logic in `Files.kt` and the menu logic in
+`Ui.kt`. Rendering, the browser and the helper have no automated tests.

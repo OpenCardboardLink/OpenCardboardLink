@@ -1,5 +1,6 @@
 package org.opencardboardlink
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -32,7 +33,8 @@ import kotlin.math.hypot
 private const val APP_DPI = 240
 private const val TOAST_MILLIS = 5000L
 private const val TILES_PER_PAGE = 15
-private const val STORAGE = android.Manifest.permission.READ_EXTERNAL_STORAGE
+// One prompt covers both.
+private val STORAGE = arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
 private const val STORAGE_AT_START = 2
 private const val STORAGE_FOR_PICKER = 3
 
@@ -139,12 +141,18 @@ class MainActivity : Activity(), SensorEventListener {
         startAmbient()
         loadApps()
         render()
-        // Answer these before putting the phone in the viewer. Storage is asked for once, for the file picker.
-        if (canReadFiles() || settings.getBoolean("askedStorage", false)) askProjection()
-        else requestPermissions(arrayOf(STORAGE), STORAGE_AT_START)
+        // Answer these before putting the phone in the viewer. Storage is asked for once, for the file picker and downloads.
+        // When only reading is allowed, Android adds saving without asking again.
+        val asked = settings.getBoolean("askedStorage", false)
+        if (if (canReadFiles()) canSaveFiles() else asked) askProjection()
+        else requestPermissions(STORAGE, STORAGE_AT_START)
     }
 
-    private fun canReadFiles() = checkSelfPermission(STORAGE) == PackageManager.PERMISSION_GRANTED
+    private fun canReadFiles() =
+        checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+
+    private fun canSaveFiles() =
+        checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, results: IntArray) {
         if (requestCode == STORAGE_AT_START) {
@@ -191,7 +199,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun openPicker(media: Media) {
         picking = media
         if (canReadFiles()) openFolder(Environment.getExternalStorageDirectory())
-        else requestPermissions(arrayOf(STORAGE), STORAGE_FOR_PICKER)
+        else requestPermissions(STORAGE, STORAGE_FOR_PICKER)
     }
 
     /** Phone storage first, then any SD card. */
@@ -344,7 +352,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun openBrowser(): Boolean {
         val surface = browserSurface ?: run { toast("The browser is not ready yet"); return false }
         return try {
-            browser?.resume() ?: run { browser = Browser(this, surface) { closeBrowser() } }
+            browser?.resume() ?: run { browser = Browser(this, surface, { toast(it); repaintDock() }) { closeBrowser() } }
             true
         } catch (e: RuntimeException) { toast("Browser unavailable: ${e.message}"); false }
     }

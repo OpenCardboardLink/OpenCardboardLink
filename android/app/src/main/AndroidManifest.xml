@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-feature android:glEsVersion="0x00020000" android:required="true" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Saves browser downloads in the shared Download folder. Without it they go to the app's own folder. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
     <!-- For choosing a background image and audio file. -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <!-- Cleartext: the browser must be able to open http:// sites. -->

@@ -22,8 +22,9 @@ Android 14 and later block apps that target this old an API from ordinary instal
 
 ## First run
 
-1. Answer the storage and screen capture prompts **before** putting the phone in the viewer. Storage is only for
-   choosing your own background and can be denied. Screen capture is needed to show apps.
+1. Answer the storage and screen capture prompts **before** putting the phone in the viewer. Storage is for saving
+   browser downloads to the Download folder and choosing your own background, and can be denied. Screen capture is
+   needed to show apps.
 2. Setup then starts in VR, with gaze select on: look at a button until the ring fills.
    - **App access** checks whether root is granted. If it is not, setup warns that opening any app in VR is broken
      until the phone is rooted. After granting root, choose **Check again**. The browser and menus work without it.
@@ -76,10 +77,18 @@ Select, go up with Back or the Up button, and turn pages with the arrows or by m
 
 ## Browser
 
-Needs no helper or root. The toolbar has back, forward, reload, start page, address, scroll up/down, keyboard
-and close. Select the address bar to type an address or a DuckDuckGo search.
+Needs no helper or root. The toolbar has back, forward, reload, start page, address, scroll up/down, downloads,
+keyboard and close. Select the address bar to type an address or a DuckDuckGo search.
 
-It opens only `http` and `https`, and has no tabs, downloads or fullscreen video.
+It opens only `http` and `https`, and has no tabs or fullscreen video.
+
+**Downloads:** the browser asks before it saves a file. The downloads button lists files with their progress, and
+cancels or deletes them. Files go to the phone's Download folder, or to
+`Android/data/org.opencardboardlink/files/Download` if you refused the storage permission; uninstalling the app
+deletes that folder. Android runs the downloads, so they continue when you leave the browser. Files that a page
+builds itself (`blob:` and `data:` links) cannot be saved, and downloaded files cannot be opened from VR yet.
+
+Pages are laid out about 730 CSS pixels wide on every phone. The size is `DPI` in `Browser.kt`: higher is larger.
 
 ## Helper
 
