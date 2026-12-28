@@ -93,7 +93,6 @@ object Helper {
             if (type == 1) {
                 val button = DualSense.button(code, genericDriver)
                 if (button == DualSense.Button.R2) "R $value" // release matters: it ends a touch
-                else if (button == DualSense.Button.CROSS) "X $value" // held Cross drags
                 else if (value == 1) press(button) else null
             } else if (type != 3) null
             else if (code == 16 || code == 17) press(DualSense.direction(code == 16, value)) // d-pad

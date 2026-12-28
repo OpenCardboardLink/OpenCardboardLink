@@ -144,16 +144,6 @@ class MainActivity : Activity(), SensorEventListener {
         }
     }
 
-    /** Holding Cross at a visible pointer touches until release, so moving the stick drags. */
-    private fun cross(down: Boolean) {
-        val token = DualSense.token(DualSense.Button.CROSS)
-        val selects = prefs.getString(token, Action.SELECT.name) == Action.SELECT.name
-        if (!down) endTouch(MotionEvent.ACTION_UP)
-        else if (appOpen && binding < 0 && selects && renderer.pointer != null) {
-            touching = true; touch(MotionEvent.ACTION_DOWN)
-        } else press(token)
-    }
-
     private fun endTouch(action: Int) {
         if (touching) { touching = false; touch(action) }
     }
@@ -258,7 +248,6 @@ class MainActivity : Activity(), SensorEventListener {
                             if (line.startsWith("B ")) press(line.substring(2))
                             else if (line.startsWith("S ")) { message = line.substring(2); render() }
                             else if (line.startsWith("R ")) trigger(line.substring(2) != "0")
-                            else if (line.startsWith("X ")) cross(line.substring(2) != "0")
                             else if (line.startsWith("P ")) line.split(" ").let { stickMoved(it[1].toFloat(), it[2].toFloat()) }
                         }
                     }
