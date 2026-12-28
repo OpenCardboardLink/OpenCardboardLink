@@ -12,10 +12,11 @@ import java.nio.ByteOrder
 const val PORT = 38917
 private const val PKG = "org.opencardboardlink"
 
-/** Runs through app_process as root (or shell): reads Joy-Cons, injects keys, launches apps. */
+/** Runs through app_process as root (or shell): reads Joy-Cons and DualSense, injects keys, launches apps. */
 object Helper {
     @Volatile private var out: PrintWriter? = null
     private val grabbed = HashMap<String, FileInputStream>()
+    @Volatile private var appDisplay = 0
 
     @JvmStatic fun main(args: Array<String>) {
         val server = ServerSocket(PORT, 4, InetAddress.getByName("127.0.0.1"))
@@ -34,6 +35,7 @@ object Helper {
             scanner.join()
             synchronized(grabbed) { grabbed.values.forEach { it.close() }; grabbed.clear() } // releases the grab
             out = null
+            appDisplay = 0
             client.close()
         }
     }
@@ -55,19 +57,49 @@ object Helper {
 
     private fun scan() {
         var path = ""
-        for (line in sh("getevent -pl").lines()) {
+        val info = sh("getevent -pil")
+        for (pad in DualSense.parseDevices(info)) synchronized(grabbed) {
+            if (pad.path !in grabbed) open(pad.path) { dualSenseReader(pad.genericDriver) }
+        }
+        for (line in info.lines()) {
             if (line.startsWith("add device")) path = line.substringAfter(": ").trim()
             val name = line.trim().removePrefix("name:").trim().trim('"')
             if (line.trim().startsWith("name:") && (name.contains("Joy-Con") || name.contains("Pro Controller"))) {
-                synchronized(grabbed) { if (path !in grabbed) open(path, name) }
+                synchronized(grabbed) { if (path !in grabbed) open(path) { joyConReader(name) } }
             }
         }
     }
 
-    private fun open(path: String, name: String) {
+    /** Turns evdev events into the token to send, or null. */
+    private fun joyConReader(name: String): (Int, Int, Int) -> String? = { type, code, value ->
+        val pressed = (type == 1 && value == 1) || (type == 3 && (code == 16 || code == 17) && value != 0)
+        if (pressed) "${name.replace(' ', '_')}:$type:$code:$value" else null
+    }
+
+    private fun dualSenseReader(genericDriver: Boolean): (Int, Int, Int) -> String? {
+        val stick = intArrayOf(0, 0)
+        return { type, code, value ->
+            val button = when {
+                type == 1 && value == 1 -> DualSense.button(code, genericDriver)
+                type == 3 && (code == 16 || code == 17) -> DualSense.direction(code == 16, value) // d-pad
+                type == 3 && (code == 0 || code == 1) -> { // left stick, 0..255
+                    val sign = DualSense.stick(stick[code], (value - 127.5f) / 127.5f)
+                    if (sign == stick[code]) null else {
+                        stick[code] = sign
+                        DualSense.direction(code == 0, sign)
+                    }
+                }
+                else -> null
+            }
+            button?.let { DualSense.token(it) }
+        }
+    }
+
+    private fun open(path: String, reader: () -> (Int, Int, Int) -> String?) {
         val input = try { FileInputStream(path) } catch (e: IOException) { return }
         grab(input.fd)
         grabbed[path] = input
+        val read = reader()
         Thread {
             val timeSize = if (Process.is64Bit()) 16 else 8
             val bytes = ByteArray(timeSize + 8)
@@ -79,8 +111,7 @@ object Helper {
                     val type = data.getShort(timeSize).toInt()
                     val code = data.getShort(timeSize + 2).toInt()
                     val value = data.getInt(timeSize + 4)
-                    val pressed = (type == 1 && value == 1) || (type == 3 && (code == 16 || code == 17) && value != 0)
-                    if (pressed) out?.println("B ${name.replace(' ', '_')}:$type:$code:$value")
+                    read(type, code, value)?.let { out?.println("B $it") }
                 }
             } catch (e: IOException) {
                 synchronized(grabbed) { if (grabbed[path] === input) grabbed.remove(path) }
@@ -102,8 +133,11 @@ object Helper {
     private fun handle(c: List<String>) {
         when (c[0]) {
             "K" -> key(c[1].toInt())
-            "H" -> sh("am start -n $PKG/.MainActivity")
-            "L" -> out?.println("S " + try { launch(c[1].toInt(), c[2]) } catch (e: Exception) { "Launch failed: ${e.cause ?: e}" })
+            "H" -> { appDisplay = 0; sh("am start -n $PKG/.MainActivity") }
+            "L" -> {
+                appDisplay = c[1].toInt()
+                out?.println("S " + try { launch(appDisplay, c[2]) } catch (e: Exception) { "Launch failed: ${e.cause ?: e}" })
+            }
         }
     }
 
@@ -137,6 +171,10 @@ object Helper {
         val time = SystemClock.uptimeMillis()
         for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
             val event = KeyEvent(time, time, action, code, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
+            // Android 10+ sends keys to the focused display unless the event names one.
+            if (Build.VERSION.SDK_INT >= 29 && appDisplay != 0) try {
+                InputEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType).invoke(event, appDisplay)
+            } catch (e: Exception) { println("Could not target display: $e") }
             inject.invoke(instance, event, 0)
         }
     }

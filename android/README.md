@@ -13,10 +13,24 @@ Launching apps and controlling them needs a privileged helper.
 Restart the helper after updating the app (or reboot).
 
 ## Controls
-Pair the Joy-Cons over Bluetooth. Press any button, then follow the prompts to bind Up, Down, Left, Right,
-Select, Back and Home. Redo it under Settings > Controller setup. Volume up or a screen tap recenters.
-Home leaves an app and returns to the menu.
+**DualSense (PS5):** hold Create + PS until the light bar blinks, then pair over Bluetooth. No setup needed.
+
+| Input | Menu and apps |
+| --- | --- |
+| D-pad or left stick | Move |
+| Cross | Select |
+| Circle | Back |
+| Options or PS | Home (leaves an app) |
+
+Android may keep the PS button for itself when the helper is not running.
+Running Settings > Controller setup overrides these defaults.
+Opening and controlling apps needs the helper. It is not yet tested with a real DualSense.
+
+**Joy-Cons:** pair over Bluetooth. Press any button, then follow the prompts to bind Up, Down, Left, Right,
+Select, Back and Home. Redo it under Settings > Controller setup.
+
+Volume up or a screen tap recenters.
 
 ## Limits
-Button navigation only (no pointer or touch). Opening an app force-stops it first. No app icons.
+Button navigation only (no pointer or touch), so apps without D-pad focus support cannot be controlled. Opening an app force-stops it first. No app icons.
 Android 10+ is untested. Android 14+ needs a media projection service, which is not built.

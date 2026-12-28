@@ -130,8 +130,10 @@ class MainActivity : Activity(), SensorEventListener {
             binding = if (binding + 1 < Action.values().size) binding + 1 else -1
             return render()
         }
-        if (prefs.all.isEmpty()) { binding = 0; return render() }
-        val action = prefs.getString(token, null)?.let { Action.valueOf(it) } ?: return
+        // A saved binding wins; DualSense works without setup, other controllers are asked to bind first.
+        val preset = DualSense.defaultAction(token)
+        if (prefs.all.isEmpty() && !token.startsWith("ds:")) { binding = 0; return render() }
+        val action = prefs.getString(token, null)?.let { Action.valueOf(it) } ?: preset ?: return
         message = ""
         if (appOpen) {
             val code = when (action) {
@@ -229,18 +231,62 @@ class MainActivity : Activity(), SensorEventListener {
         val gamepad = event.source and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD
         if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) { renderer.recenter(); return true }
         if (!gamepad) return super.dispatchKeyEvent(event)
-        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) press("k:${event.keyCode}")
+        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) return true
+        val pad = event.device
+        if (pad == null || !DualSense.matches(pad.vendorId, pad.productId)) press("k:${event.keyCode}")
+        else dualSenseButton(pad, event)?.let { press(DualSense.token(it)) }
         return true
+    }
+
+    private fun dualSenseButton(pad: InputDevice, event: KeyEvent): DualSense.Button? {
+        // BUTTON_C exists only when Android has no DualSense key layout, so key codes are off; use scan codes.
+        if (pad.hasKeys(KeyEvent.KEYCODE_BUTTON_C)[0]) return DualSense.button(event.scanCode, true)
+        return when (event.keyCode) {
+            KeyEvent.KEYCODE_BUTTON_A -> DualSense.Button.CROSS
+            KeyEvent.KEYCODE_BUTTON_B -> DualSense.Button.CIRCLE
+            KeyEvent.KEYCODE_BUTTON_X -> DualSense.Button.SQUARE
+            KeyEvent.KEYCODE_BUTTON_Y -> DualSense.Button.TRIANGLE
+            KeyEvent.KEYCODE_BUTTON_L1 -> DualSense.Button.L1
+            KeyEvent.KEYCODE_BUTTON_R1 -> DualSense.Button.R1
+            KeyEvent.KEYCODE_BUTTON_L2 -> DualSense.Button.L2
+            KeyEvent.KEYCODE_BUTTON_R2 -> DualSense.Button.R2
+            KeyEvent.KEYCODE_BUTTON_THUMBL -> DualSense.Button.L3
+            KeyEvent.KEYCODE_BUTTON_THUMBR -> DualSense.Button.R3
+            KeyEvent.KEYCODE_BUTTON_SELECT -> DualSense.Button.CREATE
+            KeyEvent.KEYCODE_BUTTON_START -> DualSense.Button.OPTIONS
+            KeyEvent.KEYCODE_BUTTON_MODE -> DualSense.Button.PS
+            KeyEvent.KEYCODE_DPAD_UP -> DualSense.Button.UP
+            KeyEvent.KEYCODE_DPAD_DOWN -> DualSense.Button.DOWN
+            KeyEvent.KEYCODE_DPAD_LEFT -> DualSense.Button.LEFT
+            KeyEvent.KEYCODE_DPAD_RIGHT -> DualSense.Button.RIGHT
+            else -> null
+        }
     }
 
     private var hatX = 0
     private var hatY = 0
+    private var stickX = 0
+    private var stickY = 0
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         if (event.source and InputDevice.SOURCE_JOYSTICK != InputDevice.SOURCE_JOYSTICK) return super.dispatchGenericMotionEvent(event)
         val x = Math.round(event.getAxisValue(MotionEvent.AXIS_HAT_X))
         val y = Math.round(event.getAxisValue(MotionEvent.AXIS_HAT_Y))
-        if (x != hatX) { hatX = x; if (x != 0) press("x:$x") }
-        if (y != hatY) { hatY = y; if (y != 0) press("y:$y") }
+        val pad = event.device
+        val dualSense = pad != null && DualSense.matches(pad.vendorId, pad.productId)
+        if (x != hatX) {
+            hatX = x
+            if (x != 0) press(if (dualSense) DualSense.token(DualSense.direction(true, x)!!) else "x:$x")
+        }
+        if (y != hatY) {
+            hatY = y
+            if (y != 0) press(if (dualSense) DualSense.token(DualSense.direction(false, y)!!) else "y:$y")
+        }
+        if (dualSense) {
+            val sx = DualSense.stick(stickX, event.getAxisValue(MotionEvent.AXIS_X))
+            val sy = DualSense.stick(stickY, event.getAxisValue(MotionEvent.AXIS_Y))
+            if (sx != stickX) { stickX = sx; DualSense.direction(true, sx)?.let { press(DualSense.token(it)) } }
+            if (sy != stickY) { stickY = sy; DualSense.direction(false, sy)?.let { press(DualSense.token(it)) } }
+        }
         return true
     }
 
