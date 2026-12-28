@@ -35,6 +35,9 @@ class Tile(
 ) {
     enum class Kind { CARD, APP, DOCK, ARROW, BUTTON }
     fun contains(px: Float, py: Float) = px >= x && px < x + w && py >= y && py < y + h
+    /** Whether this shares panel area with [other]. The dock is a separate panel. */
+    fun covers(other: Tile) = (kind == Kind.DOCK) == (other.kind == Kind.DOCK) &&
+        x < other.x + other.w && other.x < x + w && y < other.y + other.h && other.y < y + h
 }
 
 /**
