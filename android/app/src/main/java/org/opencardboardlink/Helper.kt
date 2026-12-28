@@ -188,6 +188,9 @@ object Helper {
             val task = tasks.map { it as android.app.ActivityManager.RunningTaskInfo }
                 .firstOrNull { it.baseActivity?.packageName == pkg } ?: continue
             call("moveTaskToStack").invoke(am, task.id, stack, true)
+            // An activity keeps the display it was created on, so one created before the move draws on the
+            // phone's screen. Restarting the task recreates it on the app's display.
+            sh("am start -n $quoted -f 0x10008000") // NEW_TASK | CLEAR_TASK
             call("setFocusedStack").invoke(am, stack)
             return "Opened $pkg"
         }
