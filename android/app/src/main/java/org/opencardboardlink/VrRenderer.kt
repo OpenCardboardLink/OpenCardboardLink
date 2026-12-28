@@ -13,8 +13,8 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
 private const val RADIUS = 2.5f
-const val APP_WIDTH = 1280
-const val APP_HEIGHT = 720
+private const val APP_SHORT_SIDE = 720
+private const val APP_LONG_SIDE = 1280
 private const val EXTERNAL = 0x8D65 // GL_TEXTURE_EXTERNAL_OES
 
 class Menu(val labels: List<String>, val selected: Int, val status: String)
@@ -26,13 +26,22 @@ class VrRenderer(private val surfaceReady: (Surface) -> Unit) : GLSurfaceView.Re
     @Volatile var showApp = false
     /** Pointer on the app plane as fractions from its top left, or null when hidden. Replaced, never mutated. */
     @Volatile var pointer: FloatArray? = null
+    // Apps start in portrait: many phone apps do not work in a widescreen window.
+    @Volatile var landscape = false
+        private set
+    val appWidth get() = if (landscape) APP_LONG_SIDE else APP_SHORT_SIDE
+    val appHeight get() = if (landscape) APP_SHORT_SIDE else APP_LONG_SIDE
+    fun rotate(toLandscape: Boolean) {
+        landscape = toLandscape
+        frames?.setDefaultBufferSize(appWidth, appHeight)
+    }
     @Volatile private var recenterRequested = true
     fun recenter() { recenterRequested = true }
 
     private var program = 0
     private var appProgram = 0
     private var appTexture = 0
-    private var frames: SurfaceTexture? = null
+    @Volatile private var frames: SurfaceTexture? = null
     private val labels = HashMap<String, Int>()
     private var width = 1
     private var height = 1
@@ -61,7 +70,7 @@ class VrRenderer(private val surfaceReady: (Surface) -> Unit) : GLSurfaceView.Re
         glBindTexture(EXTERNAL, appTexture)
         glTexParameteri(EXTERNAL, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
         glTexParameteri(EXTERNAL, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
-        frames = SurfaceTexture(appTexture).apply { setDefaultBufferSize(APP_WIDTH, APP_HEIGHT) }
+        frames = SurfaceTexture(appTexture).apply { setDefaultBufferSize(appWidth, appHeight) }
         surfaceReady(Surface(frames))
     }
 
@@ -140,10 +149,12 @@ class VrRenderer(private val surfaceReady: (Surface) -> Unit) : GLSurfaceView.Re
             glUseProgram(program)
             draw(program, grid, GL_LINES, 84, vp)
             if (showApp) {
-                panel(appProgram, vp, 0f, 0f, 2.4f, 1.35f, appTexture, EXTERNAL, 1f)
+                val panelWidth = if (landscape) 2.4f else 1.24f
+                val panelHeight = panelWidth * appHeight / appWidth
+                panel(appProgram, vp, 0f, 0f, panelWidth, panelHeight, appTexture, EXTERNAL, 1f)
                 pointer?.let { // white square with a black rim, visible on any background
-                    val x = (it[0] - 0.5f) * 2.4f
-                    val y = (0.5f - it[1]) * 1.35f
+                    val x = (it[0] - 0.5f) * panelWidth
+                    val y = (0.5f - it[1]) * panelHeight
                     panel(program, vp, 0f, y, 0.04f, 0.04f, 0, GL_TEXTURE_2D, 0f, x, 0.01f)
                     panel(program, vp, 0f, y, 0.025f, 0.025f, 0, GL_TEXTURE_2D, 1f, x, 0.02f)
                 }

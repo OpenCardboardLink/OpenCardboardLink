@@ -20,6 +20,8 @@ object Helper {
     @Volatile private var appDisplay = 0
     private var touchStart = 0L
     private var forwarder: Pair<Int, Any>? = null // display id, IInputForwarder (Android 8.1 and 9)
+    private var container: Any? = null // IActivityContainer of the app's stack (Android 6 and 7)
+    private var appPackage: String? = null
 
     @JvmStatic fun main(args: Array<String>) {
         val server = ServerSocket(PORT, 4, InetAddress.getByName("127.0.0.1"))
@@ -39,6 +41,7 @@ object Helper {
             synchronized(grabbed) { grabbed.values.forEach { it.close() }; grabbed.clear() } // releases the grab
             out = null
             appDisplay = 0
+            container = null
             client.close()
         }
     }
@@ -146,9 +149,9 @@ object Helper {
 
     private fun handle(c: List<String>) {
         when (c[0]) {
-            "K" -> key(c[1].toInt())
+            "K" -> try { key(c[1].toInt()) } catch (e: Exception) { println("Key failed: ${e.cause ?: e}") }
             "T" -> try { touch(c[1].toInt(), c[2].toFloat(), c[3].toFloat()) } catch (e: Exception) { println("Touch failed: ${e.cause ?: e}") }
-            "H" -> { appDisplay = 0; sh("am start -n $PKG/.MainActivity") }
+            "H" -> closeApp()
             "L" -> {
                 appDisplay = c[1].toInt()
                 out?.println("S " + try { launch(appDisplay, c[2]) } catch (e: Exception) { "Launch failed: ${e.cause ?: e}" })
@@ -156,16 +159,28 @@ object Helper {
         }
     }
 
+    /** Home: kills the app and brings the VR menu back. */
+    private fun closeApp() {
+        appDisplay = 0
+        container = null
+        appPackage?.let { sh("am force-stop '$it'") }
+        appPackage = null
+        sh("am start -n $PKG/.MainActivity")
+    }
+
     private fun launch(display: Int, component: String): String {
         val pkg = component.substringBefore('/')
+        appPackage = pkg
+        container = null
         val quoted = "'" + component + "'"
         sh("am force-stop $pkg") // a running task would otherwise stay on the phone screen
         if (Build.VERSION.SDK_INT >= 26) return sh("am start --display $display -n $quoted").lines().last { it.isNotBlank() }
         if (Process.myUid() != 0) return "Root is required to launch apps before Android 8"
         val am = Class.forName("android.app.ActivityManagerNative").getMethod("getDefault").invoke(null)!!
         fun call(name: String) = Class.forName("android.app.IActivityManager").methods.first { it.name == name }
-        val container = call("createStackOnDisplay").invoke(am, display) ?: return "No stack on that display"
-        val stack = Class.forName("android.app.IActivityContainer").getMethod("getStackId").invoke(container) as Int
+        val created = call("createStackOnDisplay").invoke(am, display) ?: return "No stack on that display"
+        container = created
+        val stack = Class.forName("android.app.IActivityContainer").getMethod("getStackId").invoke(created) as Int
         sh("am start -n $quoted")
         for (attempt in 1..20) {
             Thread.sleep(250)
@@ -186,20 +201,28 @@ object Helper {
             // Android 10+ sends keys to the focused display unless the event names one.
             if (Build.VERSION.SDK_INT >= 29 && appDisplay != 0) try { target(event) }
             catch (e: Exception) { println("Could not target display: $e") }
-            inject(event)
+            // Before Android 8 the app's container delivers to its own display.
+            if (Build.VERSION.SDK_INT < 26 && container != null) injectIntoContainer(event) else inject(event)
         }
+    }
+
+    private fun injectIntoContainer(event: InputEvent) {
+        val target = container ?: return // never fall back to the phone's own screen
+        Class.forName("android.app.IActivityContainer").getMethod("injectEvent", InputEvent::class.java)
+            .invoke(target, event)
     }
 
     /** Touches the app's display. Never injects without a target, which would touch the phone's own screen. */
     private fun touch(action: Int, x: Float, y: Float) {
         val display = appDisplay
-        if (display == 0 || Build.VERSION.SDK_INT < 27) return
+        if (display == 0 || Build.VERSION.SDK_INT == 26) return
         val time = SystemClock.uptimeMillis()
         if (action == MotionEvent.ACTION_DOWN) touchStart = time
         val event = MotionEvent.obtain(touchStart, time, action, x, y, 0)
         event.source = InputDevice.SOURCE_TOUCHSCREEN
         try {
             if (Build.VERSION.SDK_INT >= 29) { target(event); inject(event) }
+            else if (Build.VERSION.SDK_INT < 26) injectIntoContainer(event)
             else {
                 val current = forwarder?.takeIf { it.first == display }
                     ?: (display to createForwarder(display)).also { forwarder = it }

@@ -16,6 +16,8 @@ import java.io.PrintWriter
 import java.net.Socket
 import java.util.concurrent.Executors
 
+private const val APP_DPI = 240
+
 class Item(val label: String, val run: () -> Unit)
 
 class MainActivity : Activity(), SensorEventListener {
@@ -27,7 +29,7 @@ class MainActivity : Activity(), SensorEventListener {
     private var appSurface: Surface? = null
     private var appOpen = false
     private var pending: String? = null
-    private val pointer = Pointer(APP_WIDTH, APP_HEIGHT)
+    private lateinit var pointer: Pointer
     private var touching = false
     private var ticking = false
     private var lastTick = 0L
@@ -62,6 +64,7 @@ class MainActivity : Activity(), SensorEventListener {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         sensors = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         renderer = VrRenderer { surface -> runOnUiThread { appSurface = surface; display?.surface = surface } }
+        pointer = Pointer(renderer.appWidth, renderer.appHeight)
         view = GLSurfaceView(this)
         view.setEGLContextClientVersion(2)
         view.preserveEGLContextOnPause = true
@@ -115,13 +118,15 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun nextTick() { Choreographer.getInstance().postFrameCallback(tick) }
 
-    private fun drawPointer() { renderer.pointer = floatArrayOf(pointer.x / APP_WIDTH, pointer.y / APP_HEIGHT) }
+    // The helper has no way to touch another display on Android 8.0.
+    private val canTouch = Build.VERSION.SDK_INT != 26
+
+    private fun drawPointer() { renderer.pointer = floatArrayOf(pointer.x / renderer.appWidth, pointer.y / renderer.appHeight) }
 
     private fun touch(action: Int) = send("T $action ${pointer.x} ${pointer.y}")
 
     private fun stickMoved(x: Float, y: Float) {
-        // Touch injection needs Android 8.1.
-        if (Build.VERSION.SDK_INT < 27 || !appOpen) return
+        if (!canTouch || !appOpen) return
         pointer.stick(x, y)
         if (!pointer.moving) return
         drawPointer()
@@ -133,7 +138,7 @@ class MainActivity : Activity(), SensorEventListener {
         val token = DualSense.token(DualSense.Button.R2)
         if (!down) endTouch(MotionEvent.ACTION_UP)
         else if (!appOpen || binding >= 0 || prefs.contains(token)) press(token)
-        else if (Build.VERSION.SDK_INT >= 27) {
+        else if (canTouch) {
             if (renderer.pointer == null) drawPointer() // first pull only shows where it would touch
             else { touching = true; touch(MotionEvent.ACTION_DOWN) }
         }
@@ -149,6 +154,15 @@ class MainActivity : Activity(), SensorEventListener {
         renderer.pointer = null
     }
 
+    /** Resizes the app's display in place, so the app stays open. */
+    private fun rotate(landscape: Boolean) {
+        if (renderer.landscape == landscape) return
+        resetPointer()
+        renderer.rotate(landscape)
+        pointer.resize(renderer.appWidth, renderer.appHeight)
+        display?.resize(renderer.appWidth, renderer.appHeight, APP_DPI)
+    }
+
     private fun open(component: String) {
         if (helper == null) { message = "Start the helper first (see README)"; return }
         pending = component
@@ -160,7 +174,7 @@ class MainActivity : Activity(), SensorEventListener {
         try {
             val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             projection = manager.getMediaProjection(resultCode, data)
-            display = projection!!.createVirtualDisplay("vr-app", APP_WIDTH, APP_HEIGHT, 240,
+            display = projection!!.createVirtualDisplay("vr-app", renderer.appWidth, renderer.appHeight, APP_DPI,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
                 appSurface, null, null)
             launch()
@@ -171,6 +185,7 @@ class MainActivity : Activity(), SensorEventListener {
         val component = pending ?: return
         val id = display!!.display.displayId
         resetPointer()
+        rotate(false)
         appOpen = true
         renderer.showApp = true
         send("L $id $component")
@@ -190,6 +205,13 @@ class MainActivity : Activity(), SensorEventListener {
         val action = prefs.getString(token, null)?.let { Action.valueOf(it) } ?: preset ?: return
         message = ""
         if (appOpen) {
+            if (action == Action.ROTATE) return rotate(!renderer.landscape)
+            // Many apps ignore D-pad keys, so Select taps while the pointer is visible.
+            if (action == Action.SELECT && renderer.pointer != null) {
+                if (!touching) { touch(MotionEvent.ACTION_DOWN); touch(MotionEvent.ACTION_UP) }
+                return
+            }
+            if (action != Action.BACK && action != Action.HOME) renderer.pointer = null // back to D-pad navigation
             val code = when (action) {
                 Action.UP -> KeyEvent.KEYCODE_DPAD_UP
                 Action.DOWN -> KeyEvent.KEYCODE_DPAD_DOWN
@@ -198,6 +220,7 @@ class MainActivity : Activity(), SensorEventListener {
                 Action.SELECT -> KeyEvent.KEYCODE_DPAD_CENTER
                 Action.BACK -> KeyEvent.KEYCODE_BACK
                 Action.HOME -> { resetPointer(); appOpen = false; renderer.showApp = false; send("H"); return render() }
+                Action.ROTATE -> return // handled above
             }
             return send("K $code")
         }

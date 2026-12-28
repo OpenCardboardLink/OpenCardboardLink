@@ -11,7 +11,7 @@ object DualSense {
 
     enum class Button(val action: Action?) {
         UP(Action.UP), DOWN(Action.DOWN), LEFT(Action.LEFT), RIGHT(Action.RIGHT),
-        CROSS(Action.SELECT), CIRCLE(Action.BACK), SQUARE(null), TRIANGLE(null),
+        CROSS(Action.SELECT), CIRCLE(Action.BACK), SQUARE(null), TRIANGLE(Action.ROTATE),
         L1(null), R1(null), L2(null), R2(null), L3(null), R3(null),
         CREATE(null), OPTIONS(Action.HOME), PS(Action.HOME), // Android may keep PS for itself
     }

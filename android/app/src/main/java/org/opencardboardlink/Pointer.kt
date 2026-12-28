@@ -6,7 +6,7 @@ private const val DEAD_ZONE = 0.15f
 private const val SPEED = 0.8f // display widths per second at full deflection
 
 /** Stick-driven pointer over the app's display, in pixels. Not thread safe. */
-class Pointer(private val width: Int, private val height: Int) {
+class Pointer(private var width: Int, private var height: Int) {
     var x = width / 2f
         private set
     var y = height / 2f
@@ -14,6 +14,9 @@ class Pointer(private val width: Int, private val height: Int) {
     private var velocityX = 0f
     private var velocityY = 0f
     val moving get() = velocityX != 0f || velocityY != 0f
+
+    /** The display changed size. */
+    fun resize(newWidth: Int, newHeight: Int) { width = newWidth; height = newHeight; center() }
 
     fun center() { x = width / 2f; y = height / 2f; stick(0f, 0f) }
 
