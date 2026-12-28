@@ -201,8 +201,7 @@ object Helper {
         val time = SystemClock.uptimeMillis()
         for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
             val event = KeyEvent(time, time, action, code, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
-            // Android 10+ sends keys to the focused display unless the event names one.
-            if (Build.VERSION.SDK_INT >= 29 && appDisplay != 0) try { target(event) }
+            if (appDisplay != 0) try { target(event) }
             catch (e: Exception) { println("Could not target display: $e") }
             // Before Android 8 the app's container delivers to its own display.
             if (Build.VERSION.SDK_INT < 26 && container != null) injectIntoContainer(event) else inject(event)
@@ -224,7 +223,8 @@ object Helper {
         val event = MotionEvent.obtain(touchStart, time, action, x, y, 0)
         event.source = InputDevice.SOURCE_TOUCHSCREEN
         try {
-            if (Build.VERSION.SDK_INT >= 29) { target(event); inject(event) }
+            target(event)
+            if (Build.VERSION.SDK_INT >= 29) inject(event)
             else if (Build.VERSION.SDK_INT < 26) injectIntoContainer(event)
             else {
                 val current = forwarder?.takeIf { it.first == display }
@@ -235,8 +235,14 @@ object Helper {
         } finally { event.recycle() }
     }
 
+    /**
+     * Names the app's display on the event itself. Android 10+ needs this, and so does Samsung's Android 6,
+     * which ignores the display given at injection. Older stock Android has no such method.
+     */
     private fun target(event: InputEvent) {
-        InputEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType).invoke(event, appDisplay)
+        val set = try { event.javaClass.getMethod("setDisplayId", Int::class.javaPrimitiveType) }
+        catch (e: NoSuchMethodException) { if (Build.VERSION.SDK_INT >= 29) throw e else return }
+        set.invoke(event, appDisplay)
     }
 
     private fun inputManager(): Any =
