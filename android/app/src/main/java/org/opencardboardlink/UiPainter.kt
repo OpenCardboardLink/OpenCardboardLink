@@ -38,8 +38,9 @@ class UiPainter(private val context: Context) {
         paint.color = Color.argb(30, 255, 255, 255)
         canvas.drawRect(40f, 116f, PANEL_WIDTH - 40f, 118f, paint)
         if (spec.heroIcon != 0) icon(canvas, spec.heroIcon, PANEL_WIDTH / 2f, 270f, 170f, ACCENT)
-        if (spec.heroText.isNotEmpty())
-            write(canvas, spec.heroText, PANEL_WIDTH / 2f, 450f, 38f, Color.WHITE, Paint.Align.CENTER, maxWidth = 1160f)
+        if (spec.heroText.isNotEmpty()) spec.heroText.lines().forEachIndexed { i, line ->
+            write(canvas, line, PANEL_WIDTH / 2f, 450f + i * 54f, 38f, Color.WHITE, Paint.Align.CENTER, maxWidth = 1160f)
+        }
         for (tile in spec.tiles) draw(canvas, tile, tile === hover, appIcon)
         if (spec.pages > 1) {
             val gap = 30f
@@ -99,6 +100,19 @@ class UiPainter(private val context: Context) {
             Tile.Kind.ARROW -> {
                 card(canvas, tile, hover)
                 icon(canvas, tile.icon, cx, cy, 48f, Color.WHITE)
+            }
+            Tile.Kind.SLIDER -> {
+                card(canvas, tile, hover)
+                val percent = Math.round(tile.value * 100)
+                write(canvas, tile.label, tile.trackX, tile.y + 54f, 32f, Color.WHITE, Paint.Align.LEFT)
+                write(canvas, if (percent == 0) "Off" else "$percent%", tile.trackX + tile.trackWidth, tile.y + 54f, 32f,
+                    if (percent == 0) MUTED else Color.WHITE, Paint.Align.RIGHT)
+                val y = tile.y + tile.h - 42f
+                val knob = tile.trackX + tile.value * tile.trackWidth
+                box(canvas, tile.trackX, y - 6f, tile.trackWidth, 12f, 6f, MUTED)
+                box(canvas, tile.trackX, y - 6f, knob - tile.trackX, 12f, 6f, ACCENT)
+                paint.color = Color.WHITE
+                canvas.drawCircle(knob, y, if (hover) 22f else 18f, paint)
             }
             Tile.Kind.BUTTON -> {
                 box(canvas, tile.x, tile.y, tile.w, tile.h, tile.h / 2, if (hover) ACCENT else CARD)

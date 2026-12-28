@@ -16,7 +16,7 @@ There is no CI yet, so run this yourself before opening a pull request.
 ## Good places to start
 
 - Run the app on your phone and report what breaks. Most of it is untested on hardware.
-- Viewer profiles and lens distortion correction.
+- Viewer profiles, building on the lens correction in `Lens.kt`.
 - App search, favorites and recent apps.
 - A media projection service, so apps can open on Android 14 and later.
 - A CI workflow that runs the command above.

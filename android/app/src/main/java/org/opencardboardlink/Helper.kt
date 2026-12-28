@@ -62,24 +62,37 @@ object Helper {
     }
 
     private fun scan() {
-        var path = ""
         val info = sh("getevent -pil")
         for (pad in DualSense.parseDevices(info)) synchronized(grabbed) {
             if (pad.path !in grabbed) open(pad.path) { dualSenseReader(pad.genericDriver) }
         }
-        for (line in info.lines()) {
-            if (line.startsWith("add device")) path = line.substringAfter(": ").trim()
-            val name = line.trim().removePrefix("name:").trim().trim('"')
-            if (line.trim().startsWith("name:") && (name.contains("Joy-Con") || name.contains("Pro Controller"))) {
-                synchronized(grabbed) { if (path !in grabbed) open(path) { joyConReader(name) } }
-            }
+        // Grabbed too, so that Android does not turn it into a mouse on the phone's screen.
+        for (touchpad in DualSense.parseTouchpads(info)) synchronized(grabbed) {
+            if (touchpad !in grabbed) open(touchpad) { touchpadReader() }
+        }
+        for (pad in Sticks.parseDevices(info)) synchronized(grabbed) {
+            if (pad.path !in grabbed) open(pad.path) { joyConReader(pad.name, pad.analog) }
         }
     }
 
     /** Turns evdev events into the line to send, or null. */
-    private fun joyConReader(name: String): (Int, Int, Int) -> String? = { type, code, value ->
-        val pressed = (type == 1 && value == 1) || (type == 3 && (code == 16 || code == 17) && value != 0)
-        if (pressed) "B ${name.replace(' ', '_')}:$type:$code:$value" else null
+    private fun joyConReader(name: String, analog: Boolean): (Int, Int, Int) -> String? {
+        val sticks = HashMap<Int, Int>() // axis to -1, 0 or 1
+        return read@{ type, code, value ->
+            val stick = analog && type == 3 && code in Sticks.AXES
+            val state = if (stick) DualSense.stick(sticks[code] ?: 0, value / Sticks.RANGE) else value
+            if (stick && sticks.put(code, state) ?: 0 == state) return@read null
+            val button = type == 1 && value in 0..1
+            val direction = stick || (type == 3 && (code == 16 || code == 17))
+            if (!button && !direction) null
+            else if (state == 0) "U"
+            else "B ${name.replace(' ', '_')}:$type:$code:$state"
+        }
+    }
+
+    private fun touchpadReader(): (Int, Int, Int) -> String? {
+        val swipe = DualSense.Swipe()
+        return { type, code, value -> swipe.event(type, code, value)?.let { "D $it" } }
     }
 
     private fun dualSenseReader(genericDriver: Boolean): (Int, Int, Int) -> String? {
@@ -93,14 +106,14 @@ object Helper {
             if (type == 1) {
                 val button = DualSense.button(code, genericDriver)
                 if (button == DualSense.Button.R2) "R $value" // release matters: it ends a touch
-                else if (value == 1) press(button) else null
+                else if (value == 1) press(button) else if (value == 0) "U" else null
             } else if (type != 3) null
-            else if (code == 16 || code == 17) press(DualSense.direction(code == 16, value)) // d-pad
+            else if (code == 16 || code == 17) press(DualSense.direction(code == 16, value)) ?: "U" // d-pad
             else if (code == 0 || code == 1) { // left stick: directions
                 val sign = DualSense.stick(stick[code], axis(value))
                 if (sign == stick[code]) return@read null
                 stick[code] = sign
-                press(DualSense.direction(code == 0, sign))
+                press(DualSense.direction(code == 0, sign)) ?: "U"
             } else if (code == rightX || code == rightY) { // right stick: pointer
                 val position = axis(value).let { if (abs(it) < 0.1f) 0f else it }
                 if (position == if (code == rightX) pointerX else pointerY) return@read null
@@ -132,6 +145,7 @@ object Helper {
                 synchronized(grabbed) { if (grabbed[path] === input) grabbed.remove(path) }
                 out?.println("R 0") // a controller that drops out must not leave a touch or pointer moving
                 out?.println("P 0 0")
+                out?.println("U")
             }
         }.start()
     }

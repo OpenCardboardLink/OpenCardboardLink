@@ -55,6 +55,32 @@ object DualSense {
         else -> 0
     }
 
+    /** Horizontal size of the touchpad, in the units its driver reports. */
+    const val TOUCHPAD_WIDTH = 1920f
+
+    /**
+     * Touchpads in `getevent -pil` output. Only the hid-playstation driver has one: with hid-generic the
+     * controller never sends touches.
+     */
+    fun parseTouchpads(getevent: String): List<String> = getevent.split("add device").mapNotNull { block ->
+        fun id(name: String) = Regex("$name\\s+([0-9a-f]{4})").find(block)?.groupValues?.get(1)?.toInt(16)
+        val path = Regex("/dev/input/event\\d+").find(block)?.value
+        path.takeIf { matches(id("vendor") ?: -1, id("product") ?: -1) && "BTN_TOUCH" in block && "ABS_HAT0X" !in block }
+    }
+
+    /** Turns touchpad evdev events into sideways swipes, as fractions of the touchpad's width. */
+    class Swipe {
+        private var last: Int? = null
+        /** BTN_TOUCH comes before the position in each report, so a new touch never counts as a move. */
+        fun event(type: Int, code: Int, value: Int): Float? {
+            if (type == 1 && code == 330) last = null // BTN_TOUCH
+            if (type != 3 || code != 0) return null // ABS_X
+            val from = last
+            last = value
+            return if (from == null) null else (value - from) / TOUCHPAD_WIDTH
+        }
+    }
+
     class Device(val path: String, val genericDriver: Boolean)
 
     /** DualSense gamepads in `getevent -pil` output. Its touchpad and motion sensor devices are skipped. */
