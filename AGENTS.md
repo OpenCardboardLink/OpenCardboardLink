@@ -42,13 +42,14 @@ run on any device.
 
 **Decisions to keep unless a maintainer changes them:**
 - targetSdk stays 23 (requested by the maintainer). Android 15+ refuses ordinary installation of such apps.
+- Gaze navigation is unimportant (maintainer's call). The existing gaze selection is not a requirement for new features.
 - Menus are drawn with Canvas into textures; Android views are used only inside the browser.
 - Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Pointer.kt`, `DualSense.kt`) with tests.
 - Bundled assets `bg.jpg` and `bg.mp3` are CC0. Only add assets that may be redistributed.
 
 ## 2. Product principles
 
-- **Phone stays in the headset:** Design normal navigation, app launching, settings, mode switching, and recovery for gaze or supported external input.
+- **Phone stays in the headset:** Design normal navigation, app launching, settings, mode switching, and recovery for supported external input. Controllers come first; gaze is a low-priority extra.
 - **Standalone works without a PC:** The standalone home environment and its core functions must not depend on a server, USB connection, or network.
 - **No root required for the standard experience:** Prefer public Android APIs. Treat device-owner, kiosk, custom-ROM, manufacturer-specific, and system-level options as optional advanced paths.
 - **Be honest about Android limitations:** An ordinary app cannot fully replace Android, control every system screen, force startup on every device, or capture and control every other app.
@@ -82,7 +83,7 @@ Expected responsibilities include:
 - Android app discovery and launching using supported package visibility APIs.
 - Virtual-screen experiments and compatibility handling.
 - Sensor access and head-pose production.
-- Gaze and supported external input.
+- Supported external input, with gaze as a low-priority extra.
 - PC connection UI, USB transport, and incoming video playback.
 - Persistent configuration and session restoration.
 
@@ -123,7 +124,7 @@ Standalone mode must run locally and remain useful with no PC connected.
 Core direction:
 - Stereoscopic VR home environment.
 - App library with search, favorites, and recent apps where practical.
-- Gaze-based navigation as the minimum interaction method.
+- Controller navigation as the main interaction method. Gaze selection is optional and low priority: keep it from getting in the way, but do not spend milestone work on it.
 - Support for compatible Bluetooth controllers and other external input.
 - Settings, calibration, battery/connection status, and recovery UI.
 - A clear way to return to the VR home environment.
@@ -349,7 +350,7 @@ Keep troubleshooting instructions actionable and include relevant logs or diagno
 Unless the issue or maintainers explicitly reprioritize work, follow this general order:
 
 1. Standalone renderer, viewer calibration, and 3DoF tracking.
-2. Standalone VR home, gaze navigation, and recovery.
+2. Standalone VR home, controller navigation, and recovery.
 3. App discovery and launching.
 4. Virtual-screen feasibility and supported app integration.
 5. Session persistence and best-effort startup.
