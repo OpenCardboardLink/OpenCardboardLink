@@ -1,0 +1,143 @@
+package org.opencardboardlink
+
+import android.content.Context
+import android.graphics.*
+import android.graphics.drawable.Drawable
+import android.text.TextPaint
+import android.text.TextUtils
+
+const val PANEL_WIDTH = 1280
+const val WINDOW_HEIGHT = 800
+const val DOCK_HEIGHT = 260
+
+private val PANEL = Color.argb(240, 28, 30, 35)
+private val CARD = Color.rgb(45, 48, 56)
+private val CARD_HOVER = Color.rgb(68, 73, 86)
+private val ACCENT = Color.rgb(45, 136, 255)
+private val MUTED = Color.rgb(170, 174, 184)
+
+/** What the main window shows. */
+class WindowSpec(
+    val title: String, val subtitle: String, val tiles: List<Tile>,
+    val heroIcon: Int = 0, val heroText: String = "", val pages: Int = 1, val page: Int = 0,
+)
+
+/** Draws the menu panels into bitmaps, which the renderer shows in the world. */
+class UiPainter(private val context: Context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val icons = HashMap<Int, Drawable>()
+    private val appIcons = HashMap<Tile, Drawable>()
+
+    fun window(spec: WindowSpec, hover: Tile?, appIcon: (Tile) -> Drawable?): Bitmap {
+        val bitmap = Bitmap.createBitmap(PANEL_WIDTH, WINDOW_HEIGHT, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        box(canvas, 0f, 0f, PANEL_WIDTH.toFloat(), WINDOW_HEIGHT.toFloat(), 44f, PANEL)
+        write(canvas, spec.title, 56f, 84f, 50f, Color.WHITE, Paint.Align.LEFT, bold = true)
+        write(canvas, spec.subtitle, PANEL_WIDTH - 56f, 80f, 28f, MUTED, Paint.Align.RIGHT, maxWidth = 800f)
+        paint.color = Color.argb(30, 255, 255, 255)
+        canvas.drawRect(40f, 116f, PANEL_WIDTH - 40f, 118f, paint)
+        if (spec.heroIcon != 0) icon(canvas, spec.heroIcon, PANEL_WIDTH / 2f, 270f, 170f, ACCENT)
+        if (spec.heroText.isNotEmpty())
+            write(canvas, spec.heroText, PANEL_WIDTH / 2f, 450f, 38f, Color.WHITE, Paint.Align.CENTER, maxWidth = 1160f)
+        for (tile in spec.tiles) draw(canvas, tile, tile === hover, appIcon)
+        if (spec.pages > 1) {
+            val gap = 30f
+            val left = PANEL_WIDTH / 2f - gap * (spec.pages - 1) / 2
+            for (i in 0 until spec.pages) {
+                paint.color = if (i == spec.page) Color.WHITE else Color.argb(80, 255, 255, 255)
+                canvas.drawCircle(left + i * gap, WINDOW_HEIGHT - 30f, 7f, paint)
+            }
+        }
+        return bitmap
+    }
+
+    fun dock(tiles: List<Tile>, hover: Tile?, time: String, battery: String, toast: String): Bitmap {
+        val bitmap = Bitmap.createBitmap(PANEL_WIDTH, DOCK_HEIGHT, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        if (toast.isNotEmpty()) {
+            text.textSize = 30f
+            val half = (text.measureText(toast).coerceAtMost(1100f) + 60f) / 2
+            box(canvas, PANEL_WIDTH / 2f - half, 0f, half * 2, 56f, 28f, PANEL)
+            write(canvas, toast, PANEL_WIDTH / 2f, 39f, 30f, Color.WHITE, Paint.Align.CENTER, maxWidth = 1100f)
+        }
+        box(canvas, 0f, 70f, PANEL_WIDTH.toFloat(), DOCK_HEIGHT - 70f, 60f, PANEL)
+        write(canvas, time, 130f, 165f, 48f, Color.WHITE, Paint.Align.CENTER, bold = true)
+        write(canvas, battery, 130f, 210f, 28f, MUTED, Paint.Align.CENTER)
+        for (tile in tiles) draw(canvas, tile, tile === hover) { null }
+        return bitmap
+    }
+
+    private fun draw(canvas: Canvas, tile: Tile, hover: Boolean, appIcon: (Tile) -> Drawable?) {
+        val cx = tile.x + tile.w / 2
+        val cy = tile.y + tile.h / 2
+        canvas.save()
+        if (hover) canvas.scale(1.06f, 1.06f, cx, cy)
+        when (tile.kind) {
+            Tile.Kind.DOCK -> {
+                val r = 48f
+                paint.color = if (tile.active) ACCENT else if (hover) CARD_HOVER else CARD
+                canvas.drawCircle(cx, tile.y + 62f, r, paint)
+                if (hover) ring(canvas) { canvas.drawCircle(cx, tile.y + 62f, r, it) }
+                icon(canvas, tile.icon, cx, tile.y + 62f, 54f, Color.WHITE)
+                write(canvas, tile.label, cx, tile.y + 148f, 26f, if (hover) Color.WHITE else MUTED, Paint.Align.CENTER)
+            }
+            Tile.Kind.APP -> {
+                if (hover) card(canvas, tile, true)
+                val icon = appIcons[tile] ?: appIcon(tile)?.also { appIcons[tile] = it }
+                icon?.let {
+                    it.setBounds((cx - 55).toInt(), (tile.y + 16).toInt(), (cx + 55).toInt(), (tile.y + 126).toInt())
+                    it.draw(canvas)
+                }
+                write(canvas, tile.label, cx, tile.y + 166f, 26f, Color.WHITE, Paint.Align.CENTER, maxWidth = tile.w - 16)
+            }
+            Tile.Kind.CARD -> {
+                card(canvas, tile, hover)
+                icon(canvas, tile.icon, cx, cy - 30, 96f, if (tile.active) ACCENT else Color.WHITE)
+                write(canvas, tile.label, cx, tile.y + tile.h - 36, 32f, Color.WHITE, Paint.Align.CENTER, maxWidth = tile.w - 24)
+            }
+            Tile.Kind.ARROW -> {
+                card(canvas, tile, hover)
+                icon(canvas, tile.icon, cx, cy, 48f, Color.WHITE)
+            }
+            Tile.Kind.BUTTON -> {
+                box(canvas, tile.x, tile.y, tile.w, tile.h, tile.h / 2, if (hover) ACCENT else CARD)
+                write(canvas, tile.label, cx, cy + 11, 32f, Color.WHITE, Paint.Align.CENTER)
+            }
+        }
+        canvas.restore()
+    }
+
+    private fun card(canvas: Canvas, tile: Tile, hover: Boolean) {
+        box(canvas, tile.x, tile.y, tile.w, tile.h, 30f, if (hover) CARD_HOVER else CARD)
+        if (hover) ring(canvas) { canvas.drawRoundRect(RectF(tile.x, tile.y, tile.x + tile.w, tile.y + tile.h), 30f, 30f, it) }
+    }
+
+    private fun ring(canvas: Canvas, shape: (Paint) -> Unit) {
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 5f; color = ACCENT }
+        shape(stroke)
+    }
+
+    private fun box(canvas: Canvas, x: Float, y: Float, w: Float, h: Float, radius: Float, color: Int) {
+        paint.color = color
+        canvas.drawRoundRect(RectF(x, y, x + w, y + h), radius, radius, paint)
+    }
+
+    private fun icon(canvas: Canvas, id: Int, cx: Float, cy: Float, size: Float, color: Int) {
+        val drawable = icons.getOrPut(id) { context.getDrawable(id)!!.mutate() }
+        drawable.setTint(color)
+        val half = size / 2
+        drawable.setBounds((cx - half).toInt(), (cy - half).toInt(), (cx + half).toInt(), (cy + half).toInt())
+        drawable.draw(canvas)
+    }
+
+    private fun write(canvas: Canvas, value: String, x: Float, y: Float, size: Float, color: Int, align: Paint.Align,
+                      bold: Boolean = false, maxWidth: Float = 0f) {
+        text.textSize = size
+        text.color = color
+        text.textAlign = align
+        text.typeface = Typeface.create("sans-serif-medium", if (bold) Typeface.BOLD else Typeface.NORMAL)
+        val shown = if (maxWidth > 0) TextUtils.ellipsize(value, text, maxWidth, TextUtils.TruncateAt.END) else value
+        canvas.drawText(shown.toString(), x, y, text)
+    }
+}
