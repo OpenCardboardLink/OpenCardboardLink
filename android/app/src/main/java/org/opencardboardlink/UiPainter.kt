@@ -38,8 +38,9 @@ class UiPainter(private val context: Context) {
         paint.color = Color.argb(30, 255, 255, 255)
         canvas.drawRect(40f, 116f, PANEL_WIDTH - 40f, 118f, paint)
         if (spec.heroIcon != 0) icon(canvas, spec.heroIcon, PANEL_WIDTH / 2f, 270f, 170f, ACCENT)
-        if (spec.heroText.isNotEmpty())
-            write(canvas, spec.heroText, PANEL_WIDTH / 2f, 450f, 38f, Color.WHITE, Paint.Align.CENTER, maxWidth = 1160f)
+        if (spec.heroText.isNotEmpty()) spec.heroText.lines().forEachIndexed { i, line ->
+            write(canvas, line, PANEL_WIDTH / 2f, 450f + i * 54f, 38f, Color.WHITE, Paint.Align.CENTER, maxWidth = 1160f)
+        }
         for (tile in spec.tiles) draw(canvas, tile, tile === hover, appIcon)
         if (spec.pages > 1) {
             val gap = 30f

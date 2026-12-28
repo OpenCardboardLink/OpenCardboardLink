@@ -23,14 +23,24 @@ Android 14 and later block apps that target this old an API from ordinary instal
 ## First run
 
 1. Accept the screen capture prompt **before** putting the phone in the viewer. It is needed to show apps.
-2. To open apps, start the helper (below). The browser and menus work without it.
+2. Setup then starts in VR, with gaze select on: look at a button until the ring fills.
+   - **App access** checks whether root is granted. If it is not, setup warns that opening any app in VR is broken
+     until the phone is rooted. After granting root, choose **Check again**. The browser and menus work without it.
+     On Android 8 and later the [ADB helper](#helper) also works, and setup says so while it is running.
+   - **Controller** asks whether you want one, then walks you through making a button layout.
+3. After a layout is made, gaze select goes back to your setting (off by default). If you choose gaze or skip the
+   layout, gaze select stays on.
+
+Setup runs until you finish it once. Clear the app's data to see it again.
 
 ## Menus
 
 The bar below you has **Apps, Browser, PC VR** (not built yet), **Settings, Recenter** and **Sound**.
 
 - **Select:** use a controller, or look at something and tap the screen.
+- With gaze select off, looking at something does not highlight it. Only the controller moves the highlight.
 - **Gaze select** (off by default): turn it on in Settings to select by looking until the ring fills.
+  After a selection, look away before selecting in the same place again.
 - The bar stays below an open app, so you can look at it to leave.
 - A dot marks the center of your view.
 - **Recenter:** the Recenter button, volume up, or a tap while looking at nothing.
@@ -96,7 +106,7 @@ Without the helper, Android may keep the PS button for itself.
 ### Joy-Con and other gamepads
 
 Pair over Bluetooth, press a button, then follow the prompts to bind Up, Down, Left, Right, Select, Back,
-Home and Rotate. Redo it under Settings > Controller setup, which also overrides the DualSense defaults.
+Home and Rotate. Canceling clears the layout. Redo it under Settings > Controller setup, which also overrides the DualSense defaults.
 There is no pointer and no motion input.
 
 ## Troubleshooting
