@@ -16,7 +16,7 @@ The Android client has:
 
 - A stereo VR home with a 360 environment and ambient sound
 - A bottom bar of icon buttons and a paged grid of your installed apps
-- Gaze selection, screen tap, DualSense and Joy-Con input
+- DualSense, Joy-Con and screen tap input, plus optional gaze selection (off by default)
 - A web browser with its own on-screen keyboard
 - 2D Android apps on a screen in front of you, in portrait or landscape (needs a [helper](android/README.md#helper))
 - 3DoF head tracking (rotation only, not position) and recentering

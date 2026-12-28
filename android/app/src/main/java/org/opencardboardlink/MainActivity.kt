@@ -226,7 +226,7 @@ class MainActivity : Activity(), SensorEventListener {
         return when (page) {
             Page.LIBRARY -> library()
             Page.SETTINGS -> {
-                val gaze = settings.getBoolean("gaze", true)
+                val gaze = settings.getBoolean("gaze", false)
                 WindowSpec("Settings", "OpenCardboardLink " + packageManager.getPackageInfo(packageName, 0).versionName, listOf(
                     card(0, 3, "Controller setup", R.drawable.ic_controller) {
                         prefs.edit().clear().apply(); binding = 0; render()
@@ -350,7 +350,7 @@ class MainActivity : Activity(), SensorEventListener {
         gazed = target
         // Focus follows the gaze when it moves, so it does not override the controller while the head is still.
         if (tile !== looked) { looked = tile; if (tile != null) focus(tile) }
-        val useGaze = settings.getBoolean("gaze", true)
+        val useGaze = settings.getBoolean("gaze", false)
         renderer.reticle = !appOpen || dockHit != null
         if (dwell.update(if (useGaze) target else null, SystemClock.uptimeMillis())) gazeClick()
         renderer.dwell = dwell.progress

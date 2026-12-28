@@ -29,8 +29,8 @@ Android 14 and later block apps that target this old an API from ordinary instal
 
 The bar below you has **Apps, Browser, PC VR** (not built yet), **Settings, Recenter** and **Sound**.
 
-- **Gaze:** look at something until the ring fills, or tap the screen. Settings can turn gaze select off;
-  tapping still works.
+- **Select:** use a controller, or look at something and tap the screen.
+- **Gaze select** (off by default): turn it on in Settings to select by looking until the ring fills.
 - The bar stays below an open app, so you can look at it to leave.
 - **Recenter:** the Recenter button, volume up, or a tap while looking at nothing.
 - **Phone Back button:** leaves a menu page.
