@@ -23,6 +23,7 @@ class DualSenseTest {
     @Test fun defaultActions() {
         assertEquals(Action.SELECT, DualSense.defaultAction("ds:CROSS"))
         assertEquals(Action.HOME, DualSense.defaultAction("ds:OPTIONS"))
+        assertEquals(Action.ROTATE, DualSense.defaultAction("ds:TRIANGLE"))
         assertNull(DualSense.defaultAction("ds:SQUARE"))
         assertNull(DualSense.defaultAction("k:96"))
     }

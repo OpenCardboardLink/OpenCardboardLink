@@ -1,6 +1,6 @@
 package org.opencardboardlink
 
-enum class Action { UP, DOWN, LEFT, RIGHT, SELECT, BACK, HOME }
+enum class Action { UP, DOWN, LEFT, RIGHT, SELECT, BACK, HOME, ROTATE }
 
 /** Grid navigation for the menu: returns the new selection. */
 fun moveSelection(selected: Int, action: Action, count: Int, columns: Int = 3): Int = when (action) {

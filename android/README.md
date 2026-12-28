@@ -1,6 +1,6 @@
 # Android client (early prototype)
 
-VR home menu, app list, and 2D apps shown on a portrait plane through a virtual display.
+VR home menu, app list, and 2D apps shown on a plane (portrait at first) through a virtual display.
 Build: open `android/` in Android Studio. Android 6.0+.
 
 ## Helper
@@ -21,6 +21,7 @@ Restart the helper after updating the app (or reboot).
 | Cross | Select; in apps, taps at the pointer while it is visible |
 | Circle | Back |
 | Options or PS | Home (in apps: force-stops the app and returns to the app list) |
+| Triangle | In apps: rotate the screen between portrait and landscape |
 | Right stick | Move the pointer (in apps) |
 | R2 | Tap at the pointer; hold and move the stick to drag or scroll |
 
@@ -32,7 +33,7 @@ Running Settings > Controller setup overrides these defaults.
 Opening and controlling apps needs the helper. It is not yet tested with a real DualSense.
 
 **Joy-Cons:** pair over Bluetooth. Press any button, then follow the prompts to bind Up, Down, Left, Right,
-Select, Back and Home. Redo it under Settings > Controller setup.
+Select, Back, Home and Rotate. Redo it under Settings > Controller setup.
 
 Volume up or a screen tap recenters.
 
