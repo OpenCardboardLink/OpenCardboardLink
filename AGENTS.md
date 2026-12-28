@@ -13,6 +13,39 @@ Standalone VR is a core product, not a fallback or a temporary demo. PC VR is al
 
 Long-term research areas include additional tracking hardware, OpenXR integration, wireless PC streaming, and experimental compatibility with selected Meta Quest applications. These are not reasons to delay the core standalone or PC experiences.
 
+## Current state (2026-12-28)
+
+The sections below describe direction and rules. This one describes what exists. Update it when that changes.
+
+**Built:** only the Android client in `android/` (one Gradle module, `app`, version 0.1.0).
+- Kotlin and OpenGL ES 2.0, with no libraries beyond the Kotlin standard library. minSdk 23, targetSdk 23, compileSdk 35.
+- Stereo VR home with a 360 environment and ambient sound, curved menus, icon bar, app grid, gaze selection.
+- WebView browser on a private virtual display.
+- 2D apps on a virtual display, controlled through a privileged helper (root, or ADB on Android 8+).
+- DualSense and Joy-Con input, 3DoF tracking, recentering.
+
+**Not built:** PC server, SteamVR driver, USB transport, OCL Protocol, lens distortion, viewer profiles, session
+restore, startup integration, media projection service (needed to open apps on Android 14+), CI.
+
+**Verified on hardware:** only showing an app and pointer taps with a DualSense on a rooted Galaxy Note 4
+(Android 6.0.1), before the current menus. The current menus, gaze, browser, environment and sound have not been
+run on any device.
+
+**Build and test**, from `android/`:
+
+```bash
+./gradlew testDebugUnitTest assembleDebug
+```
+
+**More:** [architecture](docs/ARCHITECTURE.md), [client guide](android/README.md), [contributing](CONTRIBUTING.md),
+[history](docs/HISTORY.md).
+
+**Decisions to keep unless a maintainer changes them:**
+- targetSdk stays 23 (requested by the maintainer). Android 15+ refuses ordinary installation of such apps.
+- Menus are drawn with Canvas into textures; Android views are used only inside the browser.
+- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Pointer.kt`, `DualSense.kt`) with tests.
+- Bundled assets `bg.jpg` and `bg.mp3` are CC0. Only add assets that may be redistributed.
+
 ## 2. Product principles
 
 - **Phone stays in the headset:** Design normal navigation, app launching, settings, mode switching, and recovery for gaze or supported external input.
@@ -57,7 +90,7 @@ Use Kotlin for Android application and platform integration. Use C++/Android NDK
 
 ### Rendering
 
-The initial graphics direction is a custom OpenGL ES renderer. Keep the renderer modular so it can display:
+The renderer is a custom OpenGL ES renderer (`VrRenderer.kt`). Keep the renderer modular so it can display:
 - Locally rendered standalone VR scenes.
 - OpenCardboardLink-owned UI.
 - Supported virtual application surfaces.
@@ -134,6 +167,8 @@ The initial PC headset target is 3DoF. Games requiring positional tracking will 
 
 ### USB and OCL Protocol
 
+None of this section is implemented yet. The app's localhost helper protocol (see `docs/ARCHITECTURE.md`) is separate from OCL Protocol.
+
 The preferred initial wired connection is direct USB using Android Open Accessory Protocol (AOA), not USB tethering or a virtual IP network. ADB may be used for development and debugging but must not be a normal runtime requirement.
 
 Planned platform implementations:
@@ -182,7 +217,7 @@ Use the repository's existing choices where already established. The intended di
 | Area | Preferred direction |
 |---|---|
 | Android app | Kotlin |
-| Android UI/setup | Jetpack Compose |
+| Android UI/setup | Jetpack Compose for phone setup screens (none exist yet); Canvas-drawn panels in VR |
 | Android native code | C++ / Android NDK when justified |
 | Android graphics | OpenGL ES initially |
 | Video decoding | Android MediaCodec |
