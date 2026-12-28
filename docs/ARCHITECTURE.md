@@ -17,6 +17,7 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `VrRenderer.kt` | Stereo OpenGL ES scene: environment, curved panels, pointer, reticle |
 | `UiPainter.kt` | Draws the menu and bottom bar into bitmaps |
 | `Ui.kt` | Panel geometry and hit testing, D-pad navigation, dwell timer, address parsing |
+| `Setup.kt` | First-run setup steps, root check result and its message |
 | `Browser.kt` | WebView, toolbar and keyboard on a private virtual display |
 | `Helper.kt` | Privileged process |
 | `DualSense.kt` | DualSense button and axis mapping, shared by both processes |
@@ -36,6 +37,9 @@ Apps and the browser each draw into a `SurfaceTexture` through a virtual display
 ## Input
 
 Gaze, tap and controllers all end in the same `Tile` callbacks or in a touch at display coordinates.
+
+Gaze moves the highlight only while gaze select is on, which first-run setup forces. A tap still selects what is
+under the center dot. After a gaze selection the gaze must leave that spot before it can select again.
 
 - The browser is the app's own window, so touches are dispatched to it directly.
 - Other apps need the helper to inject keys and touches, using hidden Android APIs that differ by version
@@ -66,5 +70,5 @@ resumed and no app is open.
 
 ## Tests
 
-JUnit tests in `android/app/src/test/` cover pose math, the pointer, DualSense mapping and the menu logic in
-`Ui.kt`. Rendering, the browser and the helper have no automated tests.
+JUnit tests in `android/app/src/test/` cover pose math, the pointer, DualSense mapping, the setup logic in `Setup.kt` and
+the menu logic in `Ui.kt`. Rendering, the browser and the helper have no automated tests.
