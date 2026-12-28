@@ -68,6 +68,10 @@ class MainActivity : Activity(), SensorEventListener {
     private val settings by lazy { getSharedPreferences("settings", Context.MODE_PRIVATE) }
     private val painter by lazy { UiPainter(this) }
 
+    private val lens by lazy { Slider(settings.getFloat("lens", Lens.DEFAULT)) }
+    private var lensChanged = 0L // when the slider last moved, until that is saved
+    private var gazeX = 0f // where the gaze meets the window, in panel pixels
+
     private val dwell = Dwell()
     private var spot: Spot? = null
     private var gazed: Any? = null // the Tile or Spot under the gaze
@@ -106,6 +110,7 @@ class MainActivity : Activity(), SensorEventListener {
                 browser?.setSurface(web)
             }
         }
+        renderer.lens = lens.value
         pointer = Pointer(renderer.appWidth, renderer.appHeight)
         view = GLSurfaceView(this)
         view.setEGLContextClientVersion(2)
@@ -165,6 +170,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun go(next: Page) {
         releaseTouch()
+        lens.release()
         if (page == Page.BROWSER && next != Page.BROWSER) browser?.pause()
         page = next
         hidePointer()
@@ -304,6 +310,7 @@ class MainActivity : Activity(), SensorEventListener {
                         settings.edit().putBoolean("gaze", !gaze).apply(); render()
                     },
                     card(2, 3, "Exit VR", R.drawable.ic_exit) { finish() },
+                    Tile(220f, 560f, 840f, 140f, "Lens correction", kind = Tile.Kind.SLIDER) {}.also { it.value = lens.value },
                 ))
             }
             Page.PCVR -> WindowSpec("PC VR", "Not available yet", listOf(button("Close") { home() }),
@@ -389,9 +396,35 @@ class MainActivity : Activity(), SensorEventListener {
             showPointer()
             if (touching) touchAt(MotionEvent.ACTION_MOVE, stick.x, stick.y)
         }
+        lens.update(seconds)
+        updateLens()
         if (message.isNotEmpty() && SystemClock.uptimeMillis() > messageUntil) { message = ""; repaintDock() }
         else if (now() != minute) repaintDock()
         gaze()
+    }
+
+    private fun lensTile() = windowSpec?.tiles?.firstOrNull { it.kind == Tile.Kind.SLIDER }
+
+    /** Applies slider movement at most once per frame, and saves it once the slider rests. */
+    private fun updateLens() {
+        val time = SystemClock.uptimeMillis()
+        if (lens.value != renderer.lens) {
+            renderer.lens = lens.value
+            lensChanged = time
+            lensTile()?.let { it.value = lens.value; repaintWindow() }
+        } else if (lensChanged != 0L && time - lensChanged > 500) saveLens()
+    }
+
+    private fun saveLens() {
+        if (lensChanged != 0L) settings.edit().putFloat("lens", lens.value).apply()
+        lensChanged = 0L
+    }
+
+    /** A swipe on the DualSense touchpad, as a fraction of its width. */
+    private fun swiped(amount: Float) {
+        val tile = lensTile() ?: return
+        focus(tile)
+        lens.set(lens.value + amount)
     }
 
     private fun gaze() {
@@ -404,6 +437,7 @@ class MainActivity : Activity(), SensorEventListener {
             tile = dockTiles.firstOrNull { it.contains(dockHit.first * PANEL_WIDTH, dockHit.second * DOCK_HEIGHT) }
         } else if (windowSpec != null) {
             hit(WINDOW_SHAPE)?.let { (u, v) ->
+                gazeX = u * PANEL_WIDTH
                 tile = windowSpec!!.tiles.firstOrNull { it.contains(u * PANEL_WIDTH, v * WINDOW_HEIGHT) }
             }
         } else if (page == Page.BROWSER && !touching) {
@@ -434,7 +468,8 @@ class MainActivity : Activity(), SensorEventListener {
         when (val target = gazed) {
             is Tile -> {
                 if (target.kind != Tile.Kind.ARROW) clicked = target // resting on an arrow keeps turning pages
-                if (gazeOn() && (target.kind == Tile.Kind.APP || target.kind == Tile.Kind.CARD)) focus(target)
+                if (gazeOn() && target.kind in listOf(Tile.Kind.APP, Tile.Kind.CARD, Tile.Kind.SLIDER)) focus(target)
+                if (target.kind == Tile.Kind.SLIDER) lens.set((gazeX - target.trackX) / target.trackWidth)
                 target.run()
             }
             is Spot -> click(target.x, target.y)
@@ -537,6 +572,11 @@ class MainActivity : Activity(), SensorEventListener {
             if (binding < 0 && setup != null) return finishSetup(true)
             return render()
         }
+        // A stick moves a focused slider even if only other buttons are bound to Left and Right.
+        if (hover?.kind == Tile.Kind.SLIDER && !prefs.contains(token)) {
+            val sign = Sticks.sideways(token)
+            if (sign != 0) return lens.press(sign)
+        }
         // A saved binding wins; DualSense works without setup, other controllers are asked to bind first.
         val preset = DualSense.defaultAction(token)
         if (prefs.all.isEmpty() && !token.startsWith("ds:")) {
@@ -601,6 +641,8 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** D-pad focus. Past the side of the app grid it turns the page. */
     private fun move(action: Action) {
+        if (hover?.kind == Tile.Kind.SLIDER && (action == Action.LEFT || action == Action.RIGHT))
+            return lens.press(if (action == Action.LEFT) -1 else 1)
         val spec = windowSpec
         // The dock is treated as lying below the window.
         val tiles = tiles()
@@ -634,6 +676,8 @@ class MainActivity : Activity(), SensorEventListener {
                             if (line.startsWith("B ")) press(line.substring(2))
                             else if (line.startsWith("S ")) { toast(line.substring(2)); repaintDock() }
                             else if (line.startsWith("R ")) trigger(line.substring(2) != "0")
+                            else if (line == "U") lens.release()
+                            else if (line.startsWith("D ")) swiped(line.substring(2).toFloatOrNull() ?: 0f)
                             else if (line.startsWith("P ")) line.split(" ").let { stickMoved(it[1].toFloat(), it[2].toFloat()) }
                         }
                     }
@@ -643,7 +687,7 @@ class MainActivity : Activity(), SensorEventListener {
                 val wasConnected = helper != null
                 helper = null
                 if (wasConnected) runOnUiThread { render() }
-                runOnUiThread { touching = false; pointer.stick(0f, 0f); browserPointer.stick(0f, 0f) }
+                runOnUiThread { lens.release(); touching = false; pointer.stick(0f, 0f); browserPointer.stick(0f, 0f) }
                 Thread.sleep(1500)
             }
         }.start()
@@ -682,6 +726,8 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun release() {
+        saveLens()
+        lens.release()
         active = false
         running = false
         Choreographer.getInstance().removeFrameCallback(frame)
@@ -725,6 +771,7 @@ class MainActivity : Activity(), SensorEventListener {
         val gamepad = event.source and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD
         if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) { renderer.recenter(); return true }
         if (!gamepad) return super.dispatchKeyEvent(event)
+        if (event.action == KeyEvent.ACTION_UP) lens.release()
         if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) return true
         val pad = event.device
         if (pad == null || !DualSense.matches(pad.vendorId, pad.productId)) press("k:${event.keyCode}")
@@ -757,11 +804,28 @@ class MainActivity : Activity(), SensorEventListener {
         }
     }
 
+    // Without the helper, Android turns the DualSense touchpad into a mouse. In Settings it moves the slider instead.
+    private var mouseX = 0f
+    private fun touchpadMouse(event: MotionEvent): Boolean {
+        val pad = event.device ?: return false
+        if (event.source and InputDevice.SOURCE_MOUSE != InputDevice.SOURCE_MOUSE ||
+            !DualSense.matches(pad.vendorId, pad.productId)) return false
+        val from = mouseX
+        mouseX = event.x
+        if (lensTile() == null) return false
+        val moved = event.actionMasked == MotionEvent.ACTION_HOVER_MOVE || event.actionMasked == MotionEvent.ACTION_MOVE
+        if (moved) swiped((event.x - from) / view.width.coerceAtLeast(1))
+        return true
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent) = touchpadMouse(event) || super.dispatchTouchEvent(event)
+
     private var hatX = 0
     private var hatY = 0
     private var stickX = 0
     private var stickY = 0
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (touchpadMouse(event)) return true
         if (event.source and InputDevice.SOURCE_JOYSTICK != InputDevice.SOURCE_JOYSTICK) return super.dispatchGenericMotionEvent(event)
         val x = Math.round(event.getAxisValue(MotionEvent.AXIS_HAT_X))
         val y = Math.round(event.getAxisValue(MotionEvent.AXIS_HAT_Y))
@@ -769,17 +833,29 @@ class MainActivity : Activity(), SensorEventListener {
         val dualSense = pad != null && DualSense.matches(pad.vendorId, pad.productId)
         if (x != hatX) {
             hatX = x
-            if (x != 0) press(if (dualSense) DualSense.token(DualSense.direction(true, x)!!) else "x:$x")
+            if (x == 0) lens.release() else press(if (dualSense) DualSense.token(DualSense.direction(true, x)!!) else "x:$x")
         }
         if (y != hatY) {
             hatY = y
             if (y != 0) press(if (dualSense) DualSense.token(DualSense.direction(false, y)!!) else "y:$y")
         }
+        // A right Joy-Con reports its only stick on the right stick's axes.
+        val (axisX, axisY) = if (pad != null && pad.vendorId == 0x057e && pad.productId == 0x2007)
+            (if (pad.getMotionRange(MotionEvent.AXIS_Z) != null) MotionEvent.AXIS_Z to MotionEvent.AXIS_RZ
+                else MotionEvent.AXIS_RX to MotionEvent.AXIS_RY)
+            else MotionEvent.AXIS_X to MotionEvent.AXIS_Y
+        val sx = DualSense.stick(stickX, event.getAxisValue(axisX))
+        val sy = DualSense.stick(stickY, event.getAxisValue(axisY))
+        if (sx != stickX) {
+            stickX = sx
+            if (sx == 0) lens.release()
+            else press(if (dualSense) DualSense.token(DualSense.direction(true, sx)!!) else "ax:$sx")
+        }
+        if (sy != stickY) {
+            stickY = sy
+            if (sy != 0) press(if (dualSense) DualSense.token(DualSense.direction(false, sy)!!) else "ay:$sy")
+        }
         if (dualSense) {
-            val sx = DualSense.stick(stickX, event.getAxisValue(MotionEvent.AXIS_X))
-            val sy = DualSense.stick(stickY, event.getAxisValue(MotionEvent.AXIS_Y))
-            if (sx != stickX) { stickX = sx; DualSense.direction(true, sx)?.let { press(DualSense.token(it)) } }
-            if (sy != stickY) { stickY = sy; DualSense.direction(false, sy)?.let { press(DualSense.token(it)) } }
             // Without the helper the right stick still drives the browser pointer.
             if (page == Page.BROWSER) stickMoved(event.getAxisValue(MotionEvent.AXIS_Z), event.getAxisValue(MotionEvent.AXIS_RZ))
         }
