@@ -32,6 +32,7 @@ The bar below you has **Apps, Browser, PC VR** (not built yet), **Settings, Rece
 - **Select:** use a controller, or look at something and tap the screen.
 - **Gaze select** (off by default): turn it on in Settings to select by looking until the ring fills.
 - The bar stays below an open app, so you can look at it to leave.
+- A dot marks the center of your view.
 - **Recenter:** the Recenter button, volume up, or a tap while looking at nothing.
 - **Phone Back button:** leaves a menu page.
 - **Settings:** controller setup, gaze select and Exit VR.

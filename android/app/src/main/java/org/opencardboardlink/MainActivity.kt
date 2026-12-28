@@ -351,7 +351,6 @@ class MainActivity : Activity(), SensorEventListener {
         // Focus follows the gaze when it moves, so it does not override the controller while the head is still.
         if (tile !== looked) { looked = tile; if (tile != null) focus(tile) }
         val useGaze = settings.getBoolean("gaze", false)
-        renderer.reticle = !appOpen || dockHit != null
         if (dwell.update(if (useGaze) target else null, SystemClock.uptimeMillis())) gazeClick()
         renderer.dwell = dwell.progress
     }

@@ -46,7 +46,6 @@ class VrRenderer(
     @Volatile var screen = Screen.NONE
     /** Pointer position in the world, or null when hidden. Replaced, never mutated. */
     @Volatile var pointer: FloatArray? = null
-    @Volatile var reticle = true
     @Volatile var dwell = 0f
     // Apps start in portrait: many phone apps do not work in a widescreen window.
     @Volatile var landscape = false
@@ -253,14 +252,13 @@ class VrRenderer(
                 Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
                 dots(mvp)
             }
-            if (reticle) {
-                val model = FloatArray(16)
-                Matrix.multiplyMM(model, 0, projection, 0, offset, 0)
-                Matrix.translateM(model, 0, 0f, 0f, -RETICLE_DISTANCE)
-                dots(model)
-                val count = (dwell * 48).toInt() * 2
-                if (count > 0) draw(flat, ring, model, red = 0.18f, green = 0.53f, blue = 1f, count = count + 2)
-            }
+            // Fixed straight ahead of the head.
+            val model = FloatArray(16)
+            Matrix.multiplyMM(model, 0, projection, 0, offset, 0)
+            Matrix.translateM(model, 0, 0f, 0f, -RETICLE_DISTANCE)
+            dots(model)
+            val count = (dwell * 48).toInt() * 2
+            if (count > 0) draw(flat, ring, model, red = 0.18f, green = 0.53f, blue = 1f, count = count + 2)
         }
     }
 
