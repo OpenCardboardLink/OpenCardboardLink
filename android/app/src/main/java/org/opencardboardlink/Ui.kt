@@ -33,13 +33,22 @@ class Tile(
     val label: String, val icon: Int = 0, val kind: Kind = Kind.CARD, val active: Boolean = false,
     val run: () -> Unit,
 ) {
-    enum class Kind { CARD, APP, DOCK, ARROW, BUTTON }
+    enum class Kind { CARD, APP, FILE, DOCK, ARROW, BUTTON, SLIDER }
+    /** Position of a slider, 0..1. */
+    var value = 0f
+    /** Left end and length of a slider's track. */
+    val trackX get() = x + 40f
+    val trackWidth get() = w - 80f
     fun contains(px: Float, py: Float) = px >= x && px < x + w && py >= y && py < y + h
+    /** Whether this shares panel area with [other]. The dock is a separate panel. */
+    fun covers(other: Tile) = (kind == Kind.DOCK) == (other.kind == Kind.DOCK) &&
+        x < other.x + other.w && other.x < x + w && y < other.y + other.h && other.y < y + h
 }
 
 /**
  * D-pad navigation: the nearest rectangle (x, y, w, h) in the pressed direction, or the current one.
- * Sideways distance counts double, so a move stays in its row or column when it can.
+ * Sideways distance counts double, so a move stays in its row or column when it can. Up and down measure
+ * it to the nearest edge, so a wide rectangle is not skipped.
  */
 fun neighbor(rects: List<FloatArray>, current: Int, action: Action): Int {
     if (current !in rects.indices) return if (rects.isEmpty()) -1 else 0
@@ -51,11 +60,12 @@ fun neighbor(rects: List<FloatArray>, current: Int, action: Action): Int {
     rects.forEachIndexed { i, r ->
         val dx = cx(r) - cx(from)
         val dy = cy(r) - cy(from)
+        val across = maxOf(r[0] - cx(from), cx(from) - r[0] - r[2], 0f)
         val (ahead, side) = when (action) {
             Action.LEFT -> -dx to abs(dy)
             Action.RIGHT -> dx to abs(dy)
-            Action.UP -> -dy to abs(dx)
-            Action.DOWN -> dy to abs(dx)
+            Action.UP -> -dy to across
+            Action.DOWN -> dy to across
             else -> return current
         }
         // Rows and columns: a sideways move must stay level, so it cannot jump between rows.
@@ -96,4 +106,13 @@ fun toUrl(input: String): String {
     val host = text.substringBefore('/').substringBefore('?').substringBefore(':')
     return if (' ' !in text && ('.' in host.trim('.') || host == "localhost")) "https://$text"
     else "https://duckduckgo.com/?q=" + URLEncoder.encode(text, "UTF-8")
+}
+
+/**
+ * How much to scale a page so it appears at [wanted] density, given the density the WebView [reported] from
+ * JavaScript. An answer that makes no sense leaves the page as it is.
+ */
+fun pageZoom(reported: String?, wanted: Float): Float {
+    val actual = reported?.toFloatOrNull() ?: return 1f
+    return if (actual in 0.5f..8f) wanted / actual else 1f
 }

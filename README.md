@@ -14,19 +14,21 @@ streaming has been written yet.
 
 The Android client has:
 
-- A stereo VR home with a 360 environment and ambient sound
+- A stereo VR home with a 360 environment and ambient sound, or your own JPG and MP3
 - A bottom bar of icon buttons and a paged grid of your installed apps
+- A first-run setup that checks for root and sets up a controller
 - DualSense, Joy-Con and screen tap input, plus optional gaze selection (off by default)
 - A web browser with its own on-screen keyboard
 - 2D Android apps in windows side by side, in portrait or landscape (needs a [helper](android/README.md#helper))
 - 3DoF head tracking (rotation only, not position) and recentering
+- Lens correction with an adjustable strength
 
 ### How much of it has been tested
 
 | Area | Status |
 | --- | --- |
 | Showing an app and tapping it with a DualSense pointer | Tried on a rooted Samsung Galaxy Note 4 (Android 6.0.1), before the current menus |
-| Current menus, app windows, gaze, browser, environment and sound | Built, **not run on any device** |
+| Current menus, app windows, setup, file picker, gaze, browser, environment, sound and lens correction | Built, **not run on any device** |
 | R2 drag, Joy-Cons, ADB helper, other devices and Android versions | Not verified |
 
 ## Getting started
@@ -37,7 +39,7 @@ See the [Android client guide](android/README.md) for building, installing and c
 
 In rough order:
 
-1. Viewer profiles and lens distortion correction
+1. Viewer profiles (lens correction has one strength setting so far)
 2. Better standalone home: search, favorites, recent apps
 3. Session restore and best-effort startup
 4. Linux USB connection (Android Open Accessory) and a versioned protocol, OCL Protocol

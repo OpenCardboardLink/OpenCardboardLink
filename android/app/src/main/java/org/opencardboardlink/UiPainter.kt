@@ -33,13 +33,14 @@ class UiPainter(private val context: Context) {
         val bitmap = Bitmap.createBitmap(PANEL_WIDTH, WINDOW_HEIGHT, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         box(canvas, 0f, 0f, PANEL_WIDTH.toFloat(), WINDOW_HEIGHT.toFloat(), 44f, PANEL)
-        write(canvas, spec.title, 56f, 84f, 50f, Color.WHITE, Paint.Align.LEFT, bold = true)
-        write(canvas, spec.subtitle, PANEL_WIDTH - 56f, 80f, 28f, MUTED, Paint.Align.RIGHT, maxWidth = 800f)
+        write(canvas, spec.title, 56f, 84f, 50f, Color.WHITE, Paint.Align.LEFT, bold = true, maxWidth = 640f)
+        write(canvas, spec.subtitle, PANEL_WIDTH - 56f, 80f, 28f, MUTED, Paint.Align.RIGHT, maxWidth = 500f)
         paint.color = Color.argb(30, 255, 255, 255)
         canvas.drawRect(40f, 116f, PANEL_WIDTH - 40f, 118f, paint)
         if (spec.heroIcon != 0) icon(canvas, spec.heroIcon, PANEL_WIDTH / 2f, 270f, 170f, ACCENT)
-        if (spec.heroText.isNotEmpty())
-            write(canvas, spec.heroText, PANEL_WIDTH / 2f, 450f, 38f, Color.WHITE, Paint.Align.CENTER, maxWidth = 1160f)
+        if (spec.heroText.isNotEmpty()) spec.heroText.lines().forEachIndexed { i, line ->
+            write(canvas, line, PANEL_WIDTH / 2f, 450f + i * 54f, 38f, Color.WHITE, Paint.Align.CENTER, maxWidth = 1160f)
+        }
         for (tile in spec.tiles) draw(canvas, tile, tile === hover, appIcon)
         if (spec.pages > 1) {
             val gap = 30f
@@ -102,6 +103,19 @@ class UiPainter(private val context: Context) {
                 }
                 write(canvas, tile.label, cx, tile.y + 166f, 26f, Color.WHITE, Paint.Align.CENTER, maxWidth = tile.w - 16)
             }
+            Tile.Kind.FILE -> {
+                if (hover) card(canvas, tile, true)
+                val preview = appIcon(tile) // not kept here: there can be thousands of photos
+                if (preview == null) icon(canvas, tile.icon, cx, tile.y + 71f, 96f, if (tile.active) ACCENT else Color.WHITE)
+                else {
+                    val scale = minOf(160f / preview.intrinsicWidth, 118f / preview.intrinsicHeight)
+                    val w = preview.intrinsicWidth * scale / 2
+                    val h = preview.intrinsicHeight * scale / 2
+                    preview.setBounds((cx - w).toInt(), (tile.y + 71 - h).toInt(), (cx + w).toInt(), (tile.y + 71 + h).toInt())
+                    preview.draw(canvas)
+                }
+                write(canvas, tile.label, cx, tile.y + 166f, 26f, Color.WHITE, Paint.Align.CENTER, maxWidth = tile.w - 16)
+            }
             Tile.Kind.CARD -> {
                 card(canvas, tile, hover)
                 icon(canvas, tile.icon, cx, cy - 30, 96f, if (tile.active) ACCENT else Color.WHITE)
@@ -110,6 +124,19 @@ class UiPainter(private val context: Context) {
             Tile.Kind.ARROW -> {
                 card(canvas, tile, hover)
                 icon(canvas, tile.icon, cx, cy, 48f, Color.WHITE)
+            }
+            Tile.Kind.SLIDER -> {
+                card(canvas, tile, hover)
+                val percent = Math.round(tile.value * 100)
+                write(canvas, tile.label, tile.trackX, tile.y + 54f, 32f, Color.WHITE, Paint.Align.LEFT)
+                write(canvas, if (percent == 0) "Off" else "$percent%", tile.trackX + tile.trackWidth, tile.y + 54f, 32f,
+                    if (percent == 0) MUTED else Color.WHITE, Paint.Align.RIGHT)
+                val y = tile.y + tile.h - 42f
+                val knob = tile.trackX + tile.value * tile.trackWidth
+                box(canvas, tile.trackX, y - 6f, tile.trackWidth, 12f, 6f, MUTED)
+                box(canvas, tile.trackX, y - 6f, knob - tile.trackX, 12f, 6f, ACCENT)
+                paint.color = Color.WHITE
+                canvas.drawCircle(knob, y, if (hover) 22f else 18f, paint)
             }
             Tile.Kind.BUTTON -> {
                 box(canvas, tile.x, tile.y, tile.w, tile.h, tile.h / 2, if (hover) ACCENT else CARD)

@@ -6,6 +6,7 @@ import android.opengl.GLES20.*
 import android.opengl.GLSurfaceView
 import android.opengl.GLUtils
 import android.opengl.Matrix
+import android.util.Log
 import android.view.Surface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -18,9 +19,9 @@ private const val APP_SHORT_SIDE = 720
 private const val APP_LONG_SIDE = 1280
 private const val EXTERNAL = 0x8D65 // GL_TEXTURE_EXTERNAL_OES
 private const val EYE = 0.032f
+/** Eye image size over its size on screen. Correction enlarges the middle, so this keeps text sharp. */
+private const val EYE_IMAGE_SCALE = 1.25f
 private const val RETICLE_DISTANCE = 2.3f
-/** Horizontal position in the environment image that faces the viewer: the ocean view. */
-private const val ENVIRONMENT_FRONT = 0.8f
 const val BROWSER_WIDTH = 1280
 const val BROWSER_HEIGHT = 800
 
@@ -49,7 +50,6 @@ class AppPanel(val ready: (Surface) -> Unit) {
 internal class Slot(var texture: Int = 0, var source: Bitmap? = null)
 
 class VrRenderer(
-    private val environment: () -> Bitmap,
     /** Called on the GL thread with the surface the browser's display draws into. */
     private val browserReady: (Surface) -> Unit,
 ) : GLSurfaceView.Renderer {
@@ -58,12 +58,16 @@ class VrRenderer(
     /** The view matrix last drawn, recenter included. Replaced, never mutated. */
     @Volatile var view = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
         private set
+    /** The image all around, or null until it has loaded. */
+    @Volatile var backdrop: Backdrop? = null
     @Volatile var window: Bitmap? = null
     @Volatile var dock: Bitmap? = null
     @Volatile var screen = Screen.NONE
     /** Pointer position in the world, or null when hidden. Replaced, never mutated. */
     @Volatile var pointer: FloatArray? = null
     @Volatile var dwell = 0f
+    /** Lens correction, 0 (off) to 1. */
+    @Volatile var lens = 0f
     /** App windows, the frontmost last. Replaced, never mutated. */
     @Volatile var panels = listOf<AppPanel>()
     @Volatile private var recenterRequested = true
@@ -77,14 +81,24 @@ class VrRenderer(
 
     private class Mesh(val data: FloatBuffer, val mode: Int, val count: Int)
 
+    private val identity = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
     private lateinit var flat: Program
     private lateinit var external: Program
     private var browserTexture = 0
     @Volatile private var browserFrames: SurfaceTexture? = null
     private val sky = Slot()
+    private var shownBackdrop: Backdrop? = null
     private val windowSlot = Slot()
     private val dockSlot = Slot()
     private val meshes = HashMap<Curved, Mesh>()
+    // The image each eye is drawn into before lens correction. One is enough: the eyes are drawn in turn.
+    private var eyeTexture = 0
+    private var eyeBuffer = 0
+    private var eyeWidth = 0
+    private var eyeHeight = 0
+    private var eyeFailed = false
+    private var lensMesh: Mesh? = null
+    private var lensMeshFor = 0f to 0f // strength and aspect
     private var width = 1
     private var height = 1
     private var yawOffset = 0f
@@ -100,7 +114,7 @@ class VrRenderer(
         fun vertex(i: Int, j: Int) {
             val u = i.toFloat() / columns
             val v = j.toFloat() / rows
-            val yaw = (u - ENVIRONMENT_FRONT) * 2 * PI.toFloat()
+            val yaw = u * 2 * PI.toFloat()
             val pitch = (0.5f - v) * PI.toFloat()
             data.add(10 * cos(pitch) * sin(yaw)); data.add(10 * sin(pitch)); data.add(-10 * cos(pitch) * cos(yaw))
             data.add(u); data.add(v)
@@ -140,12 +154,8 @@ class VrRenderer(
         flat = link("", "sampler2D")
         external = link("#extension GL_OES_EGL_image_external : require\n", "samplerExternalOES")
         for (slot in listOf(sky, windowSlot, dockSlot)) { slot.texture = 0; slot.source = null }
-        val image = environment()
-        val limit = IntArray(1)
-        glGetIntegerv(GL_MAX_TEXTURE_SIZE, limit, 0)
-        val fitted = if (image.width <= limit[0]) image
-            else Bitmap.createScaledBitmap(image, limit[0], limit[0] * image.height / image.width, true)
-        upload(sky, fitted)
+        shownBackdrop = null
+        eyeTexture = 0; eyeBuffer = 0; eyeWidth = 0; eyeHeight = 0; eyeFailed = false
         browserTexture = externalTexture()
         val browser = SurfaceTexture(browserTexture).apply { setDefaultBufferSize(BROWSER_WIDTH, BROWSER_HEIGHT) }
         browserFrames = browser
@@ -174,6 +184,17 @@ class VrRenderer(
         panel.frames?.release()
         panel.frames = null
         glDeleteTextures(2, intArrayOf(panel.texture, panel.titleSlot.texture), 0)
+    }
+
+    private fun showBackdrop(next: Backdrop) {
+        if (next === shownBackdrop) return
+        val image = next.image
+        val limit = IntArray(1)
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, limit, 0)
+        val fitted = if (image.width <= limit[0]) image // always wider than high
+            else Bitmap.createScaledBitmap(image, limit[0], limit[0] * image.height / image.width, true)
+        upload(sky, fitted)
+        shownBackdrop = next
     }
 
     private fun parameters(target: Int, texture: Int) {
@@ -222,6 +243,39 @@ class VrRenderer(
         return Program(id)
     }
 
+    /** Makes the eye image match the screen. Returns false if this GPU cannot draw into one. */
+    private fun prepareEyeImage(): Boolean {
+        val limit = IntArray(2)
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, limit, 0)
+        glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, limit, 1)
+        val w = (width / 2 * EYE_IMAGE_SCALE).toInt().coerceIn(1, limit.min())
+        val h = (height * EYE_IMAGE_SCALE).toInt().coerceIn(1, limit.min())
+        if (w == eyeWidth && h == eyeHeight) return !eyeFailed
+        if (eyeTexture == 0) {
+            val id = IntArray(1)
+            glGenTextures(1, id, 0)
+            eyeTexture = id[0]
+            glGenFramebuffers(1, id, 0)
+            eyeBuffer = id[0]
+        }
+        parameters(GL_TEXTURE_2D, eyeTexture)
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, null)
+        glBindFramebuffer(GL_FRAMEBUFFER, eyeBuffer)
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, eyeTexture, 0)
+        eyeFailed = glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE
+        if (eyeFailed) Log.w("VrRenderer", "No lens correction: the eye image is not supported")
+        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+        eyeWidth = w
+        eyeHeight = h
+        return !eyeFailed
+    }
+
+    private fun lensMesh(strength: Float, aspect: Float): Mesh {
+        val key = strength to aspect
+        return lensMesh?.takeIf { lensMeshFor == key }
+            ?: Mesh(buffer(Lens.mesh(strength, aspect)), GL_TRIANGLES, Lens.VERTICES).also { lensMesh = it; lensMeshFor = key }
+    }
+
     override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) { width = w; height = h }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -239,6 +293,7 @@ class VrRenderer(
             panel.title?.let { upload(panel.titleSlot, it) }
         }
         browserFrames?.updateTexImage()
+        backdrop?.let { showBackdrop(it) }
         window?.let { upload(windowSlot, it) }
         dock?.let { upload(dockSlot, it) }
         val shown = screen
@@ -250,13 +305,23 @@ class VrRenderer(
         glEnable(GL_BLEND)
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
         val half = width / 2
+        val aspect = half.toFloat() / height
+        val strength = lens.let { if (it > 0f && prepareEyeImage()) it else 0f }
+        val (halfWidth, halfHeight) = Lens.halfView(strength, aspect)
         val projection = FloatArray(16)
-        Matrix.perspectiveM(projection, 0, 80f, half.toFloat() / height, 0.1f, 50f)
+        Matrix.frustumM(projection, 0, -halfWidth * 0.1f, halfWidth * 0.1f, -halfHeight * 0.1f, halfHeight * 0.1f, 0.1f, 50f)
         // The environment is infinitely far away: it turns with the head, the same for both eyes.
         val distant = FloatArray(16)
         Matrix.multiplyMM(distant, 0, projection, 0, current, 0)
+        shownBackdrop?.let { Matrix.rotateM(distant, 0, it.front * 360f, 0f, 1f, 0f) }
         for (eye in 0..1) {
-            glViewport(eye * half, 0, half, height)
+            if (strength > 0f) {
+                glBindFramebuffer(GL_FRAMEBUFFER, eyeBuffer)
+                glViewport(0, 0, eyeWidth, eyeHeight)
+                glClear(GL_COLOR_BUFFER_BIT)
+                // A black border, which clamping repeats wherever the correction reaches past the image.
+                glViewport(1, 1, eyeWidth - 2, eyeHeight - 2)
+            } else glViewport(eye * half, 0, half, height)
             val offset = FloatArray(16)
             Matrix.setIdentityM(offset, 0)
             offset[12] = if (eye == 0) EYE else -EYE
@@ -265,7 +330,7 @@ class VrRenderer(
             val vp = FloatArray(16)
             Matrix.multiplyMM(vp, 0, projection, 0, eyeView, 0)
 
-            draw(flat, sphere, distant, sky.texture)
+            if (shownBackdrop != null) draw(flat, sphere, distant, sky.texture)
             if (shown == Screen.APPS) for (panel in open) {
                 val at = panel.placement
                 if (panel.frames != null) draw(external, curved(at.shape), placed(vp, at.yaw, at.y), panel.texture, EXTERNAL)
@@ -291,6 +356,12 @@ class VrRenderer(
             dots(model)
             val count = (dwell * 48).toInt() * 2
             if (count > 0) draw(flat, ring, model, red = 0.18f, green = 0.53f, blue = 1f, count = count + 2)
+
+            if (strength > 0f) {
+                glBindFramebuffer(GL_FRAMEBUFFER, 0)
+                glViewport(eye * half, 0, half, height)
+                draw(flat, lensMesh(strength, aspect), identity, eyeTexture)
+            }
         }
     }
 

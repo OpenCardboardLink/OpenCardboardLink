@@ -22,27 +22,73 @@ Android 14 and later block apps that target this old an API from ordinary instal
 
 ## First run
 
-1. Accept the screen capture prompt **before** putting the phone in the viewer. It is needed to show apps.
-2. To open apps, start the helper (below). The browser and menus work without it.
+1. Answer the storage and screen capture prompts **before** putting the phone in the viewer. Storage is for saving
+   browser downloads to the Download folder and choosing your own background, and can be denied. Screen capture is
+   needed to show apps.
+2. Setup then starts in VR, with gaze select on: look at a button until the ring fills.
+   - **App access** checks whether root is granted. If it is not, setup warns that opening any app in VR is broken
+     until the phone is rooted. After granting root, choose **Check again**. The browser and menus work without it.
+     On Android 8 and later the [ADB helper](#helper) also works, and setup says so while it is running.
+   - **Controller** asks whether you want one, then walks you through making a button layout.
+3. After a layout is made, gaze select goes back to your setting (off by default). If you choose gaze or skip the
+   layout, gaze select stays on.
+
+Setup runs until you finish it once. Clear the app's data to see it again.
 
 ## Menus
 
 The bar below you has **Apps, Browser, PC VR** (not built yet), **Settings, Recenter** and **Sound**.
 
 - **Select:** use a controller, or look at something and tap the screen.
+- With gaze select off, looking at something does not highlight it. Only the controller moves the highlight.
 - **Gaze select** (off by default): turn it on in Settings to select by looking until the ring fills.
+  After a selection, look away before selecting in the same place again.
 - The bar stays below open apps. Apps keep running while a menu is open.
 - A dot marks the center of your view.
 - **Recenter:** the Recenter button, volume up, or a tap while looking at nothing.
 - **Phone Back button:** leaves a menu page.
-- **Settings:** controller setup, gaze select and Exit VR.
+- **Settings:** controller setup, gaze select, background, Exit VR and lens correction.
+
+### Lens correction
+
+Lenses bend straight lines near the edges of the view. Move the **Lens correction** slider in Settings until the
+edges of the menu look straight. 50% matches the original Google Cardboard, and 0 turns it off. It is saved.
+
+| Controller | Moving the slider |
+| --- | --- |
+| DualSense touchpad | Swipe left or right anywhere in Settings |
+| Joy-Con stick, DualSense left stick, any D-pad | Move down to the slider, then push left or right; hold to keep going |
+| Screen tap | Look at a point on the slider and tap |
+
+**The touchpad needs a phone whose kernel has the `hid-playstation` driver** (Linux 5.12 or later, or a backport).
+Older phones, which should include most on Android 6, use a generic driver that never receives touches. Use the left
+stick or D-pad there.
+
+## Your own background
+
+**Settings > Background** chooses a JPG image and an MP3 sound from phone storage or an SD card. Open folders with
+Select, go up with Back or the Up button, and turn pages with the arrows or by moving past the side of the grid.
+**Default image** and **Default audio** bring back the bundled ones.
+
+- An image twice as wide as high is treated as a 360 image and surrounds you, with its center ahead. Other photos
+  appear ahead of you on a dark background.
+- 360 images wider than 4096 pixels are halved until they fit, to save memory.
+- The app keeps its own copy, so you can move or delete the original.
 
 ## Browser
 
-Needs no helper or root. The toolbar has back, forward, reload, start page, address, scroll up/down, keyboard
-and close. Select the address bar to type an address or a DuckDuckGo search.
+Needs no helper or root. The toolbar has back, forward, reload, start page, address, scroll up/down, downloads,
+keyboard and close. Select the address bar to type an address or a DuckDuckGo search.
 
-It opens only `http` and `https`, and has no tabs, downloads or fullscreen video.
+It opens only `http` and `https`, and has no tabs or fullscreen video.
+
+**Downloads:** the browser asks before it saves a file. The downloads button lists files with their progress, and
+cancels or deletes them. Files go to the phone's Download folder, or to
+`Android/data/org.opencardboardlink/files/Download` if you refused the storage permission; uninstalling the app
+deletes that folder. Android runs the downloads, so they continue when you leave the browser. Files that a page
+builds itself (`blob:` and `data:` links) cannot be saved, and downloaded files cannot be opened from VR yet.
+
+Pages are laid out about 730 CSS pixels wide on every phone. The size is `DPI` in `Browser.kt`: higher is larger.
 
 ## App windows
 
@@ -82,6 +128,7 @@ Hold Create + PS until the light bar blinks, then pair over Bluetooth. No setup 
 | Circle | Back |
 | Options or PS | Home: switch between app windows and the menu |
 | Triangle | In apps: switch between portrait and landscape |
+| Touchpad | In Settings: move the lens correction slider (not on older phones, see above) |
 | Right stick | Move the pointer (apps, the bar below them, and browser) |
 | L2 | In apps: hold to move a window |
 | R2 | Select in menus; in apps and browser, tap at the pointer, or hold and move the stick to drag |
@@ -93,7 +140,7 @@ Without the helper, Android may keep the PS button for itself.
 ### Joy-Con and other gamepads
 
 Pair over Bluetooth, press a button, then follow the prompts to bind Up, Down, Left, Right, Select, Back,
-Home and Rotate. Redo it under Settings > Controller setup, which also overrides the DualSense defaults.
+Home and Rotate. Canceling clears the layout. Redo it under Settings > Controller setup, which also overrides the DualSense defaults.
 There is no pointer and no motion input.
 
 ## Troubleshooting
@@ -104,12 +151,14 @@ There is no pointer and no motion input.
 | App screen stays blank | Close it with the X and open it again; check the helper output |
 | Taps do nothing | Look for "Touch failed" in the helper output |
 | "Screen permission denied" | Open an app again and accept the prompt |
+| "Allow storage in Android's settings" | Android settings > Apps > OpenCardboardLink > Permissions |
 | Menus face the wrong way | Look ahead and recenter |
 
 ## Known limits
 
-- The menus, browser, environment and sound have only been compiled and unit tested, not run on a device.
-- No lens distortion correction or viewer profiles.
+- The menus, file picker, browser, environment, sound and lens correction have only been compiled and unit tested, not run on a device.
+- No viewer profiles. Lens correction assumes each lens is centered on its half of the screen, and does not correct
+  color fringes.
 - Opening apps does not work on Android 14 or later: the required screen capture service is not built.
 - App windows have not been run on a device. Android may pause apps that are not in front, so a video can stop.
 - A window that opens separately restarts, so it can lose what it had loaded. Files shared to it may not open.
