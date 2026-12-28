@@ -18,7 +18,7 @@ Restart the helper after updating the app (or reboot).
 | Input | Menu and apps |
 | --- | --- |
 | D-pad or left stick | Move |
-| Cross | Select; in apps, taps at the pointer while it is visible |
+| Cross | Select; in apps, taps at the pointer while it is visible; hold and move the right stick to drag or scroll |
 | Circle | Back |
 | Options or PS | Home (in apps: force-stops the app and returns to the app list) |
 | Triangle | In apps: rotate the screen between portrait and landscape |
