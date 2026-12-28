@@ -41,6 +41,16 @@ class UiTest {
         assertEquals(-1, neighbor(emptyList(), -1, Action.DOWN))
     }
 
+    @Test fun dpadStopsAtAWideTileBelow() {
+        val settings = listOf(220f, 510f, 800f).map { floatArrayOf(it, 250f, 260f, 260f) } +
+            listOf(floatArrayOf(220f, 560f, 840f, 140f)) + // the slider
+            (0..5).map { floatArrayOf(250f + it * 168f, 878f, 150f, 176f) } // the dock
+        for (card in 0..2) assertEquals(3, neighbor(settings, card, Action.DOWN))
+        for (button in 4..9) assertEquals(3, neighbor(settings, button, Action.UP))
+        assertEquals(1, neighbor(settings, 3, Action.UP))
+        assertTrue(neighbor(settings, 3, Action.DOWN) in 4..9)
+    }
+
     @Test fun dwellActivatesOnceUntilTheGazeMoves() {
         val dwell = Dwell(1000)
         assertFalse(dwell.update("a", 0))
