@@ -35,7 +35,22 @@ The bar below you has **Apps, Browser, PC VR** (not built yet), **Settings, Rece
 - A dot marks the center of your view.
 - **Recenter:** the Recenter button, volume up, or a tap while looking at nothing.
 - **Phone Back button:** leaves a menu page.
-- **Settings:** controller setup, gaze select and Exit VR.
+- **Settings:** controller setup, gaze select, Exit VR and lens correction.
+
+### Lens correction
+
+Lenses bend straight lines near the edges of the view. Move the **Lens correction** slider in Settings until the
+edges of the menu look straight. 50% matches the original Google Cardboard, and 0 turns it off. It is saved.
+
+| Controller | Moving the slider |
+| --- | --- |
+| DualSense touchpad | Swipe left or right anywhere in Settings |
+| Joy-Con stick, DualSense left stick, any D-pad | Move down to the slider, then push left or right; hold to keep going |
+| Screen tap | Look at a point on the slider and tap |
+
+**The touchpad needs a phone whose kernel has the `hid-playstation` driver** (Linux 5.12 or later, or a backport).
+Older phones, which should include most on Android 6, use a generic driver that never receives touches. Use the left
+stick or D-pad there.
 
 ## Browser
 
@@ -70,6 +85,7 @@ Hold Create + PS until the light bar blinks, then pair over Bluetooth. No setup 
 | Circle | Back |
 | Options or PS | Home (in apps: force-stops the app) |
 | Triangle | In apps: switch between portrait and landscape |
+| Touchpad | In Settings: move the lens correction slider (not on older phones, see above) |
 | Right stick | Move the pointer (apps and browser) |
 | R2 | Select in menus; in apps and browser, tap at the pointer, or hold and move the stick to drag |
 
@@ -95,8 +111,9 @@ There is no pointer and no motion input.
 
 ## Known limits
 
-- The menus, browser, environment and sound have only been compiled and unit tested, not run on a device.
-- No lens distortion correction or viewer profiles.
+- The menus, browser, environment, sound and lens correction have only been compiled and unit tested, not run on a device.
+- No viewer profiles. Lens correction assumes each lens is centered on its half of the screen, and does not correct
+  color fringes.
 - Opening apps does not work on Android 14 or later: the required screen capture service is not built.
 - Opening an app force-stops it first. Touch is one finger, so there is no pinch zoom.
 - The sound is an MP3, which may leave a short gap each time it loops.

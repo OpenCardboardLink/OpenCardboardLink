@@ -45,4 +45,23 @@ class DualSenseTest {
         assertFalse(pads[0].genericDriver)
         assertTrue(DualSense.parseDevices(block(6, "0df2", "BTN_A BTN_B BTN_C", "ABS_HAT0X"))[0].genericDriver)
     }
+
+    @Test fun findsOnlyTheTouchpad() {
+        val output = block(3, "0ce6", "BTN_GAMEPAD BTN_EAST", "ABS_X ABS_HAT0X") +
+            block(4, "0ce6", "BTN_LEFT BTN_TOUCH", "ABS_X ABS_Y") +
+            block(5, "0ce6", "", "ABS_X ABS_RX") // motion sensors
+        assertEquals(listOf("/dev/input/event4"), DualSense.parseTouchpads(output))
+    }
+
+    @Test fun swipesAreRelativeToEachTouch() {
+        val swipe = DualSense.Swipe()
+        assertNull(swipe.event(1, 330, 1))
+        assertNull(swipe.event(3, 0, 480))
+        assertEquals(0.25f, swipe.event(3, 0, 960)!!, 1e-5f)
+        assertNull(swipe.event(3, 1, 500)) // vertical
+        swipe.event(1, 330, 0)
+        swipe.event(1, 330, 1)
+        assertNull(swipe.event(3, 0, 100)) // a new touch elsewhere does not jump
+        assertEquals(-0.05f, swipe.event(3, 0, 4)!!, 1e-5f)
+    }
 }
