@@ -31,7 +31,7 @@ The bar below you has **Apps, Browser, PC VR** (not built yet), **Settings, Rece
 
 - **Select:** use a controller, or look at something and tap the screen.
 - **Gaze select** (off by default): turn it on in Settings to select by looking until the ring fills.
-- The bar stays below an open app, so you can look at it to leave.
+- The bar stays below open apps. Apps keep running while a menu is open.
 - A dot marks the center of your view.
 - **Recenter:** the Recenter button, volume up, or a tap while looking at nothing.
 - **Phone Back button:** leaves a menu page.
@@ -43,6 +43,18 @@ Needs no helper or root. The toolbar has back, forward, reload, start page, addr
 and close. Select the address bar to type an address or a DuckDuckGo search.
 
 It opens only `http` and `https`, and has no tabs, downloads or fullscreen video.
+
+## App windows
+
+Open an app, press Home, and open another: they stand side by side, up to six.
+
+- **Move a window:** hold L2 and move the right stick or turn your head. It takes the window under the pointer
+  or, with no pointer, the one you look at.
+- **Buttons** act on that same window. The one with the blue title is in front.
+- **Close:** point or look at the X in the title and select it. Exit VR closes all apps.
+- **Home** switches between the windows and the app menu. Choosing an app that is already open brings it forward.
+- **New windows** (Android 6 and 7): when an app opens something separately, such as a link in another app, it gets
+  its own window instead of covering VR. It is restarted once on the way there.
 
 ## Helper
 
@@ -68,9 +80,10 @@ Hold Create + PS until the light bar blinks, then pair over Bluetooth. No setup 
 | D-pad or left stick | Move; in the browser, up and down scroll |
 | Cross | Select; in apps, taps at the pointer while it is visible |
 | Circle | Back |
-| Options or PS | Home (in apps: force-stops the app) |
+| Options or PS | Home: switch between app windows and the menu |
 | Triangle | In apps: switch between portrait and landscape |
-| Right stick | Move the pointer (apps and browser) |
+| Right stick | Move the pointer (apps, the bar below them, and browser) |
+| L2 | In apps: hold to move a window |
 | R2 | Select in menus; in apps and browser, tap at the pointer, or hold and move the stick to drag |
 
 In apps, the first R2 pull only shows the pointer. Many apps ignore the D-pad, so use the pointer for those.
@@ -88,7 +101,7 @@ There is no pointer and no motion input.
 | Problem | Try |
 | --- | --- |
 | "Helper not connected" | Start the helper; on Android 6 or 7 check that root was granted |
-| App screen stays blank | Press Home and open it again; check the helper output |
+| App screen stays blank | Close it with the X and open it again; check the helper output |
 | Taps do nothing | Look for "Touch failed" in the helper output |
 | "Screen permission denied" | Open an app again and accept the prompt |
 | Menus face the wrong way | Look ahead and recenter |
@@ -98,5 +111,9 @@ There is no pointer and no motion input.
 - The menus, browser, environment and sound have only been compiled and unit tested, not run on a device.
 - No lens distortion correction or viewer profiles.
 - Opening apps does not work on Android 14 or later: the required screen capture service is not built.
+- App windows have not been run on a device. Android may pause apps that are not in front, so a video can stop.
+- A window that opens separately restarts, so it can lose what it had loaded. Files shared to it may not open.
+- On Android 8 and later, an app that closes itself leaves an empty window, and separate windows are not caught.
+- Moving windows needs L2 on a DualSense; other controllers cannot do it yet.
 - Opening an app force-stops it first. Touch is one finger, so there is no pinch zoom.
 - The sound is an MP3, which may leave a short gap each time it loops.

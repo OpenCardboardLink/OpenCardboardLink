@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.graphics.drawable.Drawable
 import android.media.MediaPlayer
@@ -23,6 +24,7 @@ import java.net.Socket
 import java.text.DateFormat
 import java.util.Date
 import java.util.concurrent.Executors
+import kotlin.math.abs
 import kotlin.math.hypot
 
 private const val APP_DPI = 240
@@ -33,21 +35,31 @@ private enum class Page { HOME, LIBRARY, SETTINGS, PCVR, BROWSER, APP }
 private class App(val label: String, val component: String, val icon: () -> Drawable)
 /** Where the gaze rests on a web or app surface; a new one starts when the gaze moves away. */
 private class Spot(val x: Float, val y: Float)
+private class AppWindow(val label: String, val pkg: String, val panel: AppPanel, onClose: (AppWindow) -> Unit) {
+    var display: VirtualDisplay? = null
+    val id get() = display?.display?.displayId
+    val at get() = panel.placement
+    val close = Tile(TITLE_WIDTH - 84f, 0f, 84f, TITLE_HEIGHT.toFloat(), "Close", R.drawable.ic_close) { onClose(this) }
+}
 
 class MainActivity : Activity(), SensorEventListener {
     private lateinit var view: GLSurfaceView
     private lateinit var renderer: VrRenderer
     private lateinit var sensors: SensorManager
     private var projection: MediaProjection? = null
-    private var display: VirtualDisplay? = null
-    private var appSurface: Surface? = null
     private var browserSurface: Surface? = null
     private var browser: Browser? = null
-    private var pending: String? = null
-    private lateinit var pointer: Pointer
+    private var pending: App? = null
+    private var windows = listOf<AppWindow>() // the last one is in front and gets the keys
+    private val cursor = Cursor() // the pointer while app windows are shown
     private val browserPointer = Pointer(BROWSER_WIDTH, BROWSER_HEIGHT)
     private var pointerShown = false
     private var touching = false
+    private var touched: AppWindow? = null // the app window a held touch began in
+    private var held: AppWindow? = null // the window being dragged with L2
+    private var heldYaw = 0f // from the pointer to the held window's center
+    private var heldY = 0f
+    private var lastAim = 0f to 0f
 
     private var page = Page.LIBRARY
     private val appOpen get() = page == Page.APP
@@ -94,15 +106,12 @@ class MainActivity : Activity(), SensorEventListener {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         sensors = getSystemService(Context.SENSOR_SERVICE) as SensorManager
-        renderer = VrRenderer({ assets.open("bg.jpg").use { BitmapFactory.decodeStream(it)!! } }) { app, web ->
+        renderer = VrRenderer({ assets.open("bg.jpg").use { BitmapFactory.decodeStream(it)!! } }) { web ->
             runOnUiThread {
-                appSurface = app
-                display?.surface = app
                 browserSurface = web
                 browser?.setSurface(web)
             }
         }
-        pointer = Pointer(renderer.appWidth, renderer.appHeight)
         view = GLSurfaceView(this)
         view.setEGLContextClientVersion(2)
         view.preserveEGLContextOnPause = true
@@ -160,22 +169,26 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun go(next: Page) {
         releaseTouch()
+        held = null
+        // The stick's release will reach the next page only.
+        cursor.stick(0f, 0f)
+        browserPointer.stick(0f, 0f)
         if (page == Page.BROWSER && next != Page.BROWSER) browser?.pause()
         page = next
+        if (next == Page.APP) windows.lastOrNull()?.id?.let { send("F $it") }
         hidePointer()
         render()
     }
 
+    /** Closes the menus: shows the app windows if there are any. */
     private fun home() {
         binding = -1
-        if (appOpen) { resetPointer(); send("H") }
-        go(Page.HOME)
+        go(if (windows.isEmpty()) Page.HOME else Page.APP)
     }
 
-    /** A dock button: closes a running app first, then opens its page. */
+    /** A dock button. App windows stay open behind the menus. */
     private fun open(next: Page) {
         binding = -1
-        if (appOpen) { resetPointer(); send("H") }
         if (next == Page.LIBRARY) { loadApps(); appPage = 0 }
         if (next == Page.BROWSER && !openBrowser()) return render()
         go(next)
@@ -193,7 +206,7 @@ class MainActivity : Activity(), SensorEventListener {
         val closing = browser ?: return
         browser = null
         view.post { closing.destroy() } // this may run inside one of the browser's own callbacks
-        go(Page.HOME)
+        home()
     }
 
     private fun dock(): List<Tile> {
@@ -249,7 +262,7 @@ class MainActivity : Activity(), SensorEventListener {
         val tiles = appTiles.getOrPut(appPage) {
             apps.drop(appPage * APPS_PER_PAGE).take(APPS_PER_PAGE).mapIndexed { i, app ->
                 Tile(100f + (i % 5) * 218f, 134f + (i / 5) * 206f, 208f, 190f, app.label, kind = Tile.Kind.APP) {
-                    launchApp(app.component)
+                    launchApp(app)
                 }.also { appIcons[it] = app.icon }
             }
         }
@@ -274,14 +287,18 @@ class MainActivity : Activity(), SensorEventListener {
         repaint()
         renderer.screen = when {
             binding >= 0 -> Screen.NONE
-            page == Page.APP -> Screen.APP
+            page == Page.APP -> Screen.APPS
             page == Page.BROWSER -> Screen.BROWSER
             else -> Screen.NONE
         }
         updateAmbient()
     }
 
-    private fun repaint() { repaintWindow(); repaintDock() }
+    private fun repaint() { repaintWindow(); repaintDock(); repaintTitles() }
+
+    private fun repaintTitles() {
+        for (window in windows) window.panel.title = painter.title(window.label, window.close, window === windows.last(), hover)
+    }
 
     private fun repaintWindow() {
         renderer.window = windowSpec?.let { painter.window(it, hover) { tile -> appIcons[tile]?.invoke() } }
@@ -307,37 +324,82 @@ class MainActivity : Activity(), SensorEventListener {
         hover = tile
         if (windowSpec?.tiles?.any { it === tile || it === old } == true) repaintWindow()
         if (dockTiles.any { it === tile || it === old }) repaintDock()
+        if (windows.any { it.close === tile || it.close === old }) repaintTitles()
     }
 
     private fun nextFrame() { Choreographer.getInstance().postFrameCallback(frame) }
 
     /** Moves the stick pointer and follows the gaze. */
     private fun onFrame(seconds: Float) {
-        val stick = stickPointer()
-        if (stick != null && stick.moving) {
-            stick.move(seconds)
+        if (appOpen) moveCursor(seconds)
+        else if (page == Page.BROWSER && browserPointer.moving) {
+            browserPointer.move(seconds)
             pointerShown = true
             showPointer()
-            if (touching) touchAt(MotionEvent.ACTION_MOVE, stick.x, stick.y)
+            if (touching) browser?.touch(MotionEvent.ACTION_MOVE, browserPointer.x, browserPointer.y)
         }
         if (message.isNotEmpty() && SystemClock.uptimeMillis() > messageUntil) { message = ""; repaintDock() }
         else if (now() != minute) repaintDock()
         gaze()
     }
 
+    private fun moveCursor(seconds: Float) {
+        val look = aim(Pose.forward(renderer.view))
+        val window = held
+        if (window != null) { // it follows both the stick and the head
+            cursor.set(cursor.yaw + wrap(look.first - lastAim.first), cursor.y + look.second - lastAim.second)
+            cursor.move(seconds)
+            window.at.drag(cursor.yaw + heldYaw, cursor.y + heldY)
+            showPointer()
+        } else if (cursor.moving) {
+            if (!touching) summon()
+            cursor.move(seconds)
+            showPointer()
+            val under = touched
+            if (under != null) touchApp(under, MotionEvent.ACTION_MOVE) else focus(tileAt(cursor.direction()))
+        }
+        lastAim = look
+    }
+
+    /** The app window pointer is shown and roughly in view. One left behind is ignored, so nothing unseen is pressed. */
+    private fun pointing(): Boolean {
+        val look = aim(Pose.forward(renderer.view))
+        return pointerShown && abs(wrap(cursor.yaw - look.first)) < 0.7f && abs(cursor.y - look.second) < 1.8f
+    }
+
+    /** Shows the pointer: where it was, or straight ahead if it is hidden or out of view. */
+    private fun summon() {
+        if (!pointing()) aim(Pose.forward(renderer.view)).let { cursor.set(it.first, it.second) }
+        pointerShown = true
+        showPointer()
+    }
+
+    /** The front window in a direction, its title bar included. */
+    private fun windowAt(direction: FloatArray): AppWindow? {
+        val (yaw, y) = aim(direction)
+        return windows.lastOrNull { it.at.hit(yaw, y) != null || it.at.hitTitle(yaw, y) != null }
+    }
+
+    /** The menu button in a direction, or null. */
+    private fun tileAt(direction: FloatArray): Tile? {
+        fun hit(shape: Curved) = shape.hit(direction[0], direction[1], direction[2])
+        hit(DOCK_SHAPE)?.let { (u, v) -> return dockTiles.firstOrNull { it.contains(u * PANEL_WIDTH, v * DOCK_HEIGHT) } }
+        val spec = windowSpec
+        if (spec != null) return hit(WINDOW_SHAPE)?.let { (u, v) ->
+            spec.tiles.firstOrNull { it.contains(u * PANEL_WIDTH, v * WINDOW_HEIGHT) }
+        }
+        if (!appOpen) return null
+        val window = windowAt(direction) ?: return null
+        val (yaw, y) = aim(direction)
+        return window.at.hitTitle(yaw, y)?.let { (u, v) -> window.close.takeIf { it.contains(u * TITLE_WIDTH, v * TITLE_HEIGHT) } }
+    }
+
     private fun gaze() {
         val direction = Pose.forward(renderer.view)
         fun hit(shape: Curved) = shape.hit(direction[0], direction[1], direction[2])
         var target: Any? = null
-        var tile: Tile? = null
-        val dockHit = hit(DOCK_SHAPE)
-        if (dockHit != null) {
-            tile = dockTiles.firstOrNull { it.contains(dockHit.first * PANEL_WIDTH, dockHit.second * DOCK_HEIGHT) }
-        } else if (windowSpec != null) {
-            hit(WINDOW_SHAPE)?.let { (u, v) ->
-                tile = windowSpec!!.tiles.firstOrNull { it.contains(u * PANEL_WIDTH, v * WINDOW_HEIGHT) }
-            }
-        } else if (page == Page.BROWSER && !touching) {
+        val tile = tileAt(direction)
+        if (tile == null && page == Page.BROWSER && binding < 0 && !touching && hit(DOCK_SHAPE) == null) {
             hit(WINDOW_SHAPE)?.let { (u, v) ->
                 val x = u * BROWSER_WIDTH
                 val y = v * BROWSER_HEIGHT
@@ -367,86 +429,185 @@ class MainActivity : Activity(), SensorEventListener {
         browser?.touch(MotionEvent.ACTION_UP, x, y)
     }
 
-    private fun stickPointer() = when (page) {
-        Page.APP -> if (canTouch) pointer else null
-        Page.BROWSER -> browserPointer
-        else -> null
-    }
-
     // The helper has no way to touch another display on Android 8.0.
     private val canTouch = Build.VERSION.SDK_INT != 26
 
     private fun showPointer() {
-        renderer.pointer = if (appOpen) renderer.appShape.point(pointer.x / renderer.appWidth, pointer.y / renderer.appHeight)
+        renderer.pointer = if (appOpen) cursor.direction()
             else WINDOW_SHAPE.point(browserPointer.x / BROWSER_WIDTH, browserPointer.y / BROWSER_HEIGHT)
     }
 
     private fun hidePointer() { pointerShown = false; renderer.pointer = null }
 
-    private fun touchAt(action: Int, x: Float, y: Float) {
-        if (appOpen) send("T $action $x $y") else browser?.touch(action, x, y)
+    /** Touches an app window at the pointer. */
+    private fun touchApp(window: AppWindow, action: Int) {
+        val id = window.id ?: return
+        val (u, v) = window.at.nearest(cursor.yaw, cursor.y)
+        val x = (u * window.panel.width).coerceAtMost(window.panel.width - 1f)
+        val y = (v * window.panel.height).coerceAtMost(window.panel.height - 1f)
+        send("T $id $action $x $y")
     }
 
     private fun releaseTouch(action: Int = MotionEvent.ACTION_CANCEL) {
-        val stick = stickPointer()
-        if (touching && stick != null) { touching = false; touchAt(action, stick.x, stick.y) }
+        if (!touching) return
         touching = false
+        val window = touched
+        touched = null
+        if (window != null) touchApp(window, action)
+        else if (page == Page.BROWSER) browser?.touch(action, browserPointer.x, browserPointer.y)
     }
 
-    private fun stickMoved(x: Float, y: Float) { stickPointer()?.stick(x, y) }
+    private fun stickMoved(x: Float, y: Float) {
+        if (appOpen) cursor.stick(x, y) else if (page == Page.BROWSER) browserPointer.stick(x, y)
+    }
 
     /** R2 touches at the pointer, and holding it while moving drags. A saved R2 binding takes priority. */
     private fun trigger(down: Boolean) {
         val token = DualSense.token(DualSense.Button.R2)
-        val stick = stickPointer()
         if (!down) releaseTouch(MotionEvent.ACTION_UP)
-        else if (stick == null || binding >= 0 || prefs.contains(token)) press(token)
-        else if (!pointerShown && appOpen) { pointerShown = true; showPointer() } // first pull only shows where it would touch
-        else if (pointerShown) { touching = true; touchAt(MotionEvent.ACTION_DOWN, stick.x, stick.y) }
+        else if (binding >= 0 || prefs.contains(token)) press(token)
+        else if (appOpen) {
+            if (held != null) return
+            if (!pointing()) summon() // the first pull only shows where it would touch
+            else pressPointer(hold = true)
+        }
+        else if (page == Page.BROWSER && pointerShown) {
+            touching = true
+            browser?.touch(MotionEvent.ACTION_DOWN, browserPointer.x, browserPointer.y)
+        }
         else press(token) // browser without a pointer: click where you look
     }
 
-    private fun resetPointer() {
+    /** Presses what is under the pointer among the app windows. */
+    private fun pressPointer(hold: Boolean) {
+        val direction = cursor.direction()
+        tileAt(direction)?.let { return it.run() }
+        val window = windowAt(direction) ?: return
+        toFront(window)
+        if (!canTouch || window.at.hit(cursor.yaw, cursor.y) == null) return
+        touchApp(window, MotionEvent.ACTION_DOWN)
+        if (hold) { touching = true; touched = window } else touchApp(window, MotionEvent.ACTION_UP)
+    }
+
+    /** L2 holds the window under the pointer, or the one you look at. A saved L2 binding takes priority. */
+    private fun grip(down: Boolean) {
+        val token = DualSense.token(DualSense.Button.L2)
+        if (!down) { held = null; return }
+        if (binding >= 0 || prefs.contains(token) || !appOpen) return press(token)
+        val window = target() ?: return
         releaseTouch()
-        pointer.center()
-        hidePointer()
+        toFront(window)
+        summon()
+        heldYaw = wrap(window.at.yaw - cursor.yaw)
+        heldY = window.at.y - cursor.y
+        lastAim = aim(Pose.forward(renderer.view))
+        held = window
+    }
+
+    /** The window that buttons act on: under the pointer or, with no pointer, where you look. Otherwise the front one. */
+    private fun target(): AppWindow? =
+        windowAt(if (pointing()) cursor.direction() else Pose.forward(renderer.view)) ?: windows.lastOrNull()
+
+    private fun toFront(window: AppWindow) {
+        if (windows.lastOrNull() === window) return
+        windows = windows - window + window
+        renderer.panels = windows.map { it.panel }
+        window.id?.let { send("F $it") }
+        repaintTitles()
     }
 
     /** Resizes the app's display in place, so the app stays open. */
-    private fun rotate(landscape: Boolean) {
-        if (renderer.landscape == landscape) return
-        resetPointer()
-        renderer.rotate(landscape)
-        pointer.resize(renderer.appWidth, renderer.appHeight)
-        display?.resize(renderer.appWidth, renderer.appHeight, APP_DPI)
+    private fun rotate(window: AppWindow) {
+        releaseTouch()
+        window.panel.rotate(!window.at.landscape)
+        window.display?.resize(window.panel.width, window.panel.height, APP_DPI)
+        arrange(ordered())
     }
 
-    private fun launchApp(component: String) {
+    private var opened = listOf<AppWindow>() // in the order they were opened, for the layout
+    private fun ordered() = opened.map { it.at }
+
+    private fun launchApp(app: App) {
+        val pkg = app.component.substringBefore('/')
+        windows.lastOrNull { it.pkg == pkg }?.let { toFront(it); return go(Page.APP) }
         if (helper == null) { toast("Start the helper first (see README)"); return repaintDock() }
-        pending = component
-        if (display != null) launch() else askProjection()
+        if (windows.size >= MAX_WINDOWS) { toast("Close a window first: $MAX_WINDOWS are open"); return repaintDock() }
+        pending = app
+        if (projection != null) launch() else askProjection()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (resultCode != RESULT_OK || data == null) { toast("Screen permission denied"); return render() }
+        if (resultCode != RESULT_OK || data == null) { pending = null; toast("Screen permission denied"); return render() }
         try {
             val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             projection = manager.getMediaProjection(resultCode, data)
-            display = projection!!.createVirtualDisplay("vr-app", renderer.appWidth, renderer.appHeight, APP_DPI,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
-                appSurface, null, null)
             launch()
-        } catch (e: Exception) { toast("No virtual display: ${e.message}"); render() }
+        } catch (e: Exception) { toast("No screen access: ${e.message}"); render() }
     }
 
     private fun launch() {
-        val component = pending ?: return
+        val app = pending ?: return
         pending = null
-        val id = display!!.display.displayId
-        resetPointer()
-        rotate(false)
+        openWindow(app.label, app.component.substringBefore('/')) { id -> send("L $id ${app.component}") }
         go(Page.APP)
-        send("L $id $component")
+    }
+
+    /** An open app started something in a new task. Without a window for it, it would cover VR. */
+    private fun adopt(task: String, pkg: String) {
+        if (windows.size >= MAX_WINDOWS || projection == null) {
+            toast("Close a window first: $MAX_WINDOWS are open")
+            repaintDock()
+            return send("W 0 $task")
+        }
+        val label = try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() }
+            catch (e: PackageManager.NameNotFoundException) { pkg }
+        openWindow(label, pkg, failed = { send("W 0 $task") }) { id -> send("W $id $task") }
+        releaseTouch()
+        repaintTitles()
+    }
+
+    /** Adds a window next to the others. [fill] gets the display id once the display exists. */
+    private fun openWindow(label: String, pkg: String, failed: () -> Unit = {}, fill: (Int) -> Unit) {
+        lateinit var window: AppWindow
+        val panel = AppPanel { surface ->
+            runOnUiThread {
+                val existing = window.display
+                if (window !in windows) { surface.release(); if (existing == null) failed() } // closed before it was ready
+                else if (existing != null) existing.surface = surface
+                else try {
+                    val created = projection!!.createVirtualDisplay("vr-app", window.panel.width, window.panel.height, APP_DPI,
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
+                        surface, null, null)
+                    window.display = created
+                    fill(created.display.displayId)
+                } catch (e: Exception) {
+                    toast("No virtual display: ${e.message}")
+                    failed()
+                    removeWindow(window)
+                }
+            }
+        }
+        window = AppWindow(label, pkg, panel) { closing -> closing.id?.let { send("C $it") }; removeWindow(closing) }
+        windows = windows + window
+        opened = opened + window
+        renderer.panels = windows.map { it.panel }
+        arrange(ordered(), window.at, aim(Pose.forward(renderer.view)).first)
+        view.queueEvent { renderer.attach(panel) }
+    }
+
+    /** Takes a window out of the scene. Its app has closed or is about to. */
+    private fun removeWindow(window: AppWindow) {
+        if (window !in windows) return
+        if (touched === window) { touching = false; touched = null }
+        if (held === window) held = null
+        windows = windows - window
+        opened = opened - window
+        renderer.panels = windows.map { it.panel }
+        window.display?.release()
+        view.queueEvent { renderer.detach(window.panel) }
+        arrange(ordered())
+        windows.lastOrNull()?.id?.let { send("F $it") }
+        if (windows.isEmpty() && appOpen) go(Page.HOME) else repaintTitles()
     }
 
     private fun send(line: String) { io.execute { helper?.println(line) } }
@@ -464,16 +625,16 @@ class MainActivity : Activity(), SensorEventListener {
             // Unbound R2 selects in the menus and browser.
             ?: (if (token == DualSense.token(DualSense.Button.R2) && !appOpen) Action.SELECT else return)
         if (appOpen) {
-            if (action == Action.ROTATE) return rotate(!renderer.landscape)
-            // Many apps ignore D-pad keys, so Select taps while the pointer is visible.
-            if (action == Action.SELECT && pointerShown) {
-                if (!touching) {
-                    touchAt(MotionEvent.ACTION_DOWN, pointer.x, pointer.y)
-                    touchAt(MotionEvent.ACTION_UP, pointer.x, pointer.y)
-                }
-                return
+            if (action == Action.HOME) return open(Page.LIBRARY)
+            if (action == Action.SELECT) {
+                // Many apps ignore D-pad keys, so Select taps while the pointer is visible.
+                if (pointing()) { if (!touching && held == null) pressPointer(hold = false); return }
+                (gazed as? Tile)?.let { dwell.consume(); return it.run() }
             }
-            if (action != Action.BACK && action != Action.HOME) hidePointer() // back to D-pad navigation
+            val window = target() ?: return
+            if (action == Action.ROTATE) return rotate(window)
+            toFront(window)
+            if (action != Action.BACK) hidePointer() // back to D-pad navigation
             val code = when (action) {
                 Action.UP -> KeyEvent.KEYCODE_DPAD_UP
                 Action.DOWN -> KeyEvent.KEYCODE_DPAD_DOWN
@@ -481,10 +642,10 @@ class MainActivity : Activity(), SensorEventListener {
                 Action.RIGHT -> KeyEvent.KEYCODE_DPAD_RIGHT
                 Action.SELECT -> KeyEvent.KEYCODE_DPAD_CENTER
                 Action.BACK -> KeyEvent.KEYCODE_BACK
-                Action.HOME -> return home()
-                Action.ROTATE -> return // handled above
+                Action.HOME, Action.ROTATE -> return // handled above
             }
-            return send("K $code")
+            window.id?.let { send("K $it $code") }
+            return
         }
         if (page == Page.BROWSER) {
             when (action) {
@@ -544,6 +705,9 @@ class MainActivity : Activity(), SensorEventListener {
                             if (line.startsWith("B ")) press(line.substring(2))
                             else if (line.startsWith("S ")) { toast(line.substring(2)); repaintDock() }
                             else if (line.startsWith("R ")) trigger(line.substring(2) != "0")
+                            else if (line.startsWith("G ")) grip(line.substring(2) != "0")
+                            else if (line.startsWith("N ")) line.split(" ").let { adopt(it[1], it[2]) }
+                            else if (line.startsWith("X ")) windows.firstOrNull { it.id == line.substring(2).toInt() }?.let { removeWindow(it) }
                             else if (line.startsWith("P ")) line.split(" ").let { stickMoved(it[1].toFloat(), it[2].toFloat()) }
                         }
                     }
@@ -559,7 +723,17 @@ class MainActivity : Activity(), SensorEventListener {
                 val wasConnected = helper != null
                 helper = null
                 if (wasConnected) runOnUiThread { render() }
-                runOnUiThread { touching = false; pointer.stick(0f, 0f); browserPointer.stick(0f, 0f) }
+                runOnUiThread {
+                    touching = false
+                    touched = null
+                    held = null
+                    cursor.stick(0f, 0f)
+                    browserPointer.stick(0f, 0f)
+                    if (wasConnected && windows.isNotEmpty()) { // nothing can control or close them now
+                        toast("Helper stopped: app windows closed")
+                        windows.forEach { removeWindow(it) }
+                    }
+                }
                 Thread.sleep(1500)
             }
         }.start()
@@ -593,7 +767,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     override fun onStop() {
         browser?.pause()
-        if (!appOpen) release()
+        if (windows.isEmpty()) release()
         super.onStop()
     }
 
@@ -607,12 +781,13 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     override fun onDestroy() {
+        if (windows.isNotEmpty()) send("Q") // before release, which disconnects the helper
         release()
         browser?.destroy()
         browser = null
         ambient?.release()
         ambient = null
-        display?.release()
+        windows.forEach { it.display?.release() }
         projection?.stop()
         io.shutdown()
         super.onDestroy()
@@ -623,6 +798,7 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onBackPressed() {
         if (page == Page.HOME && binding < 0) @Suppress("DEPRECATION") super.onBackPressed()
         else if (page == Page.BROWSER) { if (browser?.back() != true) closeBrowser() }
+        else if (appOpen) open(Page.LIBRARY)
         else home()
     }
 

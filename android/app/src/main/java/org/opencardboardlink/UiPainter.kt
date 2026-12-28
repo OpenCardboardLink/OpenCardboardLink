@@ -52,6 +52,17 @@ class UiPainter(private val context: Context) {
         return bitmap
     }
 
+    /** The bar above an app window. */
+    fun title(label: String, close: Tile, focused: Boolean, hover: Tile?): Bitmap {
+        val bitmap = Bitmap.createBitmap(TITLE_WIDTH, TITLE_HEIGHT, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        box(canvas, 0f, 0f, TITLE_WIDTH.toFloat(), TITLE_HEIGHT.toFloat(), 26f, if (focused) ACCENT else PANEL)
+        write(canvas, label, 28f, 47f, 34f, Color.WHITE, Paint.Align.LEFT, maxWidth = close.x - 40f)
+        if (close === hover) box(canvas, close.x, close.y, close.w, close.h, 26f, CARD_HOVER)
+        icon(canvas, close.icon, close.x + close.w / 2, close.y + close.h / 2, 44f, Color.WHITE)
+        return bitmap
+    }
+
     fun dock(tiles: List<Tile>, hover: Tile?, time: String, battery: String, toast: String): Bitmap {
         val bitmap = Bitmap.createBitmap(PANEL_WIDTH, DOCK_HEIGHT, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
