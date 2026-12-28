@@ -22,8 +22,9 @@ Android 14 and later block apps that target this old an API from ordinary instal
 
 ## First run
 
-1. Answer both prompts **before** putting the phone in the viewer. Storage lets the browser save to the Download
-   folder. Screen capture is needed to show apps.
+1. Answer the storage and screen capture prompts **before** putting the phone in the viewer. Storage is for saving
+   browser downloads to the Download folder and choosing your own background, and can be denied. Screen capture is
+   needed to show apps.
 2. Setup then starts in VR, with gaze select on: look at a button until the ring fills.
    - **App access** checks whether root is granted. If it is not, setup warns that opening any app in VR is broken
      until the phone is rooted. After granting root, choose **Check again**. The browser and menus work without it.
@@ -46,7 +47,7 @@ The bar below you has **Apps, Browser, PC VR** (not built yet), **Settings, Rece
 - A dot marks the center of your view.
 - **Recenter:** the Recenter button, volume up, or a tap while looking at nothing.
 - **Phone Back button:** leaves a menu page.
-- **Settings:** controller setup, gaze select, Exit VR and lens correction.
+- **Settings:** controller setup, gaze select, background, Exit VR and lens correction.
 
 ### Lens correction
 
@@ -62,6 +63,17 @@ edges of the menu look straight. 50% matches the original Google Cardboard, and 
 **The touchpad needs a phone whose kernel has the `hid-playstation` driver** (Linux 5.12 or later, or a backport).
 Older phones, which should include most on Android 6, use a generic driver that never receives touches. Use the left
 stick or D-pad there.
+
+## Your own background
+
+**Settings > Background** chooses a JPG image and an MP3 sound from phone storage or an SD card. Open folders with
+Select, go up with Back or the Up button, and turn pages with the arrows or by moving past the side of the grid.
+**Default image** and **Default audio** bring back the bundled ones.
+
+- An image twice as wide as high is treated as a 360 image and surrounds you, with its center ahead. Other photos
+  appear ahead of you on a dark background.
+- 360 images wider than 4096 pixels are halved until they fit, to save memory.
+- The app keeps its own copy, so you can move or delete the original.
 
 ## Browser
 
@@ -126,11 +138,12 @@ There is no pointer and no motion input.
 | App screen stays blank | Press Home and open it again; check the helper output |
 | Taps do nothing | Look for "Touch failed" in the helper output |
 | "Screen permission denied" | Open an app again and accept the prompt |
+| "Allow storage in Android's settings" | Android settings > Apps > OpenCardboardLink > Permissions |
 | Menus face the wrong way | Look ahead and recenter |
 
 ## Known limits
 
-- The menus, browser, environment, sound and lens correction have only been compiled and unit tested, not run on a device.
+- The menus, file picker, browser, environment, sound and lens correction have only been compiled and unit tested, not run on a device.
 - No viewer profiles. Lens correction assumes each lens is centered on its half of the screen, and does not correct
   color fringes.
 - Opening apps does not work on Android 14 or later: the required screen capture service is not built.

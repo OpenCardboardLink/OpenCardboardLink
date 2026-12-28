@@ -6,7 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.graphics.BitmapFactory
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.media.MediaPlayer
 import android.os.BatteryManager
@@ -19,7 +19,9 @@ import android.media.projection.MediaProjectionManager
 import android.opengl.GLSurfaceView
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.view.*
+import java.io.File
 import java.io.IOException
 import java.io.PrintWriter
 import java.net.Socket
@@ -30,9 +32,13 @@ import kotlin.math.hypot
 
 private const val APP_DPI = 240
 private const val TOAST_MILLIS = 5000L
-private const val APPS_PER_PAGE = 15
+private const val TILES_PER_PAGE = 15
+// One prompt covers both.
+private val STORAGE = arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+private const val STORAGE_AT_START = 2
+private const val STORAGE_FOR_PICKER = 3
 
-private enum class Page { HOME, LIBRARY, SETTINGS, PCVR, BROWSER, APP }
+private enum class Page { HOME, LIBRARY, SETTINGS, BACKGROUND, PICKER, PCVR, BROWSER, APP }
 private class App(val label: String, val component: String, val icon: () -> Drawable)
 /** Where the gaze rests on a web or app surface; a new one starts when the gaze moves away. */
 private class Spot(val x: Float, val y: Float)
@@ -58,6 +64,13 @@ class MainActivity : Activity(), SensorEventListener {
     private var appPage = 0
     private val appTiles = HashMap<Int, List<Tile>>() // tiles per library page, so icons load once
     private val appIcons = HashMap<Tile, () -> Drawable>()
+    private val custom by lazy { CustomMedia(this) }
+    private var picking = Media.IMAGE
+    private var folder: File? = null // null lists the storage volumes
+    private var entries = listOf<Entry>()
+    private var filePage = 0
+    private val fileTiles = HashMap<Tile, File>()
+    private val previews = HashMap<File, Drawable>() // of the current page
     private var windowSpec: WindowSpec? = null
     private var dockTiles = listOf<Tile>()
     private var hover: Tile? = null
@@ -94,6 +107,8 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private val io = Executors.newSingleThreadExecutor()
+    private val files = Executors.newSingleThreadExecutor() // listing, reading and copying the user's files
+    @Volatile private var previewRound = 0 // a new round abandons the previews still being read
     @Volatile private var helper: PrintWriter? = null
     @Volatile private var socket: Socket? = null
     @Volatile private var active = false
@@ -104,7 +119,7 @@ class MainActivity : Activity(), SensorEventListener {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         sensors = getSystemService(Context.SENSOR_SERVICE) as SensorManager
-        renderer = VrRenderer({ assets.open("bg.jpg").use { BitmapFactory.decodeStream(it)!! } }) { app, web ->
+        renderer = VrRenderer { app, web ->
             runOnUiThread {
                 appSurface = app
                 display?.surface = app
@@ -121,24 +136,32 @@ class MainActivity : Activity(), SensorEventListener {
         // A screen tap is the Cardboard viewer's button: press what you look at, otherwise recenter.
         view.setOnClickListener { if (gazed != null) { dwell.consume(); gazeClick() } else renderer.recenter() }
         setContentView(view)
+        loadBackdrop()
         if (!settings.getBoolean("setup", false)) setup = SetupStep.WELCOME
         startAmbient()
         loadApps()
         render()
-        askPermissions() // accept these before putting the phone in the viewer
+        // Answer these before putting the phone in the viewer. Storage is asked for once, for the file picker and downloads.
+        // When only reading is allowed, Android adds saving without asking again.
+        val asked = settings.getBoolean("askedStorage", false)
+        if (if (canReadFiles()) canSaveFiles() else asked) askProjection()
+        else requestPermissions(STORAGE, STORAGE_AT_START)
     }
 
-    /** Asks once for storage, so browser downloads can go to the Download folder, then for screen capture. */
-    private fun askPermissions() {
-        val storage = Manifest.permission.WRITE_EXTERNAL_STORAGE
-        if (checkSelfPermission(storage) == PackageManager.PERMISSION_GRANTED || settings.getBoolean("askedStorage", false))
-            return askProjection()
-        settings.edit().putBoolean("askedStorage", true).apply()
-        requestPermissions(arrayOf(storage), 2)
-    }
+    private fun canReadFiles() =
+        checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        askProjection()
+    private fun canSaveFiles() =
+        checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, results: IntArray) {
+        if (requestCode == STORAGE_AT_START) {
+            settings.edit().putBoolean("askedStorage", true).apply()
+            askProjection()
+        } else if (requestCode == STORAGE_FOR_PICKER) {
+            if (canReadFiles()) openPicker(picking)
+            else { toast("Allow storage in Android's settings for this app"); repaintDock() }
+        }
     }
 
     private fun askProjection() {
@@ -147,14 +170,132 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun startAmbient() {
-        try {
-            ambient = MediaPlayer().apply {
-                assets.openFd("bg.mp3").use { setDataSource(it.fileDescriptor, it.startOffset, it.length) }
-                isLooping = true
-                prepare()
-            }
-        } catch (e: Exception) { toast("Ambient sound unavailable: ${e.message}") }
+        ambient?.release()
+        ambient = null
+        if (custom.hasAudio) {
+            try { ambient = custom.player(true); return }
+            catch (e: Exception) { toast("Your audio cannot be played: ${e.message}") }
+        }
+        try { ambient = custom.player(false) } catch (e: Exception) { toast("Ambient sound unavailable: ${e.message}") }
     }
+
+    private fun loadBackdrop() = inBackground("The background cannot be shown", {
+        val chosen = try { custom.loadImage() } catch (e: OutOfMemoryError) { null }
+        renderer.backdrop = chosen ?: custom.defaultImage()
+        chosen == null && custom.hasImage
+    }) { failed -> if (failed) { toast("Your image cannot be shown"); repaintDock() } }
+
+    /** Runs [work] on the file thread, then [done] with its result on the main thread. */
+    private fun <T> inBackground(failure: String, work: () -> T, done: (T) -> Unit) {
+        fun report(why: String?) = runOnUiThread { if (!isDestroyed) { toast("$failure: $why"); repaintDock() } }
+        files.execute {
+            try {
+                val result = work()
+                runOnUiThread { if (!isDestroyed) done(result) }
+            } catch (e: Exception) { report(e.message) } catch (e: OutOfMemoryError) { report("not enough memory") }
+        }
+    }
+
+    private fun openPicker(media: Media) {
+        picking = media
+        if (canReadFiles()) openFolder(Environment.getExternalStorageDirectory())
+        else requestPermissions(STORAGE, STORAGE_FOR_PICKER)
+    }
+
+    /** Phone storage first, then any SD card. */
+    private fun volumes() = listOf(Environment.getExternalStorageDirectory()) +
+        getExternalFilesDirs(null).drop(1).filterNotNull().map { File(it.path.substringBefore("/Android/")) }
+
+    private fun openFolder(next: File?) {
+        val media = picking
+        val from = page
+        inBackground("Cannot open the folder", {
+            if (next == null) volumes().map { Entry(it, true) } else listFolder(next, media)
+        }) { found ->
+            if (page != from) return@inBackground // the user has gone elsewhere
+            if (found == null) { toast("This folder cannot be read"); return@inBackground repaintDock() }
+            folder = next
+            entries = found
+            showFiles(0)
+        }
+    }
+
+    private fun showFiles(at: Int) {
+        filePage = at
+        previews.clear()
+        val round = ++previewRound
+        val focused = hover != null // by a controller or gaze select; otherwise nothing is highlighted
+        go(Page.PICKER)
+        if (focused) focus(windowSpec!!.tiles.firstOrNull())
+        if (picking != Media.IMAGE) return
+        val images = entries.drop(at * TILES_PER_PAGE).take(TILES_PER_PAGE).filter { !it.folder }
+        images.forEachIndexed { i, entry ->
+            files.execute {
+                if (round != previewRound) return@execute
+                val preview = try { BitmapDrawable(resources, readJpeg(entry.file, 320, 320)) }
+                    catch (e: Exception) { null } catch (e: OutOfMemoryError) { null } // keeps the plain icon
+                runOnUiThread {
+                    if (round == previewRound && page == Page.PICKER) {
+                        if (preview != null) previews[entry.file] = preview
+                        if (i % 5 == 4 || i == images.size - 1) repaintWindow()
+                    }
+                }
+            }
+        }
+    }
+
+    /** One folder up, then the list of storage volumes if there are several, then out of the picker. */
+    private fun folderUp() {
+        val current = folder
+        val roots = volumes()
+        if (current == null || current in roots && roots.size < 2) go(Page.BACKGROUND)
+        else openFolder(if (current in roots) null else current.parentFile)
+    }
+
+    private fun choose(file: File) {
+        val media = picking
+        toast("Loading ${file.name}")
+        go(Page.BACKGROUND)
+        inBackground("${file.name} cannot be used", {
+            if (media == Media.IMAGE) renderer.backdrop = custom.importImage(file) else custom.importAudio(file)
+        }) {
+            if (media == Media.AUDIO) startAmbient()
+            val silent = media == Media.AUDIO && !settings.getBoolean("sound", true)
+            toast(if (silent) "Background audio changed, but sound is off" else "Background ${media.name.lowercase()} changed")
+            render()
+        }
+    }
+
+    private fun background(): WindowSpec {
+        val cards = ArrayList<Triple<String, Int, () -> Unit>>()
+        cards.add(Triple("Choose image", R.drawable.ic_image) { openPicker(Media.IMAGE) })
+        cards.add(Triple("Choose audio", R.drawable.ic_music) { openPicker(Media.AUDIO) })
+        if (custom.hasImage) cards.add(Triple("Default image", R.drawable.ic_reload) {
+            custom.removeImage(); loadBackdrop(); render()
+        })
+        if (custom.hasAudio) cards.add(Triple("Default audio", R.drawable.ic_reload) {
+            custom.removeAudio(); startAmbient(); render()
+        })
+        return WindowSpec("Background", "JPG image, MP3 audio",
+            cards.mapIndexed { i, (label, icon, run) -> card(i, cards.size, label, icon, run = run) })
+    }
+
+    private fun picker(): WindowSpec {
+        val pages = pageCount(entries.size)
+        fileTiles.clear()
+        val tiles = entries.drop(filePage * TILES_PER_PAGE).take(TILES_PER_PAGE).mapIndexed { i, entry ->
+            val icon = if (entry.folder) R.drawable.ic_folder else if (picking == Media.IMAGE) R.drawable.ic_image else R.drawable.ic_music
+            gridTile(i, if (folder == null) volumeName(entry.file) else entry.file.name, Tile.Kind.FILE, icon, entry.folder) {
+                if (entry.folder) openFolder(entry.file) else choose(entry.file)
+            }.also { fileTiles[it] = entry.file }
+        }
+        val up = Tile(530f, 28f, 220f, 72f, "Up", kind = Tile.Kind.BUTTON) { folderUp() }
+        val name = folder?.let { if (it in volumes()) volumeName(it) else it.name } ?: "Storage"
+        return WindowSpec("Choose ${picking.label}", name, tiles + arrows(filePage, pages) + up,
+            heroText = if (entries.isEmpty()) "No folders or ${picking.label} files here" else "", pages = pages, page = filePage)
+    }
+
+    private fun volumeName(root: File) = if (root == Environment.getExternalStorageDirectory()) "Phone storage" else "SD card"
 
     /** The ambience plays in the home environment, quietly behind the browser and not over apps. */
     private fun updateAmbient() {
@@ -187,6 +328,7 @@ class MainActivity : Activity(), SensorEventListener {
         releaseTouch()
         lens.release()
         if (page == Page.BROWSER && next != Page.BROWSER) browser?.pause()
+        if (next != Page.PICKER) { previewRound++; previews.clear() }
         page = next
         hidePointer()
         render()
@@ -294,7 +436,7 @@ class MainActivity : Activity(), SensorEventListener {
             tile(0, "Apps", R.drawable.ic_apps, page == Page.LIBRARY || appOpen) { open(Page.LIBRARY) },
             tile(1, "Browser", R.drawable.ic_browser, page == Page.BROWSER) { open(Page.BROWSER) },
             tile(2, "PC VR", R.drawable.ic_pcvr, page == Page.PCVR) { open(Page.PCVR) },
-            tile(3, "Settings", R.drawable.ic_settings, page == Page.SETTINGS) { open(Page.SETTINGS) },
+            tile(3, "Settings", R.drawable.ic_settings, page in setOf(Page.SETTINGS, Page.BACKGROUND, Page.PICKER)) { open(Page.SETTINGS) },
             tile(4, "Recenter", R.drawable.ic_recenter, false) { renderer.recenter() },
             tile(5, if (sound) "Sound on" else "Sound off",
                 if (sound) R.drawable.ic_sound_on else R.drawable.ic_sound_off, false) {
@@ -320,14 +462,17 @@ class MainActivity : Activity(), SensorEventListener {
             Page.SETTINGS -> {
                 val gaze = settings.getBoolean("gaze", false)
                 WindowSpec("Settings", "OpenCardboardLink " + packageManager.getPackageInfo(packageName, 0).versionName, listOf(
-                    card(0, 3, "Controller setup", R.drawable.ic_controller) { startBinding() },
-                    card(1, 3, if (gaze) "Gaze select: on" else "Gaze select: off", R.drawable.ic_gaze, gaze) {
+                    card(0, 4, "Controller setup", R.drawable.ic_controller) { startBinding() },
+                    card(1, 4, if (gaze) "Gaze select: on" else "Gaze select: off", R.drawable.ic_gaze, gaze) {
                         settings.edit().putBoolean("gaze", !gaze).apply(); render()
                     },
-                    card(2, 3, "Exit VR", R.drawable.ic_exit) { finish() },
+                    card(2, 4, "Background", R.drawable.ic_image) { go(Page.BACKGROUND) },
+                    card(3, 4, "Exit VR", R.drawable.ic_exit) { finish() },
                     Tile(220f, 560f, 840f, 140f, "Lens correction", kind = Tile.Kind.SLIDER) {}.also { it.value = lens.value },
                 ))
             }
+            Page.BACKGROUND -> background()
+            Page.PICKER -> picker()
             Page.PCVR -> WindowSpec("PC VR", "Not available yet", listOf(button("Close") { home() }),
                 R.drawable.ic_pcvr, "Streaming from a PC is planned but not built yet.")
             else -> null
@@ -335,25 +480,42 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun library(): WindowSpec {
-        val pages = maxOf(1, (apps.size + APPS_PER_PAGE - 1) / APPS_PER_PAGE)
+        val pages = pageCount(apps.size)
         appPage = appPage.coerceIn(0, pages - 1)
         val tiles = appTiles.getOrPut(appPage) {
-            apps.drop(appPage * APPS_PER_PAGE).take(APPS_PER_PAGE).mapIndexed { i, app ->
-                Tile(100f + (i % 5) * 218f, 134f + (i / 5) * 206f, 208f, 190f, app.label, kind = Tile.Kind.APP) {
+            apps.drop(appPage * TILES_PER_PAGE).take(TILES_PER_PAGE).mapIndexed { i, app ->
+                gridTile(i, app.label, Tile.Kind.APP) {
                     launchApp(app.component)
                 }.also { appIcons[it] = app.icon }
             }
         }
-        val arrows = ArrayList<Tile>()
-        if (appPage > 0) arrows.add(Tile(20f, 350f, 64f, 150f, "Previous page", R.drawable.ic_back, Tile.Kind.ARROW) {
-            appPage--; render()
-        })
-        if (appPage < pages - 1) arrows.add(Tile(1196f, 350f, 64f, 150f, "Next page", R.drawable.ic_forward, Tile.Kind.ARROW) {
-            appPage++; render()
-        })
         val status = if (helper == null) "Helper not connected: apps cannot be opened" else "${apps.size} apps"
-        return WindowSpec("Apps", status, tiles + arrows,
+        return WindowSpec("Apps", status, tiles + arrows(appPage, pages),
             heroText = if (apps.isEmpty()) "No apps found" else "", pages = pages, page = appPage)
+    }
+
+    private fun pageCount(items: Int) = maxOf(1, (items + TILES_PER_PAGE - 1) / TILES_PER_PAGE)
+
+    private fun gridTile(i: Int, label: String, kind: Tile.Kind, icon: Int = 0, active: Boolean = false, run: () -> Unit) =
+        Tile(100f + (i % 5) * 218f, 134f + (i / 5) * 206f, 208f, 190f, label, icon, kind, active, run)
+
+    private fun arrows(at: Int, pages: Int): List<Tile> {
+        fun arrow(x: Float, label: String, icon: Int, by: Int) =
+            Tile(x, 350f, 64f, 150f, label, icon, Tile.Kind.ARROW) { turnPage(by) }
+        return listOfNotNull(
+            if (at > 0) arrow(20f, "Previous page", R.drawable.ic_back, -1) else null,
+            if (at < pages - 1) arrow(1196f, "Next page", R.drawable.ic_forward, 1) else null)
+    }
+
+    /** Turns the page of the app grid or file picker, if there is one that way. */
+    private fun turnPage(by: Int): Boolean {
+        val picker = page == Page.PICKER
+        val to = (if (picker) filePage else appPage) + by
+        if (to !in 0 until pageCount(if (picker) entries.size else apps.size)) return false
+        val arrow = hover?.takeIf { it.kind == Tile.Kind.ARROW }?.label
+        if (picker) showFiles(to) else { appPage = to; render() }
+        tiles().firstOrNull { it.label == arrow }?.let { focus(it) } // stay on the arrow to keep turning
+        return true
     }
 
     /** Rebuilds the menus after the page or its contents change. */
@@ -375,7 +537,9 @@ class MainActivity : Activity(), SensorEventListener {
     private fun repaint() { repaintWindow(); repaintDock() }
 
     private fun repaintWindow() {
-        renderer.window = windowSpec?.let { painter.window(it, hover) { tile -> appIcons[tile]?.invoke() } }
+        renderer.window = windowSpec?.let { painter.window(it, hover) { tile ->
+            appIcons[tile]?.invoke() ?: fileTiles[tile]?.let { file -> previews[file] }
+        } }
     }
 
     private fun repaintDock() {
@@ -483,7 +647,7 @@ class MainActivity : Activity(), SensorEventListener {
         when (val target = gazed) {
             is Tile -> {
                 if (target.kind != Tile.Kind.ARROW) clicked = target // resting on an arrow keeps turning pages
-                if (gazeOn() && target.kind in listOf(Tile.Kind.APP, Tile.Kind.CARD, Tile.Kind.SLIDER)) focus(target)
+                if (gazeOn() && target.kind in listOf(Tile.Kind.APP, Tile.Kind.FILE, Tile.Kind.CARD, Tile.Kind.SLIDER)) focus(target)
                 if (target.kind == Tile.Kind.SLIDER) lens.set((gazeX - target.trackX) / target.trackWidth)
                 target.run()
             }
@@ -647,14 +811,20 @@ class MainActivity : Activity(), SensorEventListener {
         when (action) {
             // With gaze off nothing is highlighted at first: the first press only shows the focus.
             Action.SELECT -> hover?.run?.invoke() ?: focus(tiles().firstOrNull())
-            Action.BACK -> if (page != Page.HOME) home()
+            Action.BACK -> if (page != Page.HOME) back()
             Action.HOME -> home()
             Action.ROTATE -> {}
             else -> move(action)
         }
     }
 
-    /** D-pad focus. Past the side of the app grid it turns the page. */
+    private fun back() = when (page) {
+        Page.PICKER -> folderUp()
+        Page.BACKGROUND -> go(Page.SETTINGS)
+        else -> home()
+    }
+
+    /** D-pad focus. Past the side of a grid it turns the page. */
     private fun move(action: Action) {
         if (hover?.kind == Tile.Kind.SLIDER && (action == Action.LEFT || action == Action.RIGHT))
             return lens.press(if (action == Action.LEFT) -1 else 1)
@@ -666,10 +836,9 @@ class MainActivity : Activity(), SensorEventListener {
         }
         val current = tiles.indexOfFirst { it === hover }
         val next = neighbor(rects, current, action)
-        if (next == current && page == Page.LIBRARY && hover?.kind == Tile.Kind.APP &&
+        if (next == current && (hover?.kind == Tile.Kind.APP || hover?.kind == Tile.Kind.FILE) &&
             (action == Action.LEFT || action == Action.RIGHT)) {
-            val to = appPage + if (action == Action.LEFT) -1 else 1
-            if (to >= 0 && to * APPS_PER_PAGE < apps.size) { appPage = to; render(); focus(windowSpec!!.tiles.first()) }
+            if (turnPage(if (action == Action.LEFT) -1 else 1)) focus(windowSpec!!.tiles.first())
             return
         }
         focus(tiles.getOrNull(next))
@@ -760,6 +929,8 @@ class MainActivity : Activity(), SensorEventListener {
         display?.release()
         projection?.stop()
         io.shutdown()
+        previewRound++
+        files.shutdown()
         super.onDestroy()
     }
 
@@ -771,7 +942,7 @@ class MainActivity : Activity(), SensorEventListener {
         else if (step?.previous() != null) showSetup(step.previous()!!)
         else if (step != null || page == Page.HOME && binding < 0) @Suppress("DEPRECATION") super.onBackPressed()
         else if (page == Page.BROWSER) { if (browser?.back() != true) closeBrowser() }
-        else home()
+        else if (binding >= 0) home() else back()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
