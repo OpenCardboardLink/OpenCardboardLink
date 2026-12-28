@@ -9,6 +9,7 @@ import android.hardware.display.VirtualDisplay
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.opengl.GLSurfaceView
+import android.os.Build
 import android.os.Bundle
 import android.view.*
 import java.io.PrintWriter
@@ -26,6 +27,22 @@ class MainActivity : Activity(), SensorEventListener {
     private var appSurface: Surface? = null
     private var appOpen = false
     private var pending: String? = null
+    private val pointer = Pointer(APP_WIDTH, APP_HEIGHT)
+    private var touching = false
+    private var ticking = false
+    private var lastTick = 0L
+    // Moves the pointer once per frame while the right stick is held.
+    private val tick: Choreographer.FrameCallback = Choreographer.FrameCallback { now ->
+        val seconds = if (lastTick == 0L) 0f else ((now - lastTick) / 1e9f).coerceAtMost(0.1f)
+        lastTick = now
+        ticking = appOpen && pointer.moving
+        if (ticking) {
+            pointer.move(seconds)
+            drawPointer()
+            if (touching) touch(MotionEvent.ACTION_MOVE)
+            nextTick()
+        }
+    }
 
     private var items = listOf<Item>()
     private var selected = 0
@@ -96,6 +113,42 @@ class MainActivity : Activity(), SensorEventListener {
             })
     }
 
+    private fun nextTick() { Choreographer.getInstance().postFrameCallback(tick) }
+
+    private fun drawPointer() { renderer.pointer = floatArrayOf(pointer.x / APP_WIDTH, pointer.y / APP_HEIGHT) }
+
+    private fun touch(action: Int) = send("T $action ${pointer.x} ${pointer.y}")
+
+    private fun stickMoved(x: Float, y: Float) {
+        // Touch injection needs Android 8.1.
+        if (Build.VERSION.SDK_INT < 27 || !appOpen) return
+        pointer.stick(x, y)
+        if (!pointer.moving) return
+        drawPointer()
+        if (!ticking) { ticking = true; lastTick = 0L; nextTick() }
+    }
+
+    /** R2 touches at the pointer, and holding it while moving drags. A saved R2 binding takes priority. */
+    private fun trigger(down: Boolean) {
+        val token = DualSense.token(DualSense.Button.R2)
+        if (!down) endTouch(MotionEvent.ACTION_UP)
+        else if (!appOpen || binding >= 0 || prefs.contains(token)) press(token)
+        else if (Build.VERSION.SDK_INT >= 27) {
+            if (renderer.pointer == null) drawPointer() // first pull only shows where it would touch
+            else { touching = true; touch(MotionEvent.ACTION_DOWN) }
+        }
+    }
+
+    private fun endTouch(action: Int) {
+        if (touching) { touching = false; touch(action) }
+    }
+
+    private fun resetPointer() {
+        endTouch(MotionEvent.ACTION_CANCEL)
+        pointer.center()
+        renderer.pointer = null
+    }
+
     private fun open(component: String) {
         if (helper == null) { message = "Start the helper first (see README)"; return }
         pending = component
@@ -117,6 +170,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun launch() {
         val component = pending ?: return
         val id = display!!.display.displayId
+        resetPointer()
         appOpen = true
         renderer.showApp = true
         send("L $id $component")
@@ -130,8 +184,10 @@ class MainActivity : Activity(), SensorEventListener {
             binding = if (binding + 1 < Action.values().size) binding + 1 else -1
             return render()
         }
-        if (prefs.all.isEmpty()) { binding = 0; return render() }
-        val action = prefs.getString(token, null)?.let { Action.valueOf(it) } ?: return
+        // A saved binding wins; DualSense works without setup, other controllers are asked to bind first.
+        val preset = DualSense.defaultAction(token)
+        if (prefs.all.isEmpty() && !token.startsWith("ds:")) { binding = 0; return render() }
+        val action = prefs.getString(token, null)?.let { Action.valueOf(it) } ?: preset ?: return
         message = ""
         if (appOpen) {
             val code = when (action) {
@@ -141,7 +197,7 @@ class MainActivity : Activity(), SensorEventListener {
                 Action.RIGHT -> KeyEvent.KEYCODE_DPAD_RIGHT
                 Action.SELECT -> KeyEvent.KEYCODE_DPAD_CENTER
                 Action.BACK -> KeyEvent.KEYCODE_BACK
-                Action.HOME -> { appOpen = false; renderer.showApp = false; send("H"); return render() }
+                Action.HOME -> { resetPointer(); appOpen = false; renderer.showApp = false; send("H"); return render() }
             }
             return send("K $code")
         }
@@ -168,6 +224,8 @@ class MainActivity : Activity(), SensorEventListener {
                         runOnUiThread {
                             if (line.startsWith("B ")) press(line.substring(2))
                             else if (line.startsWith("S ")) { message = line.substring(2); render() }
+                            else if (line.startsWith("R ")) trigger(line.substring(2) != "0")
+                            else if (line.startsWith("P ")) line.split(" ").let { stickMoved(it[1].toFloat(), it[2].toFloat()) }
                         }
                     }
                 } catch (e: Exception) {
@@ -180,6 +238,7 @@ class MainActivity : Activity(), SensorEventListener {
                     }
                 }
                 helper = null
+                runOnUiThread { touching = false; pointer.stick(0f, 0f) }
                 Thread.sleep(1500)
             }
         }.start()
@@ -229,18 +288,62 @@ class MainActivity : Activity(), SensorEventListener {
         val gamepad = event.source and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD
         if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) { renderer.recenter(); return true }
         if (!gamepad) return super.dispatchKeyEvent(event)
-        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) press("k:${event.keyCode}")
+        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) return true
+        val pad = event.device
+        if (pad == null || !DualSense.matches(pad.vendorId, pad.productId)) press("k:${event.keyCode}")
+        else dualSenseButton(pad, event)?.let { press(DualSense.token(it)) }
         return true
+    }
+
+    private fun dualSenseButton(pad: InputDevice, event: KeyEvent): DualSense.Button? {
+        // BUTTON_C exists only when Android has no DualSense key layout, so key codes are off; use scan codes.
+        if (pad.hasKeys(KeyEvent.KEYCODE_BUTTON_C)[0]) return DualSense.button(event.scanCode, true)
+        return when (event.keyCode) {
+            KeyEvent.KEYCODE_BUTTON_A -> DualSense.Button.CROSS
+            KeyEvent.KEYCODE_BUTTON_B -> DualSense.Button.CIRCLE
+            KeyEvent.KEYCODE_BUTTON_X -> DualSense.Button.SQUARE
+            KeyEvent.KEYCODE_BUTTON_Y -> DualSense.Button.TRIANGLE
+            KeyEvent.KEYCODE_BUTTON_L1 -> DualSense.Button.L1
+            KeyEvent.KEYCODE_BUTTON_R1 -> DualSense.Button.R1
+            KeyEvent.KEYCODE_BUTTON_L2 -> DualSense.Button.L2
+            KeyEvent.KEYCODE_BUTTON_R2 -> DualSense.Button.R2
+            KeyEvent.KEYCODE_BUTTON_THUMBL -> DualSense.Button.L3
+            KeyEvent.KEYCODE_BUTTON_THUMBR -> DualSense.Button.R3
+            KeyEvent.KEYCODE_BUTTON_SELECT -> DualSense.Button.CREATE
+            KeyEvent.KEYCODE_BUTTON_START -> DualSense.Button.OPTIONS
+            KeyEvent.KEYCODE_BUTTON_MODE -> DualSense.Button.PS
+            KeyEvent.KEYCODE_DPAD_UP -> DualSense.Button.UP
+            KeyEvent.KEYCODE_DPAD_DOWN -> DualSense.Button.DOWN
+            KeyEvent.KEYCODE_DPAD_LEFT -> DualSense.Button.LEFT
+            KeyEvent.KEYCODE_DPAD_RIGHT -> DualSense.Button.RIGHT
+            else -> null
+        }
     }
 
     private var hatX = 0
     private var hatY = 0
+    private var stickX = 0
+    private var stickY = 0
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         if (event.source and InputDevice.SOURCE_JOYSTICK != InputDevice.SOURCE_JOYSTICK) return super.dispatchGenericMotionEvent(event)
         val x = Math.round(event.getAxisValue(MotionEvent.AXIS_HAT_X))
         val y = Math.round(event.getAxisValue(MotionEvent.AXIS_HAT_Y))
-        if (x != hatX) { hatX = x; if (x != 0) press("x:$x") }
-        if (y != hatY) { hatY = y; if (y != 0) press("y:$y") }
+        val pad = event.device
+        val dualSense = pad != null && DualSense.matches(pad.vendorId, pad.productId)
+        if (x != hatX) {
+            hatX = x
+            if (x != 0) press(if (dualSense) DualSense.token(DualSense.direction(true, x)!!) else "x:$x")
+        }
+        if (y != hatY) {
+            hatY = y
+            if (y != 0) press(if (dualSense) DualSense.token(DualSense.direction(false, y)!!) else "y:$y")
+        }
+        if (dualSense) {
+            val sx = DualSense.stick(stickX, event.getAxisValue(MotionEvent.AXIS_X))
+            val sy = DualSense.stick(stickY, event.getAxisValue(MotionEvent.AXIS_Y))
+            if (sx != stickX) { stickX = sx; DualSense.direction(true, sx)?.let { press(DualSense.token(it)) } }
+            if (sy != stickY) { stickY = sy; DualSense.direction(false, sy)?.let { press(DualSense.token(it)) } }
+        }
         return true
     }
 

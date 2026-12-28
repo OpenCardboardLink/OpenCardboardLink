@@ -24,6 +24,8 @@ class VrRenderer(private val surfaceReady: (Surface) -> Unit) : GLSurfaceView.Re
     @Volatile var head: FloatArray? = null
     @Volatile var menu = Menu(emptyList(), 0, "")
     @Volatile var showApp = false
+    /** Pointer on the app plane as fractions from its top left, or null when hidden. Replaced, never mutated. */
+    @Volatile var pointer: FloatArray? = null
     @Volatile private var recenterRequested = true
     fun recenter() { recenterRequested = true }
 
@@ -139,6 +141,12 @@ class VrRenderer(private val surfaceReady: (Surface) -> Unit) : GLSurfaceView.Re
             draw(program, grid, GL_LINES, 84, vp)
             if (showApp) {
                 panel(appProgram, vp, 0f, 0f, 2.4f, 1.35f, appTexture, EXTERNAL, 1f)
+                pointer?.let { // white square with a black rim, visible on any background
+                    val x = (it[0] - 0.5f) * 2.4f
+                    val y = (0.5f - it[1]) * 1.35f
+                    panel(program, vp, 0f, y, 0.04f, 0.04f, 0, GL_TEXTURE_2D, 0f, x, 0.01f)
+                    panel(program, vp, 0f, y, 0.025f, 0.025f, 0, GL_TEXTURE_2D, 1f, x, 0.02f)
+                }
             } else {
                 current.labels.forEachIndexed { i, text ->
                     val on = i == current.selected
@@ -153,10 +161,11 @@ class VrRenderer(private val surfaceReady: (Surface) -> Unit) : GLSurfaceView.Re
 
     private fun texture(text: String) = labels[text] ?: label(text).also { labels[text] = it }
 
-    private fun panel(id: Int, vp: FloatArray, yaw: Float, y: Float, w: Float, h: Float, texture: Int, target: Int, tint: Float) {
+    private fun panel(id: Int, vp: FloatArray, yaw: Float, y: Float, w: Float, h: Float, texture: Int, target: Int, tint: Float,
+                      x: Float = 0f, lift: Float = 0f) {
         val model = FloatArray(16)
         Matrix.setRotateM(model, 0, -yaw, 0f, 1f, 0f)
-        Matrix.translateM(model, 0, 0f, y, -RADIUS)
+        Matrix.translateM(model, 0, x, y, lift - RADIUS)
         Matrix.scaleM(model, 0, w, h, 1f)
         val mvp = FloatArray(16)
         Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
