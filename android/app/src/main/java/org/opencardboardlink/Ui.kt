@@ -1,0 +1,99 @@
+package org.opencardboardlink
+
+import java.net.URLEncoder
+import kotlin.math.*
+
+/** Menu logic without Android dependencies, so it is unit tested. */
+
+/**
+ * A panel curved around the viewer: part of a vertical cylinder centered ahead (-z).
+ * Panel coordinates u, v are fractions from the top left.
+ */
+class Curved(val radius: Float, val width: Float, val centerY: Float, val height: Float) {
+    val arc = width / radius // radians
+
+    fun point(u: Float, v: Float, r: Float = radius): FloatArray {
+        val yaw = (u - 0.5f) * arc
+        return floatArrayOf(r * sin(yaw), (centerY + (0.5f - v) * height) * r / radius, -r * cos(yaw))
+    }
+
+    /** Where a ray from the viewer in direction (x, y, z) meets the panel, as (u, v), or null. */
+    fun hit(x: Float, y: Float, z: Float): Pair<Float, Float>? {
+        val flat = hypot(x, z)
+        if (flat < 1e-6f) return null
+        val u = 0.5f + atan2(x, -z) / arc
+        val v = 0.5f - (y * radius / flat - centerY) / height
+        return if (u in 0f..1f && v in 0f..1f) u to v else null
+    }
+}
+
+/** A selectable rectangle, in panel pixels. */
+class Tile(
+    val x: Float, val y: Float, val w: Float, val h: Float,
+    val label: String, val icon: Int = 0, val kind: Kind = Kind.CARD, val active: Boolean = false,
+    val run: () -> Unit,
+) {
+    enum class Kind { CARD, APP, DOCK, ARROW, BUTTON }
+    fun contains(px: Float, py: Float) = px >= x && px < x + w && py >= y && py < y + h
+}
+
+/**
+ * D-pad navigation: the nearest rectangle (x, y, w, h) in the pressed direction, or the current one.
+ * Sideways distance counts double, so a move stays in its row or column when it can.
+ */
+fun neighbor(rects: List<FloatArray>, current: Int, action: Action): Int {
+    if (current !in rects.indices) return if (rects.isEmpty()) -1 else 0
+    fun cx(r: FloatArray) = r[0] + r[2] / 2
+    fun cy(r: FloatArray) = r[1] + r[3] / 2
+    val from = rects[current]
+    var best = current
+    var bestScore = Float.MAX_VALUE
+    rects.forEachIndexed { i, r ->
+        val dx = cx(r) - cx(from)
+        val dy = cy(r) - cy(from)
+        val (ahead, side) = when (action) {
+            Action.LEFT -> -dx to abs(dy)
+            Action.RIGHT -> dx to abs(dy)
+            Action.UP -> -dy to abs(dx)
+            Action.DOWN -> dy to abs(dx)
+            else -> return current
+        }
+        // Rows and columns: a sideways move must stay level, so it cannot jump between rows.
+        val level = action == Action.UP || action == Action.DOWN || side < (from[3] + r[3]) / 2
+        if (ahead > 1f && level && ahead + 2 * side < bestScore) { best = i; bestScore = ahead + 2 * side }
+    }
+    return best
+}
+
+/** Gaze selection: looking steadily at one target for [millis] activates it, once. */
+class Dwell(private val millis: Long = 1200) {
+    private var target: Any? = null
+    private var since = 0L
+    private var fired = false
+    var progress = 0f
+        private set
+
+    /** Returns true at the moment the target should activate. */
+    fun update(newTarget: Any?, now: Long): Boolean {
+        if (newTarget != target) { target = newTarget; since = now; fired = false }
+        if (target == null || fired) { progress = 0f; return false }
+        progress = ((now - since).toFloat() / millis).coerceIn(0f, 1f)
+        if (progress < 1f) return false
+        fired = true
+        progress = 0f
+        return true
+    }
+
+    /** The target was activated another way; do not activate it again until the gaze leaves. */
+    fun consume() { fired = true; progress = 0f }
+}
+
+/** Turns address bar text into a web address, or a search when it does not look like one. */
+fun toUrl(input: String): String {
+    val text = input.trim()
+    val lower = text.lowercase()
+    if (lower.startsWith("http://") || lower.startsWith("https://")) return text
+    val host = text.substringBefore('/').substringBefore('?').substringBefore(':')
+    return if (' ' !in text && ('.' in host.trim('.') || host == "localhost")) "https://$text"
+    else "https://duckduckgo.com/?q=" + URLEncoder.encode(text, "UTF-8")
+}

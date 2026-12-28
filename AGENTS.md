@@ -13,9 +13,43 @@ Standalone VR is a core product, not a fallback or a temporary demo. PC VR is al
 
 Long-term research areas include additional tracking hardware, OpenXR integration, wireless PC streaming, and experimental compatibility with selected Meta Quest applications. These are not reasons to delay the core standalone or PC experiences.
 
+## Current state (2026-12-28)
+
+The sections below describe direction and rules. This one describes what exists. Update it when that changes.
+
+**Built:** only the Android client in `android/` (one Gradle module, `app`, version 0.1.0).
+- Kotlin and OpenGL ES 2.0, with no libraries beyond the Kotlin standard library. minSdk 23, targetSdk 23, compileSdk 35.
+- Stereo VR home with a 360 environment and ambient sound, curved menus, icon bar, app grid, optional gaze selection (off by default).
+- WebView browser on a private virtual display.
+- 2D apps on a virtual display, controlled through a privileged helper (root, or ADB on Android 8+).
+- DualSense and Joy-Con input, 3DoF tracking, recentering.
+
+**Not built:** PC server, SteamVR driver, USB transport, OCL Protocol, lens distortion, viewer profiles, session
+restore, startup integration, media projection service (needed to open apps on Android 14+), CI.
+
+**Verified on hardware:** only showing an app and pointer taps with a DualSense on a rooted Galaxy Note 4
+(Android 6.0.1), before the current menus. The current menus, gaze, browser, environment and sound have not been
+run on any device.
+
+**Build and test**, from `android/`:
+
+```bash
+./gradlew testDebugUnitTest assembleDebug
+```
+
+**More:** [architecture](docs/ARCHITECTURE.md), [client guide](android/README.md), [contributing](CONTRIBUTING.md),
+[history](docs/HISTORY.md).
+
+**Decisions to keep unless a maintainer changes them:**
+- targetSdk stays 23 (requested by the maintainer). Android 15+ refuses ordinary installation of such apps.
+- Gaze navigation is unimportant (maintainer's call). The existing gaze selection is not a requirement for new features.
+- Menus are drawn with Canvas into textures; Android views are used only inside the browser.
+- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Pointer.kt`, `DualSense.kt`) with tests.
+- Bundled assets `bg.jpg` and `bg.mp3` are CC0. Only add assets that may be redistributed.
+
 ## 2. Product principles
 
-- **Phone stays in the headset:** Design normal navigation, app launching, settings, mode switching, and recovery for gaze or supported external input.
+- **Phone stays in the headset:** Design normal navigation, app launching, settings, mode switching, and recovery for supported external input. Controllers come first; gaze is a low-priority extra.
 - **Standalone works without a PC:** The standalone home environment and its core functions must not depend on a server, USB connection, or network.
 - **No root required for the standard experience:** Prefer public Android APIs. Treat device-owner, kiosk, custom-ROM, manufacturer-specific, and system-level options as optional advanced paths.
 - **Be honest about Android limitations:** An ordinary app cannot fully replace Android, control every system screen, force startup on every device, or capture and control every other app.
@@ -49,7 +83,7 @@ Expected responsibilities include:
 - Android app discovery and launching using supported package visibility APIs.
 - Virtual-screen experiments and compatibility handling.
 - Sensor access and head-pose production.
-- Gaze and supported external input.
+- Supported external input, with gaze as a low-priority extra.
 - PC connection UI, USB transport, and incoming video playback.
 - Persistent configuration and session restoration.
 
@@ -57,7 +91,7 @@ Use Kotlin for Android application and platform integration. Use C++/Android NDK
 
 ### Rendering
 
-The initial graphics direction is a custom OpenGL ES renderer. Keep the renderer modular so it can display:
+The renderer is a custom OpenGL ES renderer (`VrRenderer.kt`). Keep the renderer modular so it can display:
 - Locally rendered standalone VR scenes.
 - OpenCardboardLink-owned UI.
 - Supported virtual application surfaces.
@@ -90,7 +124,7 @@ Standalone mode must run locally and remain useful with no PC connected.
 Core direction:
 - Stereoscopic VR home environment.
 - App library with search, favorites, and recent apps where practical.
-- Gaze-based navigation as the minimum interaction method.
+- Controller navigation as the main interaction method. Gaze selection is optional and low priority: keep it from getting in the way, but do not spend milestone work on it.
 - Support for compatible Bluetooth controllers and other external input.
 - Settings, calibration, battery/connection status, and recovery UI.
 - A clear way to return to the VR home environment.
@@ -133,6 +167,8 @@ Keep the driver isolated from the main server. A failure in the driver should no
 The initial PC headset target is 3DoF. Games requiring positional tracking will have limitations until an additional tracking solution exists.
 
 ### USB and OCL Protocol
+
+None of this section is implemented yet. The app's localhost helper protocol (see `docs/ARCHITECTURE.md`) is separate from OCL Protocol.
 
 The preferred initial wired connection is direct USB using Android Open Accessory Protocol (AOA), not USB tethering or a virtual IP network. ADB may be used for development and debugging but must not be a normal runtime requirement.
 
@@ -182,7 +218,7 @@ Use the repository's existing choices where already established. The intended di
 | Area | Preferred direction |
 |---|---|
 | Android app | Kotlin |
-| Android UI/setup | Jetpack Compose |
+| Android UI/setup | Jetpack Compose for phone setup screens (none exist yet); Canvas-drawn panels in VR |
 | Android native code | C++ / Android NDK when justified |
 | Android graphics | OpenGL ES initially |
 | Video decoding | Android MediaCodec |
@@ -314,7 +350,7 @@ Keep troubleshooting instructions actionable and include relevant logs or diagno
 Unless the issue or maintainers explicitly reprioritize work, follow this general order:
 
 1. Standalone renderer, viewer calibration, and 3DoF tracking.
-2. Standalone VR home, gaze navigation, and recovery.
+2. Standalone VR home, controller navigation, and recovery.
 3. App discovery and launching.
 4. Virtual-screen feasibility and supported app integration.
 5. Session persistence and best-effort startup.
