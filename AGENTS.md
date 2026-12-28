@@ -20,6 +20,7 @@ The sections below describe direction and rules. This one describes what exists.
 **Built:** only the Android client in `android/` (one Gradle module, `app`, version 0.1.0).
 - Kotlin and OpenGL ES 2.0, with no libraries beyond the Kotlin standard library. minSdk 23, targetSdk 23, compileSdk 35.
 - Stereo VR home with a 360 environment and ambient sound, curved menus, icon bar, app grid, optional gaze selection (off by default).
+- User-chosen background: JPG image and MP3 sound, picked from storage inside VR.
 - WebView browser on a private virtual display.
 - 2D apps on a virtual display, controlled through a privileged helper (root, or ADB on Android 8+).
 - First-run setup in VR: root check, controller question, controller layout. It runs with gaze on.
@@ -30,8 +31,8 @@ The sections below describe direction and rules. This one describes what exists.
 restore, startup integration, media projection service (needed to open apps on Android 14+), CI.
 
 **Verified on hardware:** only showing an app and pointer taps with a DualSense on a rooted Galaxy Note 4
-(Android 6.0.1), before the current menus. The current menus, setup, gaze, browser, environment, sound and lens
-correction have not been run on any device.
+(Android 6.0.1), before the current menus. The current menus, setup, file picker, gaze, browser, environment, sound
+and lens correction have not been run on any device.
 
 **Build and test**, from `android/`:
 
@@ -46,8 +47,8 @@ correction have not been run on any device.
 - targetSdk stays 23 (requested by the maintainer). Android 15+ refuses ordinary installation of such apps.
 - Gaze navigation is unimportant (maintainer's call). The existing gaze selection is not a requirement for new features.
 - Menus are drawn with Canvas into textures; Android views are used only inside the browser.
-- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Setup.kt`, `Lens.kt`, `Pointer.kt`,
-  `DualSense.kt`) with tests.
+- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Setup.kt`, `Files.kt`, `Lens.kt`,
+  `Pointer.kt`, `DualSense.kt`) with tests.
 - Bundled assets `bg.jpg` and `bg.mp3` are CC0. Only add assets that may be redistributed.
 
 ## 2. Product principles
