@@ -22,7 +22,8 @@ Android 14 and later block apps that target this old an API from ordinary instal
 
 ## First run
 
-1. Accept the screen capture prompt **before** putting the phone in the viewer. It is needed to show apps.
+1. Answer both prompts **before** putting the phone in the viewer. Storage lets the browser save to the Download
+   folder. Screen capture is needed to show apps.
 2. To open apps, start the helper (below). The browser and menus work without it.
 
 ## Menus
@@ -39,10 +40,18 @@ The bar below you has **Apps, Browser, PC VR** (not built yet), **Settings, Rece
 
 ## Browser
 
-Needs no helper or root. The toolbar has back, forward, reload, start page, address, scroll up/down, keyboard
-and close. Select the address bar to type an address or a DuckDuckGo search.
+Needs no helper or root. The toolbar has back, forward, reload, start page, address, scroll up/down, downloads,
+keyboard and close. Select the address bar to type an address or a DuckDuckGo search.
 
-It opens only `http` and `https`, and has no tabs, downloads or fullscreen video.
+It opens only `http` and `https`, and has no tabs or fullscreen video.
+
+**Downloads:** the browser asks before it saves a file. The downloads button lists files with their progress, and
+cancels or deletes them. Files go to the phone's Download folder, or to
+`Android/data/org.opencardboardlink/files/Download` if you refused the storage permission; uninstalling the app
+deletes that folder. Android runs the downloads, so they continue when you leave the browser. Files that a page
+builds itself (`blob:` and `data:` links) cannot be saved, and downloaded files cannot be opened from VR yet.
+
+Pages are laid out about 730 CSS pixels wide on every phone. The size is `DPI` in `Browser.kt`: higher is larger.
 
 ## Helper
 

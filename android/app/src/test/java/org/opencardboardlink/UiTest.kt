@@ -64,4 +64,10 @@ class UiTest {
         assertEquals("https://duckduckgo.com/?q=cardboard", toUrl("cardboard"))
         assertEquals("https://duckduckgo.com/?q=javascript%3Aalert%281%29", toUrl("javascript:alert(1)"))
     }
+
+    @Test fun pagesAreScaledToTheWantedDensity() {
+        assertEquals(1f, pageZoom("1.75", 1.75f), 1e-4f) // the WebView already uses it
+        assertEquals(0.4375f, pageZoom("4", 1.75f), 1e-4f) // a WebView using a 640 dpi phone screen's density
+        for (bad in listOf(null, "null", "", "0", "NaN", "1000")) assertEquals(1f, pageZoom(bad, 1.75f), 0f)
+    }
 }

@@ -1,9 +1,11 @@
 package org.opencardboardlink
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.graphics.drawable.Drawable
 import android.media.MediaPlayer
@@ -113,7 +115,20 @@ class MainActivity : Activity(), SensorEventListener {
         startAmbient()
         loadApps()
         render()
-        askProjection() // accept this before putting the phone in the viewer
+        askPermissions() // accept these before putting the phone in the viewer
+    }
+
+    /** Asks once for storage, so browser downloads can go to the Download folder, then for screen capture. */
+    private fun askPermissions() {
+        val storage = Manifest.permission.WRITE_EXTERNAL_STORAGE
+        if (checkSelfPermission(storage) == PackageManager.PERMISSION_GRANTED || settings.getBoolean("askedStorage", false))
+            return askProjection()
+        settings.edit().putBoolean("askedStorage", true).apply()
+        requestPermissions(arrayOf(storage), 2)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        askProjection()
     }
 
     private fun askProjection() {
@@ -184,7 +199,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun openBrowser(): Boolean {
         val surface = browserSurface ?: run { toast("The browser is not ready yet"); return false }
         return try {
-            browser?.resume() ?: run { browser = Browser(this, surface) { closeBrowser() } }
+            browser?.resume() ?: run { browser = Browser(this, surface, { toast(it); repaintDock() }) { closeBrowser() } }
             true
         } catch (e: RuntimeException) { toast("Browser unavailable: ${e.message}"); false }
     }

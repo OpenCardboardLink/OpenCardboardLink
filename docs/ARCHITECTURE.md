@@ -17,7 +17,9 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `VrRenderer.kt` | Stereo OpenGL ES scene: environment, curved panels, pointer, reticle |
 | `UiPainter.kt` | Draws the menu and bottom bar into bitmaps |
 | `Ui.kt` | Panel geometry and hit testing, D-pad navigation, dwell timer, address parsing |
-| `Browser.kt` | WebView, toolbar and keyboard on a private virtual display |
+| `Browser.kt` | WebView, toolbar, keyboard and downloads list on a private virtual display |
+| `Downloads.kt` | Saves browser files with Android's DownloadManager |
+| `DownloadInfo.kt` | Download file names and status text |
 | `Helper.kt` | Privileged process |
 | `DualSense.kt` | DualSense button and axis mapping, shared by both processes |
 | `Controls.kt` | The actions controllers can be bound to |
@@ -66,5 +68,5 @@ resumed and no app is open.
 
 ## Tests
 
-JUnit tests in `android/app/src/test/` cover pose math, the pointer, DualSense mapping and the menu logic in
-`Ui.kt`. Rendering, the browser and the helper have no automated tests.
+JUnit tests in `android/app/src/test/` cover pose math, the pointer, DualSense mapping, download names and
+status, and the menu logic in `Ui.kt`. Rendering, the browser and the helper have no automated tests.

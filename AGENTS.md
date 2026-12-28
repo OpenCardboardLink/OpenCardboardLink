@@ -20,7 +20,7 @@ The sections below describe direction and rules. This one describes what exists.
 **Built:** only the Android client in `android/` (one Gradle module, `app`, version 0.1.0).
 - Kotlin and OpenGL ES 2.0, with no libraries beyond the Kotlin standard library. minSdk 23, targetSdk 23, compileSdk 35.
 - Stereo VR home with a 360 environment and ambient sound, curved menus, icon bar, app grid, optional gaze selection (off by default).
-- WebView browser on a private virtual display.
+- WebView browser with downloads on a private virtual display.
 - 2D apps on a virtual display, controlled through a privileged helper (root, or ADB on Android 8+).
 - DualSense and Joy-Con input, 3DoF tracking, recentering.
 
@@ -44,7 +44,7 @@ run on any device.
 - targetSdk stays 23 (requested by the maintainer). Android 15+ refuses ordinary installation of such apps.
 - Gaze navigation is unimportant (maintainer's call). The existing gaze selection is not a requirement for new features.
 - Menus are drawn with Canvas into textures; Android views are used only inside the browser.
-- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Pointer.kt`, `DualSense.kt`) with tests.
+- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Pointer.kt`, `DualSense.kt`, `DownloadInfo.kt`) with tests.
 - Bundled assets `bg.jpg` and `bg.mp3` are CC0. Only add assets that may be redistributed.
 
 ## 2. Product principles
