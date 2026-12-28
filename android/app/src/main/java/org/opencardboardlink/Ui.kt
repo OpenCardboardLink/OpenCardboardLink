@@ -33,7 +33,7 @@ class Tile(
     val label: String, val icon: Int = 0, val kind: Kind = Kind.CARD, val active: Boolean = false,
     val run: () -> Unit,
 ) {
-    enum class Kind { CARD, APP, DOCK, ARROW, BUTTON }
+    enum class Kind { CARD, APP, FILE, DOCK, ARROW, BUTTON }
     fun contains(px: Float, py: Float) = px >= x && px < x + w && py >= y && py < y + h
 }
 

@@ -19,8 +19,6 @@ private const val APP_LONG_SIDE = 1280
 private const val EXTERNAL = 0x8D65 // GL_TEXTURE_EXTERNAL_OES
 private const val EYE = 0.032f
 private const val RETICLE_DISTANCE = 2.3f
-/** Horizontal position in the environment image that faces the viewer: the ocean view. */
-private const val ENVIRONMENT_FRONT = 0.8f
 const val BROWSER_WIDTH = 1280
 const val BROWSER_HEIGHT = 800
 
@@ -32,7 +30,6 @@ private val PORTRAIT_SHAPE = Curved(2.5f, 0.956f, 0.17f, 1.7f)
 enum class Screen { NONE, APP, BROWSER }
 
 class VrRenderer(
-    private val environment: () -> Bitmap,
     /** Called on the GL thread with the surfaces the app and browser displays draw into. */
     private val surfacesReady: (app: Surface, browser: Surface) -> Unit,
 ) : GLSurfaceView.Renderer {
@@ -41,6 +38,8 @@ class VrRenderer(
     /** The view matrix last drawn, recenter included. Replaced, never mutated. */
     @Volatile var view = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
         private set
+    /** The image all around, or null until it has loaded. */
+    @Volatile var backdrop: Backdrop? = null
     @Volatile var window: Bitmap? = null
     @Volatile var dock: Bitmap? = null
     @Volatile var screen = Screen.NONE
@@ -77,6 +76,7 @@ class VrRenderer(
     @Volatile private var appFrames: SurfaceTexture? = null
     @Volatile private var browserFrames: SurfaceTexture? = null
     private val sky = Slot()
+    private var shownBackdrop: Backdrop? = null
     private val windowSlot = Slot()
     private val dockSlot = Slot()
     private val meshes = HashMap<Curved, Mesh>()
@@ -95,7 +95,7 @@ class VrRenderer(
         fun vertex(i: Int, j: Int) {
             val u = i.toFloat() / columns
             val v = j.toFloat() / rows
-            val yaw = (u - ENVIRONMENT_FRONT) * 2 * PI.toFloat()
+            val yaw = u * 2 * PI.toFloat()
             val pitch = (0.5f - v) * PI.toFloat()
             data.add(10 * cos(pitch) * sin(yaw)); data.add(10 * sin(pitch)); data.add(-10 * cos(pitch) * cos(yaw))
             data.add(u); data.add(v)
@@ -135,12 +135,7 @@ class VrRenderer(
         flat = link("", "sampler2D")
         external = link("#extension GL_OES_EGL_image_external : require\n", "samplerExternalOES")
         for (slot in listOf(sky, windowSlot, dockSlot)) { slot.texture = 0; slot.source = null }
-        val image = environment()
-        val limit = IntArray(1)
-        glGetIntegerv(GL_MAX_TEXTURE_SIZE, limit, 0)
-        val fitted = if (image.width <= limit[0]) image
-            else Bitmap.createScaledBitmap(image, limit[0], limit[0] * image.height / image.width, true)
-        upload(sky, fitted)
+        shownBackdrop = null
         val ids = IntArray(2)
         glGenTextures(2, ids, 0)
         ids.forEach { parameters(EXTERNAL, it) }
@@ -151,6 +146,17 @@ class VrRenderer(
         appFrames = app
         browserFrames = browser
         surfacesReady(Surface(app), Surface(browser))
+    }
+
+    private fun showBackdrop(next: Backdrop) {
+        if (next === shownBackdrop) return
+        val image = next.image
+        val limit = IntArray(1)
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, limit, 0)
+        val fitted = if (image.width <= limit[0]) image // always wider than high
+            else Bitmap.createScaledBitmap(image, limit[0], limit[0] * image.height / image.width, true)
+        upload(sky, fitted)
+        shownBackdrop = next
     }
 
     private fun parameters(target: Int, texture: Int) {
@@ -212,6 +218,7 @@ class VrRenderer(
         view = current
         appFrames?.updateTexImage()
         browserFrames?.updateTexImage()
+        backdrop?.let { showBackdrop(it) }
         window?.let { upload(windowSlot, it) }
         dock?.let { upload(dockSlot, it) }
         val shown = screen
@@ -228,6 +235,7 @@ class VrRenderer(
         // The environment is infinitely far away: it turns with the head, the same for both eyes.
         val distant = FloatArray(16)
         Matrix.multiplyMM(distant, 0, projection, 0, current, 0)
+        shownBackdrop?.let { Matrix.rotateM(distant, 0, it.front * 360f, 0f, 1f, 0f) }
         for (eye in 0..1) {
             glViewport(eye * half, 0, half, height)
             val offset = FloatArray(16)
@@ -238,7 +246,7 @@ class VrRenderer(
             val vp = FloatArray(16)
             Matrix.multiplyMM(vp, 0, projection, 0, eyeView, 0)
 
-            draw(flat, sphere, distant, sky.texture)
+            if (shownBackdrop != null) draw(flat, sphere, distant, sky.texture)
             if (shown == Screen.APP) draw(external, curved(appShape), vp, appTexture, EXTERNAL)
             if (shown == Screen.BROWSER) draw(external, curved(WINDOW_SHAPE), vp, browserTexture, EXTERNAL)
             if (showWindow) draw(flat, curved(WINDOW_SHAPE), vp, windowSlot.texture)

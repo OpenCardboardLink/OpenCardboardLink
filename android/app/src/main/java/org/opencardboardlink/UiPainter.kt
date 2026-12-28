@@ -33,8 +33,8 @@ class UiPainter(private val context: Context) {
         val bitmap = Bitmap.createBitmap(PANEL_WIDTH, WINDOW_HEIGHT, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         box(canvas, 0f, 0f, PANEL_WIDTH.toFloat(), WINDOW_HEIGHT.toFloat(), 44f, PANEL)
-        write(canvas, spec.title, 56f, 84f, 50f, Color.WHITE, Paint.Align.LEFT, bold = true)
-        write(canvas, spec.subtitle, PANEL_WIDTH - 56f, 80f, 28f, MUTED, Paint.Align.RIGHT, maxWidth = 800f)
+        write(canvas, spec.title, 56f, 84f, 50f, Color.WHITE, Paint.Align.LEFT, bold = true, maxWidth = 640f)
+        write(canvas, spec.subtitle, PANEL_WIDTH - 56f, 80f, 28f, MUTED, Paint.Align.RIGHT, maxWidth = 500f)
         paint.color = Color.argb(30, 255, 255, 255)
         canvas.drawRect(40f, 116f, PANEL_WIDTH - 40f, 118f, paint)
         if (spec.heroIcon != 0) icon(canvas, spec.heroIcon, PANEL_WIDTH / 2f, 270f, 170f, ACCENT)
@@ -88,6 +88,19 @@ class UiPainter(private val context: Context) {
                 icon?.let {
                     it.setBounds((cx - 55).toInt(), (tile.y + 16).toInt(), (cx + 55).toInt(), (tile.y + 126).toInt())
                     it.draw(canvas)
+                }
+                write(canvas, tile.label, cx, tile.y + 166f, 26f, Color.WHITE, Paint.Align.CENTER, maxWidth = tile.w - 16)
+            }
+            Tile.Kind.FILE -> {
+                if (hover) card(canvas, tile, true)
+                val preview = appIcon(tile) // not kept here: there can be thousands of photos
+                if (preview == null) icon(canvas, tile.icon, cx, tile.y + 71f, 96f, if (tile.active) ACCENT else Color.WHITE)
+                else {
+                    val scale = minOf(160f / preview.intrinsicWidth, 118f / preview.intrinsicHeight)
+                    val w = preview.intrinsicWidth * scale / 2
+                    val h = preview.intrinsicHeight * scale / 2
+                    preview.setBounds((cx - w).toInt(), (tile.y + 71 - h).toInt(), (cx + w).toInt(), (tile.y + 71 + h).toInt())
+                    preview.draw(canvas)
                 }
                 write(canvas, tile.label, cx, tile.y + 166f, 26f, Color.WHITE, Paint.Align.CENTER, maxWidth = tile.w - 16)
             }

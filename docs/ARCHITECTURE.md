@@ -17,6 +17,8 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `VrRenderer.kt` | Stereo OpenGL ES scene: environment, curved panels, pointer, reticle |
 | `UiPainter.kt` | Draws the menu and bottom bar into bitmaps |
 | `Ui.kt` | Panel geometry and hit testing, D-pad navigation, dwell timer, address parsing |
+| `Files.kt` | File picker listing, safe file replacement, image sizing |
+| `Backdrop.kt` | Loads and imports the background image and sound |
 | `Browser.kt` | WebView, toolbar and keyboard on a private virtual display |
 | `Helper.kt` | Privileged process |
 | `DualSense.kt` | DualSense button and axis mapping, shared by both processes |
@@ -27,7 +29,8 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 ## Rendering
 
 The world has +x right, +y up and -z forward. The environment is an equirectangular image on a sphere that
-turns with the head and has no eye offset. Menus, the browser and apps are on cylinders around the viewer
+turns with the head and has no eye offset. A background the user picks is converted to that form and copied to
+private storage on a separate file thread. Menus, the browser and apps are on cylinders around the viewer
 (`Curved`), so a gaze ray or a pointer position converts directly to panel coordinates.
 
 Menus are redrawn on the main thread only when something changes, and the GL thread uploads the new bitmap.
@@ -66,5 +69,5 @@ resumed and no app is open.
 
 ## Tests
 
-JUnit tests in `android/app/src/test/` cover pose math, the pointer, DualSense mapping and the menu logic in
-`Ui.kt`. Rendering, the browser and the helper have no automated tests.
+JUnit tests in `android/app/src/test/` cover pose math, the pointer, DualSense mapping, the menu logic in
+`Ui.kt` and the file logic in `Files.kt`. Rendering, the browser and the helper have no automated tests.

@@ -22,7 +22,8 @@ Android 14 and later block apps that target this old an API from ordinary instal
 
 ## First run
 
-1. Accept the screen capture prompt **before** putting the phone in the viewer. It is needed to show apps.
+1. Answer the storage and screen capture prompts **before** putting the phone in the viewer. Storage is only for
+   choosing your own background and can be denied. Screen capture is needed to show apps.
 2. To open apps, start the helper (below). The browser and menus work without it.
 
 ## Menus
@@ -35,7 +36,18 @@ The bar below you has **Apps, Browser, PC VR** (not built yet), **Settings, Rece
 - A dot marks the center of your view.
 - **Recenter:** the Recenter button, volume up, or a tap while looking at nothing.
 - **Phone Back button:** leaves a menu page.
-- **Settings:** controller setup, gaze select and Exit VR.
+- **Settings:** controller setup, gaze select, background and Exit VR.
+
+## Your own background
+
+**Settings > Background** chooses a JPG image and an MP3 sound from phone storage or an SD card. Open folders with
+Select, go up with Back or the Up button, and turn pages with the arrows or by moving past the side of the grid.
+**Default image** and **Default audio** bring back the bundled ones.
+
+- An image twice as wide as high is treated as a 360 image and surrounds you, with its center ahead. Other photos
+  appear ahead of you on a dark background.
+- 360 images wider than 4096 pixels are halved until they fit, to save memory.
+- The app keeps its own copy, so you can move or delete the original.
 
 ## Browser
 
@@ -91,11 +103,12 @@ There is no pointer and no motion input.
 | App screen stays blank | Press Home and open it again; check the helper output |
 | Taps do nothing | Look for "Touch failed" in the helper output |
 | "Screen permission denied" | Open an app again and accept the prompt |
+| "Allow storage in Android's settings" | Android settings > Apps > OpenCardboardLink > Permissions |
 | Menus face the wrong way | Look ahead and recenter |
 
 ## Known limits
 
-- The menus, browser, environment and sound have only been compiled and unit tested, not run on a device.
+- The menus, file picker, browser, environment and sound have only been compiled and unit tested, not run on a device.
 - No lens distortion correction or viewer profiles.
 - Opening apps does not work on Android 14 or later: the required screen capture service is not built.
 - Opening an app force-stops it first. Touch is one finger, so there is no pinch zoom.
