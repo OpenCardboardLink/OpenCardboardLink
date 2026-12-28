@@ -8,6 +8,7 @@ import java.io.*
 import java.net.*
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.abs
 
 const val PORT = 38917
 private const val PKG = "org.opencardboardlink"
@@ -17,6 +18,8 @@ object Helper {
     @Volatile private var out: PrintWriter? = null
     private val grabbed = HashMap<String, FileInputStream>()
     @Volatile private var appDisplay = 0
+    private var touchStart = 0L
+    private var forwarder: Pair<Int, Any>? = null // display id, IInputForwarder (Android 8.1 and 9)
 
     @JvmStatic fun main(args: Array<String>) {
         val server = ServerSocket(PORT, 4, InetAddress.getByName("127.0.0.1"))
@@ -70,28 +73,37 @@ object Helper {
         }
     }
 
-    /** Turns evdev events into the token to send, or null. */
+    /** Turns evdev events into the line to send, or null. */
     private fun joyConReader(name: String): (Int, Int, Int) -> String? = { type, code, value ->
         val pressed = (type == 1 && value == 1) || (type == 3 && (code == 16 || code == 17) && value != 0)
-        if (pressed) "${name.replace(' ', '_')}:$type:$code:$value" else null
+        if (pressed) "B ${name.replace(' ', '_')}:$type:$code:$value" else null
     }
 
     private fun dualSenseReader(genericDriver: Boolean): (Int, Int, Int) -> String? {
         val stick = intArrayOf(0, 0)
-        return { type, code, value ->
-            val button = when {
-                type == 1 && value == 1 -> DualSense.button(code, genericDriver)
-                type == 3 && (code == 16 || code == 17) -> DualSense.direction(code == 16, value) // d-pad
-                type == 3 && (code == 0 || code == 1) -> { // left stick, 0..255
-                    val sign = DualSense.stick(stick[code], (value - 127.5f) / 127.5f)
-                    if (sign == stick[code]) null else {
-                        stick[code] = sign
-                        DualSense.direction(code == 0, sign)
-                    }
-                }
-                else -> null
-            }
-            button?.let { DualSense.token(it) }
+        val (rightX, rightY) = DualSense.rightStick(genericDriver)
+        var pointerX = 0f
+        var pointerY = 0f
+        fun axis(value: Int) = (value - 127.5f) / 127.5f // sticks report 0..255
+        fun press(button: DualSense.Button?) = button?.let { "B ${DualSense.token(it)}" }
+        return read@{ type, code, value ->
+            if (type == 1) {
+                val button = DualSense.button(code, genericDriver)
+                if (button == DualSense.Button.R2) "R $value" // release matters: it ends a touch
+                else if (value == 1) press(button) else null
+            } else if (type != 3) null
+            else if (code == 16 || code == 17) press(DualSense.direction(code == 16, value)) // d-pad
+            else if (code == 0 || code == 1) { // left stick: directions
+                val sign = DualSense.stick(stick[code], axis(value))
+                if (sign == stick[code]) return@read null
+                stick[code] = sign
+                press(DualSense.direction(code == 0, sign))
+            } else if (code == rightX || code == rightY) { // right stick: pointer
+                val position = axis(value).let { if (abs(it) < 0.1f) 0f else it }
+                if (position == if (code == rightX) pointerX else pointerY) return@read null
+                if (code == rightX) pointerX = position else pointerY = position
+                "P $pointerX $pointerY"
+            } else null
         }
     }
 
@@ -111,10 +123,12 @@ object Helper {
                     val type = data.getShort(timeSize).toInt()
                     val code = data.getShort(timeSize + 2).toInt()
                     val value = data.getInt(timeSize + 4)
-                    read(type, code, value)?.let { out?.println("B $it") }
+                    read(type, code, value)?.let { out?.println(it) }
                 }
             } catch (e: IOException) {
                 synchronized(grabbed) { if (grabbed[path] === input) grabbed.remove(path) }
+                out?.println("R 0") // a controller that drops out must not leave a touch or pointer moving
+                out?.println("P 0 0")
             }
         }.start()
     }
@@ -133,6 +147,7 @@ object Helper {
     private fun handle(c: List<String>) {
         when (c[0]) {
             "K" -> key(c[1].toInt())
+            "T" -> try { touch(c[1].toInt(), c[2].toFloat(), c[3].toFloat()) } catch (e: Exception) { println("Touch failed: ${e.cause ?: e}") }
             "H" -> { appDisplay = 0; sh("am start -n $PKG/.MainActivity") }
             "L" -> {
                 appDisplay = c[1].toInt()
@@ -165,17 +180,49 @@ object Helper {
     }
 
     private fun key(code: Int) {
-        val manager = Class.forName("android.hardware.input.InputManager")
-        val instance = manager.getMethod("getInstance").invoke(null)
-        val inject = manager.getMethod("injectInputEvent", InputEvent::class.java, Int::class.javaPrimitiveType)
         val time = SystemClock.uptimeMillis()
         for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
             val event = KeyEvent(time, time, action, code, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
             // Android 10+ sends keys to the focused display unless the event names one.
-            if (Build.VERSION.SDK_INT >= 29 && appDisplay != 0) try {
-                InputEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType).invoke(event, appDisplay)
-            } catch (e: Exception) { println("Could not target display: $e") }
-            inject.invoke(instance, event, 0)
+            if (Build.VERSION.SDK_INT >= 29 && appDisplay != 0) try { target(event) }
+            catch (e: Exception) { println("Could not target display: $e") }
+            inject(event)
         }
+    }
+
+    /** Touches the app's display. Never injects without a target, which would touch the phone's own screen. */
+    private fun touch(action: Int, x: Float, y: Float) {
+        val display = appDisplay
+        if (display == 0 || Build.VERSION.SDK_INT < 27) return
+        val time = SystemClock.uptimeMillis()
+        if (action == MotionEvent.ACTION_DOWN) touchStart = time
+        val event = MotionEvent.obtain(touchStart, time, action, x, y, 0)
+        event.source = InputDevice.SOURCE_TOUCHSCREEN
+        try {
+            if (Build.VERSION.SDK_INT >= 29) { target(event); inject(event) }
+            else {
+                val current = forwarder?.takeIf { it.first == display }
+                    ?: (display to createForwarder(display)).also { forwarder = it }
+                Class.forName("android.app.IInputForwarder").getMethod("forwardEvent", InputEvent::class.java)
+                    .invoke(current.second, event)
+            }
+        } finally { event.recycle() }
+    }
+
+    private fun target(event: InputEvent) {
+        InputEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType).invoke(event, appDisplay)
+    }
+
+    private fun inputManager(): Any =
+        Class.forName("android.hardware.input.InputManager").getMethod("getInstance").invoke(null)!!
+
+    private fun createForwarder(display: Int): Any = inputManager().let {
+        it.javaClass.getMethod("createInputForwarder", Int::class.javaPrimitiveType).invoke(it, display)!!
+    }
+
+    private fun inject(event: InputEvent) {
+        val manager = inputManager()
+        manager.javaClass.getMethod("injectInputEvent", InputEvent::class.java, Int::class.javaPrimitiveType)
+            .invoke(manager, event, 0)
     }
 }

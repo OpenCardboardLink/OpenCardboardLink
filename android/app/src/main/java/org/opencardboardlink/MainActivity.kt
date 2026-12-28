@@ -9,6 +9,7 @@ import android.hardware.display.VirtualDisplay
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.opengl.GLSurfaceView
+import android.os.Build
 import android.os.Bundle
 import android.view.*
 import java.io.PrintWriter
@@ -26,6 +27,22 @@ class MainActivity : Activity(), SensorEventListener {
     private var appSurface: Surface? = null
     private var appOpen = false
     private var pending: String? = null
+    private val pointer = Pointer(APP_WIDTH, APP_HEIGHT)
+    private var touching = false
+    private var ticking = false
+    private var lastTick = 0L
+    // Moves the pointer once per frame while the right stick is held.
+    private val tick: Choreographer.FrameCallback = Choreographer.FrameCallback { now ->
+        val seconds = if (lastTick == 0L) 0f else ((now - lastTick) / 1e9f).coerceAtMost(0.1f)
+        lastTick = now
+        ticking = appOpen && pointer.moving
+        if (ticking) {
+            pointer.move(seconds)
+            drawPointer()
+            if (touching) touch(MotionEvent.ACTION_MOVE)
+            nextTick()
+        }
+    }
 
     private var items = listOf<Item>()
     private var selected = 0
@@ -96,6 +113,42 @@ class MainActivity : Activity(), SensorEventListener {
             })
     }
 
+    private fun nextTick() { Choreographer.getInstance().postFrameCallback(tick) }
+
+    private fun drawPointer() { renderer.pointer = floatArrayOf(pointer.x / APP_WIDTH, pointer.y / APP_HEIGHT) }
+
+    private fun touch(action: Int) = send("T $action ${pointer.x} ${pointer.y}")
+
+    private fun stickMoved(x: Float, y: Float) {
+        // Touch injection needs Android 8.1.
+        if (Build.VERSION.SDK_INT < 27 || !appOpen) return
+        pointer.stick(x, y)
+        if (!pointer.moving) return
+        drawPointer()
+        if (!ticking) { ticking = true; lastTick = 0L; nextTick() }
+    }
+
+    /** R2 touches at the pointer, and holding it while moving drags. A saved R2 binding takes priority. */
+    private fun trigger(down: Boolean) {
+        val token = DualSense.token(DualSense.Button.R2)
+        if (!down) endTouch(MotionEvent.ACTION_UP)
+        else if (!appOpen || binding >= 0 || prefs.contains(token)) press(token)
+        else if (Build.VERSION.SDK_INT >= 27) {
+            if (renderer.pointer == null) drawPointer() // first pull only shows where it would touch
+            else { touching = true; touch(MotionEvent.ACTION_DOWN) }
+        }
+    }
+
+    private fun endTouch(action: Int) {
+        if (touching) { touching = false; touch(action) }
+    }
+
+    private fun resetPointer() {
+        endTouch(MotionEvent.ACTION_CANCEL)
+        pointer.center()
+        renderer.pointer = null
+    }
+
     private fun open(component: String) {
         if (helper == null) { message = "Start the helper first (see README)"; return }
         pending = component
@@ -117,6 +170,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun launch() {
         val component = pending ?: return
         val id = display!!.display.displayId
+        resetPointer()
         appOpen = true
         renderer.showApp = true
         send("L $id $component")
@@ -143,7 +197,7 @@ class MainActivity : Activity(), SensorEventListener {
                 Action.RIGHT -> KeyEvent.KEYCODE_DPAD_RIGHT
                 Action.SELECT -> KeyEvent.KEYCODE_DPAD_CENTER
                 Action.BACK -> KeyEvent.KEYCODE_BACK
-                Action.HOME -> { appOpen = false; renderer.showApp = false; send("H"); return render() }
+                Action.HOME -> { resetPointer(); appOpen = false; renderer.showApp = false; send("H"); return render() }
             }
             return send("K $code")
         }
@@ -170,6 +224,8 @@ class MainActivity : Activity(), SensorEventListener {
                         runOnUiThread {
                             if (line.startsWith("B ")) press(line.substring(2))
                             else if (line.startsWith("S ")) { message = line.substring(2); render() }
+                            else if (line.startsWith("R ")) trigger(line.substring(2) != "0")
+                            else if (line.startsWith("P ")) line.split(" ").let { stickMoved(it[1].toFloat(), it[2].toFloat()) }
                         }
                     }
                 } catch (e: Exception) {
@@ -182,6 +238,7 @@ class MainActivity : Activity(), SensorEventListener {
                     }
                 }
                 helper = null
+                runOnUiThread { touching = false; pointer.stick(0f, 0f) }
                 Thread.sleep(1500)
             }
         }.start()

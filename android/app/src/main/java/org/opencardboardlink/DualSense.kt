@@ -31,6 +31,9 @@ object DualSense {
 
     fun button(code: Int, genericDriver: Boolean): Button? = (if (genericDriver) generic else playstation)[code]
 
+    /** Evdev axis codes of the right stick: horizontal, vertical. */
+    fun rightStick(genericDriver: Boolean): Pair<Int, Int> = if (genericDriver) 2 to 5 else 3 to 4
+
     /** Controller-independent name used for bindings, the same with and without the helper. */
     fun token(button: Button) = PREFIX + button.name
 

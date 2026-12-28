@@ -15,6 +15,11 @@ class DualSenseTest {
         assertEquals(DualSense.Button.CIRCLE, DualSense.button(306, true))
     }
 
+    @Test fun rightStickAxesDependOnDriver() {
+        assertEquals(3 to 4, DualSense.rightStick(false))
+        assertEquals(2 to 5, DualSense.rightStick(true))
+    }
+
     @Test fun defaultActions() {
         assertEquals(Action.SELECT, DualSense.defaultAction("ds:CROSS"))
         assertEquals(Action.HOME, DualSense.defaultAction("ds:OPTIONS"))
