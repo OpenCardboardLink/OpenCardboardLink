@@ -19,15 +19,15 @@ Status is **done**, **working**, **paused** (waits for another change to the sam
 | # | Step | Status | Waits for |
 | --- | --- | --- | --- |
 | 0 | [Popups and notifications in VR](#0-popups-and-notifications-in-vr) | working | |
-| 1 | [Automatic tests](#1-automatic-tests) | working | |
-| 2 | [Browser](#2-browser) | working | |
-| 3 | [Viewer profiles](#3-viewer-profiles) | working, menu part paused | 0 |
-| 4 | [Head tracking](#4-head-tracking) | working, connection paused | 0 |
-| 5 | [App library](#5-app-library) | working, menu part paused | 0 |
-| 6 | [Session restore and startup](#6-session-restore-and-startup) | working, connection paused | 0, 5 |
-| 7 | [Status and comfort](#7-status-and-comfort) | next | 4, 6 |
-| 8 | [Controllers other than DualSense](#8-controllers-other-than-dualsense) | next | 7 |
-| 9 | [Apps on Android 14 and later](#9-apps-on-android-14-and-later) | next | 8 |
+| 1 | [Automatic tests](#1-automatic-tests) | done | |
+| 2 | [Browser](#2-browser) | built and tested, docs paused | 0 |
+| 3 | [Viewer profiles](#3-viewer-profiles) | logic done, menu part paused | 0 |
+| 4 | [Head tracking](#4-head-tracking) | logic done, connection paused | 0 |
+| 5 | [App library](#5-app-library) | logic done, menu part paused | 0 |
+| 6 | [Session restore and startup](#6-session-restore-and-startup) | logic done, connection paused | 0, 5 |
+| 7 | [Status and comfort](#7-status-and-comfort) | logic working | 4, 6 |
+| 8 | [Controllers other than DualSense](#8-controllers-other-than-dualsense) | logic working | 7 |
+| 9 | [Apps on Android 14 and later](#9-apps-on-android-14-and-later) | checking what is needed | 8 |
 | 10 | [Final review](#10-final-review) | next | all |
 
 ### 0. Popups and notifications in VR
@@ -109,6 +109,8 @@ Several agents work on this. These rules keep their changes from colliding.
 | `Pose.kt`, new `Tracking.kt` | 4 | 7 |
 | New `Library.kt` | 5 | |
 | New `Session.kt` | 6 | |
+| New `Status.kt` | 7 | |
+| `Controls.kt` | 8 | |
 | `README.md`, `AGENTS.md`, `docs/`, `android/README.md` | 0 | Coordinator |
 | `ROADMAP.md`, `.github/` | Coordinator | |
 
