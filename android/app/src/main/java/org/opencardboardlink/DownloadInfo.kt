@@ -1,12 +1,27 @@
 package org.opencardboardlink
 
 import android.app.DownloadManager
+import java.nio.ByteBuffer
+import java.nio.CharBuffer
+import java.nio.charset.CodingErrorAction
 import java.util.Locale
+
+/** How the browser shows a finished download itself. */
+enum class FileKind(vararg val extensions: String) {
+    IMAGE("jpg", "jpeg", "png", "gif", "webp", "bmp"),
+    TEXT("txt", "log", "md", "csv", "json", "srt"),
+    VIDEO("mp4", "m4v", "webm", "mkv", "3gp"),
+    AUDIO("mp3", "m4a", "aac", "ogg", "wav", "flac"),
+}
 
 /** One row of the browser's downloads list. [status] and [reason] are DownloadManager constants. */
 data class DownloadInfo(val id: Long, val name: String, val status: Int, val reason: Int, val done: Long, val total: Long) {
     val finished get() = status == DownloadManager.STATUS_SUCCESSFUL
     val failed get() = status == DownloadManager.STATUS_FAILED
+    /** Null when it is not finished or the browser cannot show it. Web pages and SVG are left out on purpose. */
+    val kind get() = name.substringAfterLast('.', "").lowercase(Locale.ROOT).let { extension ->
+        if (finished) FileKind.values().firstOrNull { extension in it.extensions } else null
+    }
 
     fun describe(): String = when (status) {
         DownloadManager.STATUS_SUCCESSFUL -> if (total > 0) fileSize(total) else "Done"
@@ -47,4 +62,31 @@ fun uniqueFileName(name: String, taken: (String) -> Boolean): String {
     if (!taken(name)) return name
     val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
     return generateSequence(1) { it + 1 }.map { "${name.substring(0, dot)} ($it)${name.substring(dot)}" }.first { !taken(it) }
+}
+
+/**
+ * The first [length] of [bytes] as text, or null when they are not text. They may end in the middle of a character.
+ * Text that is not Unicode is read as Latin-1.
+ */
+fun decodeText(bytes: ByteArray, length: Int): String? {
+    fun at(i: Int) = if (i < length) bytes[i].toInt() and 0xff else -1
+    val (charset, skip) = when {
+        at(0) == 0xef && at(1) == 0xbb && at(2) == 0xbf -> Charsets.UTF_8 to 3
+        at(0) == 0xff && at(1) == 0xfe -> Charsets.UTF_16LE to 2
+        at(0) == 0xfe && at(1) == 0xff -> Charsets.UTF_16BE to 2
+        else -> Charsets.UTF_8 to 0
+    }
+    if (charset == Charsets.UTF_8 && (0 until length).any { bytes[it].toInt() == 0 }) return null
+    val out = CharBuffer.allocate(length + 1)
+    val result = charset.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
+        .decode(ByteBuffer.wrap(bytes, skip, length - skip), out, false)
+    val text = if (result.isError) String(bytes, 0, length, Charsets.ISO_8859_1) else { out.flip(); out.toString() }
+    return text.replace("\r\n", "\n").replace('\r', '\n').filter { it == '\n' || it == '\t' || !it.isISOControl() }
+}
+
+/** Milliseconds as 1:05 or 1:02:03. */
+fun playTime(millis: Int): String {
+    val seconds = maxOf(0, millis) / 1000
+    val short = String.format(Locale.ROOT, "%d:%02d", seconds / 60 % 60, seconds % 60)
+    return if (seconds < 3600) short else String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
 }

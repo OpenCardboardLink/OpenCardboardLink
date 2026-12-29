@@ -40,4 +40,33 @@ class DownloadInfoTest {
         assertEquals("Failed: not enough space", text(DownloadManager.STATUS_FAILED, DownloadManager.ERROR_INSUFFICIENT_SPACE))
         assertEquals("Waiting to start", text(DownloadManager.STATUS_PENDING))
     }
+
+    @Test fun onlyFinishedHarmlessFilesCanBeOpened() {
+        fun kind(name: String, status: Int = DownloadManager.STATUS_SUCCESSFUL) = DownloadInfo(1, name, status, 0, 0, 0).kind
+        assertEquals(FileKind.IMAGE, kind("a.b.JPG"))
+        assertEquals(FileKind.TEXT, kind("notes (1).txt"))
+        assertEquals(FileKind.VIDEO, kind("a.mp4"))
+        assertEquals(FileKind.AUDIO, kind("a.mp3"))
+        for (name in listOf("a.html", "a.svg", "a.xhtml", "a.xml", "a.apk", "jpg", "a.")) assertNull(name, kind(name))
+        assertNull(kind("a.jpg", DownloadManager.STATUS_RUNNING))
+        assertNull(kind("a.jpg", DownloadManager.STATUS_FAILED))
+    }
+
+    @Test fun textFilesAreDecoded() {
+        fun text(bytes: ByteArray, length: Int = bytes.size) = decodeText(bytes, length)
+        assertEquals("", text(ByteArray(0)))
+        assertEquals("h\u00e9\n<b>\t", text("h\u00e9\r\n<b>\t\u0007".toByteArray()))
+        assertEquals("ab", text("ab\u00e9".toByteArray(), 3)) // cut inside the last character
+        assertEquals("h\u00e9", text("h\u00e9".toByteArray(Charsets.ISO_8859_1) + 'x'.code.toByte())?.dropLast(1))
+        assertEquals("a", text("\uFEFFa".toByteArray()))
+        assertEquals("a\u00e9", text("\uFEFFa\u00e9".toByteArray(Charsets.UTF_16LE)))
+        assertEquals("a\u00e9", text("\uFEFFa\u00e9".toByteArray(Charsets.UTF_16BE)))
+        assertNull(text(byteArrayOf(80, 75, 3, 0, 5)))
+    }
+
+    @Test fun playTimesAreReadable() {
+        assertEquals("0:00", playTime(-1))
+        assertEquals("1:05", playTime(65_900))
+        assertEquals("1:02:03", playTime(3_723_000))
+    }
 }
