@@ -2,9 +2,11 @@ package org.opencardboardlink
 
 import android.Manifest
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.FeatureInfo
 import android.content.pm.PackageManager
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
@@ -43,8 +45,11 @@ private val STORAGE = arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifes
 private const val STORAGE_AT_START = 2
 private const val STORAGE_FOR_PICKER = 3
 
-private enum class Page { HOME, LIBRARY, SETTINGS, RESET, BACKGROUND, PICKER, PCVR, BROWSER, APP }
-private class App(val label: String, val component: String, val icon: () -> Drawable)
+private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, RESET, BACKGROUND, PICKER, PCVR, BROWSER, APP }
+/** [declared] is whether the manifest says that the app is for VR. */
+private class App(val label: String, val component: String, val declared: Boolean, val icon: () -> Drawable) {
+    val pkg get() = component.substringBefore('/')
+}
 /** Where the gaze rests on a web or app surface; a new one starts when the gaze moves away. */
 private class Spot(val x: Float, val y: Float)
 private class AppWindow(val label: String, val pkg: String, val panel: AppPanel,
@@ -84,7 +89,8 @@ class MainActivity : Activity(), SensorEventListener {
     private var page = Page.LIBRARY
     private val appOpen get() = page == Page.APP
     private var apps = listOf<App>()
-    private var appPage = 0
+    private var appPage = 0 // of the app grid, or of the same grid in the VR apps setting
+    private var opening: App? = null // the VR app that the user is asked about
     private val appTiles = HashMap<Int, List<Tile>>() // tiles per library page, so icons load once
     private val appIcons = HashMap<Tile, () -> Drawable>()
     private val custom by lazy { CustomMedia(this) }
@@ -103,6 +109,8 @@ class MainActivity : Activity(), SensorEventListener {
     private var setup: SetupStep? = null // the first-run setup step shown, or null when it is done
     private var root = Root.MISSING // main thread only
     private val prefs by lazy { getSharedPreferences("controls", Context.MODE_PRIVATE) }
+    private val vrChoices by lazy { getSharedPreferences("vrApps", Context.MODE_PRIVATE) } // by package, only where changed
+    private val declaredVr = HashMap<String, Boolean>() // by package, as reading manifests is slow
     private val settings by lazy { getSharedPreferences("settings", Context.MODE_PRIVATE) }
     private val painter by lazy { UiPainter(this) }
 
@@ -167,6 +175,8 @@ class MainActivity : Activity(), SensorEventListener {
         // Answer these before putting the phone in the viewer. Storage is asked for once, for the file picker and downloads.
         // When only reading is allowed, Android adds saving without asking again.
         val asked = settings.getBoolean("askedStorage", false)
+        // Coming back from a VR app the phone is in the viewer. Opening an app window asks when it must.
+        if (intent.getBooleanExtra(RETURNING, false)) return
         if (if (canReadFiles()) canSaveFiles() else asked) askProjection()
         else requestPermissions(STORAGE, STORAGE_AT_START)
     }
@@ -330,16 +340,40 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun loadApps() {
-        val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        apps = packageManager.queryIntentActivities(query, 0)
+        fun starters(category: String) =
+            packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(category), 0)
+        val vr = VrApps.CATEGORIES.flatMap { starters(it) }
+        val vrPackages = vr.map { it.activityInfo.packageName }.toSet()
+        val normal = starters(Intent.CATEGORY_LAUNCHER)
+        // Some VR apps have no launcher icon.
+        val hidden = vr.distinctBy { it.activityInfo.packageName }
+            .filter { app -> normal.none { it.activityInfo.packageName == app.activityInfo.packageName } }
+        apps = (normal + hidden)
             .filter { it.activityInfo.packageName != packageName }
             .map { info ->
-                App(info.loadLabel(packageManager).toString(),
-                    info.activityInfo.packageName + "/" + info.activityInfo.name) { info.loadIcon(packageManager) }
+                val pkg = info.activityInfo.packageName
+                App(info.loadLabel(packageManager).toString(), pkg + "/" + info.activityInfo.name,
+                    pkg in vrPackages || declaredVr.getOrPut(pkg) { declaresVr(pkg) }) { info.loadIcon(packageManager) }
             }
             .sortedBy { it.label.lowercase() }
         appTiles.clear()
         appIcons.clear()
+    }
+
+    private fun declaresVr(pkg: String): Boolean {
+        val info = try { packageManager.getPackageInfo(pkg, PackageManager.GET_CONFIGURATIONS or PackageManager.GET_META_DATA) }
+            catch (e: PackageManager.NameNotFoundException) { return false } // just uninstalled
+        val required = info.reqFeatures.orEmpty().filter { it.flags and FeatureInfo.FLAG_REQUIRED != 0 }.mapNotNull { it.name }
+        return VrApps.declared(required, info.applicationInfo?.metaData?.keySet().orEmpty())
+    }
+
+    /** The user's choice, or else what the manifest says. */
+    private fun opensInVr(app: App) = vrChoices.getBoolean(app.pkg, app.declared)
+
+    private fun setOpensInVr(app: App, on: Boolean) {
+        val edit = vrChoices.edit()
+        if (on == app.declared) edit.remove(app.pkg) else edit.putBoolean(app.pkg, on)
+        edit.apply()
     }
 
     private fun toast(text: String) {
@@ -408,7 +442,7 @@ class MainActivity : Activity(), SensorEventListener {
     /** A dock button. App windows stay open behind the menus. */
     private fun open(next: Page) {
         binding = -1
-        if (next == Page.LIBRARY) { loadApps(); appPage = 0 }
+        if (next == Page.LIBRARY || next == Page.VR_APPS) { loadApps(); appPage = 0 }
         if (next == Page.BROWSER && !openBrowser()) return render()
         go(next)
     }
@@ -438,6 +472,7 @@ class MainActivity : Activity(), SensorEventListener {
     /** Returns every setting to its default and starts setup again. Open apps and downloads are kept. */
     private fun resetSettings() {
         prefs.edit().clear().apply()
+        vrChoices.edit().clear().apply()
         // Android's storage prompt needs the phone's screen, so having asked for it is remembered.
         settings.edit().clear().putBoolean("askedStorage", settings.getBoolean("askedStorage", false)).apply()
         lens.set(Lens.DEFAULT)
@@ -515,10 +550,10 @@ class MainActivity : Activity(), SensorEventListener {
         fun tile(i: Int, label: String, icon: Int, active: Boolean, run: () -> Unit) =
             Tile(236f + i * 146f, 78f, 140f, 176f, label, icon, Tile.Kind.DOCK, active, run)
         val tiles = listOf(
-            tile(0, "Apps", R.drawable.ic_apps, page == Page.LIBRARY || appOpen) { open(Page.LIBRARY) },
+            tile(0, "Apps", R.drawable.ic_apps, page == Page.LIBRARY || page == Page.VR_OPEN || appOpen) { open(Page.LIBRARY) },
             tile(1, "Browser", R.drawable.ic_browser, page == Page.BROWSER) { open(Page.BROWSER) },
             tile(2, "PC VR", R.drawable.ic_pcvr, page == Page.PCVR) { open(Page.PCVR) },
-            tile(3, "Settings", R.drawable.ic_settings, page in setOf(Page.SETTINGS, Page.RESET, Page.BACKGROUND, Page.PICKER)) { open(Page.SETTINGS) },
+            tile(3, "Settings", R.drawable.ic_settings, page in setOf(Page.SETTINGS, Page.VR_APPS, Page.RESET, Page.BACKGROUND, Page.PICKER)) { open(Page.SETTINGS) },
             tile(4, "Bring here", R.drawable.ic_bring, false) { bringWindows() },
             tile(5, "Recenter", R.drawable.ic_recenter, false) { recenter() },
             tile(6, if (sound) "Sound on" else "Sound off",
@@ -541,7 +576,8 @@ class MainActivity : Activity(), SensorEventListener {
             "Press the button for ${Action.values()[binding].name.lowercase().replaceFirstChar { it.uppercase() }}")
         setup?.let { return setupSpec(it) }
         return when (page) {
-            Page.LIBRARY -> library()
+            Page.LIBRARY, Page.VR_APPS -> library()
+            Page.VR_OPEN -> confirmVr()
             Page.SETTINGS -> {
                 val gaze = settings.getBoolean("gaze", false)
                 WindowSpec("Settings", "OpenCardboardLink " + packageManager.getPackageInfo(packageName, 0).versionName, listOf(
@@ -552,9 +588,10 @@ class MainActivity : Activity(), SensorEventListener {
                     card(2, 4, "Background", R.drawable.ic_image) { go(Page.BACKGROUND) },
                     card(3, 4, "Exit VR", R.drawable.ic_exit) { finish() },
                     Tile(220f, 535f, 840f, 140f, "Lens correction", kind = Tile.Kind.SLIDER) {}.also { it.value = lens.value },
-                    Tile(150f, 692f, 300f, 76f, "Volume down", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_LOWER) },
-                    Tile(490f, 692f, 300f, 76f, "Volume up", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_RAISE) },
-                    Tile(830f, 692f, 300f, 76f, "Reset settings", kind = Tile.Kind.BUTTON) { go(Page.RESET) },
+                    Tile(90f, 692f, 260f, 76f, "Volume down", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_LOWER) },
+                    Tile(370f, 692f, 260f, 76f, "Volume up", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_RAISE) },
+                    Tile(650f, 692f, 260f, 76f, "Reset settings", kind = Tile.Kind.BUTTON) { go(Page.RESET) },
+                    Tile(930f, 692f, 260f, 76f, "VR apps", kind = Tile.Kind.BUTTON) { open(Page.VR_APPS) },
                 ))
             }
             // Cancel lies under the button that led here and is the first to be highlighted.
@@ -562,7 +599,7 @@ class MainActivity : Activity(), SensorEventListener {
                 button("Cancel", 660f) { go(Page.SETTINGS) },
                 button("Reset", 320f) { resetSettings() },
             ), R.drawable.ic_reload, "Reset all settings and run setup again?\n" +
-                "This clears the controller layout and your background.\nOpen apps and downloads are kept.")
+                "This clears the controller layout, VR apps and your background.\nOpen apps and downloads are kept.")
             Page.BACKGROUND -> background()
             Page.PICKER -> picker()
             Page.PCVR -> WindowSpec("PC VR", "Not available yet", listOf(button("Close") { home() }),
@@ -571,18 +608,26 @@ class MainActivity : Activity(), SensorEventListener {
         }
     }
 
+    /** All apps, to open them or, in Settings, to choose which ones open in VR. */
     private fun library(): WindowSpec {
+        val choosing = page == Page.VR_APPS
         val pages = pageCount(apps.size)
         appPage = appPage.coerceIn(0, pages - 1)
         val tiles = appTiles.getOrPut(appPage) {
             apps.drop(appPage * TILES_PER_PAGE).take(TILES_PER_PAGE).mapIndexed { i, app ->
-                gridTile(i, app.label, Tile.Kind.APP) {
-                    launchApp(app)
-                }.also { appIcons[it] = app.icon }
+                lateinit var tile: Tile
+                tile = gridTile(i, app.label, Tile.Kind.APP, active = opensInVr(app)) {
+                    if (choosing) {
+                        tile.active = !tile.active
+                        setOpensInVr(app, tile.active)
+                        repaintWindow()
+                    } else launchApp(app)
+                }
+                tile.also { appIcons[it] = app.icon }
             }
         }
-        val status = if (helper == null) "Helper not connected: apps cannot be opened" else "${apps.size} apps"
-        return WindowSpec("Apps", status, tiles + arrows(appPage, pages),
+        val status = if (choosing) "Select the apps that open in VR" else if (helper == null) "Helper not connected: apps cannot be opened" else "${apps.size} apps"
+        return WindowSpec(if (choosing) "VR apps" else "Apps", status, tiles + arrows(appPage, pages),
             heroText = if (apps.isEmpty()) "No apps found" else "", pages = pages, page = appPage)
     }
 
@@ -994,12 +1039,47 @@ class MainActivity : Activity(), SensorEventListener {
     private fun ordered() = opened.map { it.at }
 
     private fun launchApp(app: App) {
-        val pkg = app.component.substringBefore('/')
+        if (opensInVr(app)) {
+            opening = app
+            return if (windows.isEmpty() && helper != null) openVrApp() else go(Page.VR_OPEN)
+        }
+        val pkg = app.pkg
         windows.lastOrNull { it.pkg == pkg }?.let { toFront(it); return go(Page.APP) }
         if (helper == null) { toast("Start the helper first (see README)"); return repaintDock() }
         if (windows.size >= MAX_WINDOWS) { toast("Close a window first: $MAX_WINDOWS are open"); return repaintDock() }
         pending = app
         if (projection != null) launch() else askProjection()
+    }
+
+    /** Asked when opening a VR app costs something. */
+    private fun confirmVr(): WindowSpec {
+        val notes = listOfNotNull(
+            if (windows.isEmpty()) null else "This closes your open app windows.",
+            if (helper != null) null else "The helper is not connected, so no controller button\ncan bring you back here.")
+        return WindowSpec("Open ${opening?.label}", "VR app",
+            listOf(button("Cancel", 660f) { open(Page.LIBRARY) }, button("Open", 320f) { openVrApp() }),
+            R.drawable.ic_vrapp, (notes.ifEmpty { listOf("It takes over the whole screen.") }).joinToString("\n"))
+    }
+
+    /** Hands the phone's screen to an app that draws its own VR. The helper watches for the way back. */
+    private fun openVrApp() {
+        val app = opening ?: return
+        opening = null
+        if (helper != null) {
+            val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            val homes = packageManager.queryIntentActivities(home, 0)
+                .filter { it.priority >= 0 } // Android's stand-in during startup belongs to its Settings
+                .map { it.activityInfo.packageName }.filter { it != app.pkg }.distinct()
+            // On a DualSense only PS leaves, as games need the other buttons.
+            val buttons = prefs.all.filter { it.value == Action.HOME.name && !it.key.startsWith("ds:") }.keys
+            send((listOf("O", app.component, homes.joinToString(",").ifEmpty { "-" }) + buttons).joinToString(" "))
+            windows.forEach { removeWindow(it) } // the helper has closed their apps
+        } else try {
+            startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                .setComponent(ComponentName.unflattenFromString(app.component))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
+        } catch (e: RuntimeException) { toast("${app.label} did not open: ${e.message}") } // gone, or not open to other apps
+        go(Page.LIBRARY)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -1177,7 +1257,8 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun back() = when (page) {
         Page.PICKER -> folderUp()
-        Page.BACKGROUND, Page.RESET -> go(Page.SETTINGS)
+        Page.BACKGROUND, Page.RESET, Page.VR_APPS -> go(Page.SETTINGS)
+        Page.VR_OPEN -> open(Page.LIBRARY)
         else -> home()
     }
 

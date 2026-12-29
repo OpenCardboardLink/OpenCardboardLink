@@ -116,6 +116,10 @@ class UiPainter(private val context: Context) {
                     it.setBounds((cx - 55).toInt(), (tile.y + 16).toInt(), (cx + 55).toInt(), (tile.y + 126).toInt())
                     it.draw(canvas)
                 }
+                if (tile.active) { // opens in VR
+                    box(canvas, cx + 22, tile.y + 92, 66f, 40f, 20f, ACCENT)
+                    write(canvas, "VR", cx + 55, tile.y + 122, 28f, Color.WHITE, Paint.Align.CENTER, bold = true)
+                }
                 write(canvas, tile.label, cx, tile.y + 166f, 26f, Color.WHITE, Paint.Align.CENTER, maxWidth = tile.w - 16)
             }
             Tile.Kind.FILE -> {
