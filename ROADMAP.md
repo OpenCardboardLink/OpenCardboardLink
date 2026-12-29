@@ -18,16 +18,16 @@ Status is **done**, **working**, **paused** (waits for another change to the sam
 
 | # | Step | Status | Waits for |
 | --- | --- | --- | --- |
-| 0 | [Popups and notifications in VR](#0-popups-and-notifications-in-vr) | working | |
+| 0 | [Popups and notifications in VR](#0-popups-and-notifications-in-vr) | done, in review | |
 | 1 | [Automatic tests](#1-automatic-tests) | done | |
 | 2 | [Browser](#2-browser) | built and tested, docs paused | 0 |
-| 3 | [Viewer profiles](#3-viewer-profiles) | logic done, menu part paused | 0 |
-| 4 | [Head tracking](#4-head-tracking) | logic done, connection paused | 0 |
-| 5 | [App library](#5-app-library) | logic done, menu part paused | 0 |
-| 6 | [Session restore and startup](#6-session-restore-and-startup) | logic done, connection paused | 0, 5 |
-| 7 | [Status and comfort](#7-status-and-comfort) | logic working | 4, 6 |
-| 8 | [Controllers other than DualSense](#8-controllers-other-than-dualsense) | logic working | 7 |
-| 9 | [Apps on Android 14 and later](#9-apps-on-android-14-and-later) | checking what is needed | 8 |
+| 3 | [Viewer profiles](#3-viewer-profiles) | logic done, waits for its turn | 0 |
+| 4 | [Head tracking](#4-head-tracking) | connecting | 0 |
+| 5 | [App library](#5-app-library) | logic done, waits for its turn | 0 |
+| 6 | [Session restore and startup](#6-session-restore-and-startup) | logic done, waits for its turn | 0, 5 |
+| 7 | [Status and comfort](#7-status-and-comfort) | logic done, waits for its turn | 4, 6 |
+| 8 | [Controllers other than DualSense](#8-controllers-other-than-dualsense) | logic done, waits for its turn | 7 |
+| 9 | [Apps on Android 14 and later](#9-apps-on-android-14-and-later) | checked, waits for its turn | 8 |
 | 10 | [Final review](#10-final-review) | next | all |
 
 ### 0. Popups and notifications in VR
@@ -80,8 +80,9 @@ This stays rotation only (3DoF).
 
 ### 9. Apps on Android 14 and later
 
-- Check what Android 14 and later require for screen capture, and add the service if it is needed. This must not
-  change anything on Android 6.
+- Android 14 and later need no capture service for an app like this one, but asking for screen capture there opens a
+  prompt for every window. The displays do not need it, so open them without it from Android 14 on.
+- The helper needs another way to send keys and touches there. Nothing changes on Android 13 and earlier.
 
 ### 10. Final review
 
@@ -102,8 +103,8 @@ Several agents work on this. These rules keep their changes from colliding.
 
 | Files | Owner now | After that |
 | --- | --- | --- |
-| `MainActivity.kt`, `VrRenderer.kt`, `Ui.kt`, `UiPainter.kt` | 0 | 3, 4, 5, 6, 7, 8 in turn |
-| `Helper.kt`, `Tasks.kt`, `Covers.kt`, `AndroidManifest.xml` | 0 | 6, 8, 9 in turn |
+| `MainActivity.kt`, `VrRenderer.kt`, `Ui.kt`, `UiPainter.kt` | 4 | 3, 5, 6, 7, 8, 9 in turn |
+| `Helper.kt`, `Tasks.kt`, `Covers.kt`, `AndroidManifest.xml` | nobody | 6, 7, 8, 9 in turn |
 | `Browser.kt`, `Downloads.kt`, `DownloadInfo.kt`, new `Bookmarks.kt` | 2 | |
 | `Lens.kt`, new `Viewer.kt` | 3 | |
 | `Pose.kt`, new `Tracking.kt` | 4 | 7 |
@@ -111,7 +112,7 @@ Several agents work on this. These rules keep their changes from colliding.
 | New `Session.kt` | 6 | |
 | New `Status.kt` | 7 | |
 | `Controls.kt` | 8 | |
-| `README.md`, `AGENTS.md`, `docs/`, `android/README.md` | 0 | Coordinator |
+| `README.md`, `AGENTS.md`, `docs/`, `android/README.md` | Coordinator | |
 | `ROADMAP.md`, `.github/` | Coordinator | |
 
 ## Phone checklist
