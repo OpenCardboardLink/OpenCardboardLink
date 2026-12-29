@@ -56,7 +56,7 @@ Recenter** and **Sound**.
 - Nothing needs the phone's own buttons. In menus, they change the volume, and holding volume up recenters. While app
   windows are shown they go to the app.
 - **Phone Back button:** leaves a menu page.
-- **Settings:** controller setup, gaze select, background, Exit VR, lens correction, [viewer](#viewer), [start with phone](#start-with-phone), volume, reset and [VR apps](#vr-apps).
+- **Settings:** controller setup, gaze select, background, Exit VR, lens correction, [viewer](#viewer), [start with phone](#start-with-phone), theatre, volume, reset and [VR apps](#vr-apps).
 - **Reset settings** asks first. It returns all settings to their defaults, clears the controller layout, your viewer, favorites, recent apps, your
   [VR apps](#vr-apps) choices and your background, then starts [setup](#first-run) again. Open apps, downloads and browser data are kept.
 
@@ -136,6 +136,17 @@ that a page asks in a pop-up are answered with Cancel.
 **Forms:** drop-down lists open over the page. Choose with the pointer or gaze, scroll with up and down, and Back cancels.
 Date and time fields are typed in the format shown, such as 2026-12-31. The browser does not open the helper's own address
 on this phone.
+
+**Ads:** the browser blocks ads and trackers with a list inside the app, so it needs no server. The shield shows how many
+requests were blocked on this page; press it to allow ads on a site that does not work. It blocks by address only, so ads
+that come from the same servers as the site itself stay, **including YouTube's video ads**. The list is updated only with
+the app.
+
+**Theatre:** when a web video goes full screen, you sit in a dark cinema with the browser on its big screen. The lights go
+down, and come up again when you leave with Back. Look below the screen for the bottom bar: **Leave** returns to the page,
+and **Tap video** taps the middle of the picture, which shows the buttons or pauses in most players. The dots disappear
+when nothing moves for a few seconds. With gaze select, looking at the video does not press it. Turn the cinema off with
+**Settings > Theatre**; full screen then stays in the normal browser window.
 
 **Bookmarks and history:** the star bookmarks the current page. The start page lists up to 60 bookmarks and the last 40
 pages you visited. Remove and Clear history ask for a second press. Both lists stay on the phone and are left out of
@@ -319,6 +330,7 @@ windows. If some buttons do nothing while it runs, make the layout again. There 
 - If the helper is stopped by force, the two services stay on in Android's settings. They do nothing while VR is closed.
 - After the phone's Home, an app that has a VR window may open in that window and not on the phone's screen. Close its
   window first. Without open app windows, no controller button returns to VR.
+- The theatre's light does not follow the video. It has not been tried on a phone, and neither has the ad blocker.
 - Date and time fields inside embedded frames of a page cannot be filled in.
 - Up to Android 13, if Android closes OpenCardboardLink while a VR app runs, opening an app window asks for screen capture again.
 - The menus, app search and favorites, reopening windows, start with phone, battery and heat warnings, file picker, browser, environment, sound, lens correction, viewer profiles and head tracking prediction have only been compiled and unit tested, not run on a device.

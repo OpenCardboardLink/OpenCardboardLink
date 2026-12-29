@@ -23,6 +23,7 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 // Higher makes pages larger, with less on screen: 280 lays them out about 730 CSS pixels wide.
 // Older WebViews ignore it and use the phone screen's density, which PageFrame corrects.
@@ -31,6 +32,7 @@ private const val LIST_REFRESH_MILLIS = 1000L
 private const val START = "https://start.opencardboardlink.invalid/"
 private const val MAX_PAGES_FILE = 1_000_000L
 private const val SAVE_DELAY_MILLIS = 1000L
+private const val COUNT_DELAY_MILLIS = 300L
 // The start page is drawn by our own views over this empty page, so titles from web sites are never HTML there and
 // no web page can press its buttons. The page itself keeps the start page in the WebView's back history.
 private const val START_PAGE = "<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width\">" +
@@ -115,6 +117,12 @@ class Browser(
     private var unsaved = false
     private val save = Runnable { savePages() }
 
+    private val ads = AdBlock()
+    private lateinit var shield: ImageButton
+    private lateinit var adCount: TextView
+    private val countWaiting = AtomicBoolean() // a page can have hundreds of requests blocked at once
+    private val showCount = Runnable { countWaiting.set(false); showShield(web.url) }
+
     private lateinit var stage: FrameLayout // full-screen video, over everything
     private var leaveStage: WebChromeClient.CustomViewCallback? = null
     /** Called when a page's video starts to fill the browser, and when it ends. */
@@ -147,6 +155,15 @@ class Browser(
             throw e
         }
         downloads = Downloads(activity, { showDownloads(it) }, onMessage)
+        ads.allow(pages.adSites)
+        saver.execute {
+            try { ads.hosts = activity.assets.open("adblock.txt").bufferedReader().useLines { AdHosts.parse(it) } }
+            catch (e: IOException) { main.post { onMessage("Ads are not blocked: ${e.message}") } }
+        }
+        // Scripts that a site keeps running for all its pages load things without asking the WebViewClient.
+        if (Build.VERSION.SDK_INT >= 24) ServiceWorkerController.getInstance().setServiceWorkerClient(object : ServiceWorkerClient() {
+            override fun shouldInterceptRequest(request: WebResourceRequest) = intercept(request)
+        })
         startPage()
     }
 
@@ -278,7 +295,9 @@ class Browser(
         downloads.close()
         web.stopLoading()
         (web.parent as? ViewGroup)?.removeView(web)
+        if (Build.VERSION.SDK_INT >= 24) ServiceWorkerController.getInstance().setServiceWorkerClient(null)
         web.destroy()
+        main.removeCallbacks(showCount)
         if (unsaved) savePages()
         saver.shutdown()
         saver.awaitTermination(1, TimeUnit.SECONDS) // so a browser opened next reads what was saved
@@ -301,6 +320,7 @@ class Browser(
 
     /** Shows the start page over the WebView or takes it away, and updates the toolbar. */
     private fun showPage(url: String?) {
+        ads.showing(if (isStart(url)) "" else url!!)
         showAddress(url)
         val start = isStart(url)
         if (start != startOpen) {
@@ -308,6 +328,64 @@ class Browser(
             if (start) { fillStart(); startPanel.scrollTo(0, 0) }
         }
         showStar(url)
+        showShield(url)
+    }
+
+    private fun showShield(url: String?) {
+        shield.setImageResource(if (ads.allowed) R.drawable.ic_shield_off else R.drawable.ic_shield)
+        shield.contentDescription = if (ads.allowed) "Ads are allowed on this site" else "Ads are blocked"
+        shield.imageAlpha = if (isStart(url)) 90 else 255
+        val count = ads.blocked
+        adCount.visibility = if (count > 0) View.VISIBLE else View.GONE
+        adCount.text = if (count > 99) "99+" else count.toString()
+    }
+
+    private fun offerAds() {
+        val url = web.url
+        if (url == null || isStart(url)) return onMessage("Ads and trackers are blocked. Open a page to change that for its site")
+        val allow = !ads.allowed
+        val title = if (!allow) "Ads are allowed on this site" else when (ads.blocked) {
+            0 -> "No ads or trackers blocked on this page"
+            1 -> "1 ad or tracker blocked on this page"
+            else -> "${ads.blocked} ads and trackers blocked on this page"
+        }
+        ask(title, webHost(url), if (allow) "Allow ads" else "Block ads") {
+            if (pages.setAds(url, allow)) {
+                ads.allow(pages.adSites)
+                saveSoon()
+                web.reload()
+            } else onMessage(if (pages.adSites.size >= MAX_AD_SITES) "Block ads on another site first: $MAX_AD_SITES is the most"
+                else "This site cannot be remembered")
+        }
+    }
+
+    /** For everything a page loads, on a thread of the WebView. Null lets it load. */
+    private fun intercept(request: WebResourceRequest): WebResourceResponse? {
+        val url = request.url.toString()
+        if (isHelperAddress(url)) return WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+        if (request.isForMainFrame) { ads.open(url); return null } // never the page itself
+        val headers = request.requestHeaders.orEmpty()
+        if (!ads.isAd(url, headers["Referer"])) return null
+        countBlocked()
+        val type = blockedType(url, headers["Accept"])
+        return WebResourceResponse(type, "utf-8", 200, "OK", mapOf("Access-Control-Allow-Origin" to "*", "Cache-Control" to "no-store"),
+            ByteArrayInputStream(if (type == "image/gif") EMPTY_GIF else ByteArray(0)))
+    }
+
+    private fun countBlocked() {
+        ads.countBlocked()
+        if (!countWaiting.getAndSet(true)) main.postDelayed(showCount, COUNT_DELAY_MILLIS)
+    }
+
+    /**
+     * Keeps a page from being replaced by an ad, which is also what its pop-ups would do here. The user may want to go
+     * there, so this asks, unless the page did it by itself ([quiet]) or a video fills the browser. False if it is no ad.
+     */
+    private fun stopAd(url: String, quiet: Boolean): Boolean {
+        if (!ads.isAd(url)) return false
+        if (quiet || fullScreen) countBlocked()
+        else ask("Open this ad or tracking link?", webHost(url), "Open") { web.loadUrl(url) }
+        return true
     }
 
     private fun showStar(url: String?) {
@@ -380,28 +458,31 @@ class Browser(
         web.settings.allowContentAccess = false
         web.webViewClient = object : WebViewClient() {
             @Suppress("OVERRIDE_DEPRECATION") // Android 6 calls this one, later versions the other
-            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = offerViewer(url) || refused(url)
+            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = offerViewer(url) || refused(url) || stopAd(url, false)
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url.toString()
-                return request.isForMainFrame && offerViewer(url) || refused(url)
+                return request.isForMainFrame && offerViewer(url) || refused(url) ||
+                    request.isForMainFrame && stopAd(url, !request.hasGesture() && !request.isRedirect)
             }
             private fun refused(url: String) =
                 !(url.startsWith("http://") || url.startsWith("https://")) || // no intent: or other app links
                     url.startsWith(START) || // only we open the start page
                     isHelperAddress(url)
-            /** Called on a thread of the WebView, for everything a page loads but not for where that is redirected to. */
-            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-                if (!isHelperAddress(request.url.toString())) null
-                else WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+            /** Not called for where a request is redirected to. */
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) = intercept(request)
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) { leaveFullScreen(); showPage(url) }
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                 if (url != null && !isStart(url) && !isReload && pages.visit(url)) saveSoon()
                 showPage(url)
+                changePage(view)
+            }
+            private fun changePage(view: WebView) {
                 view.evaluateJavascript(TYPED_DATES, null)
+                if (!ads.allowed) view.evaluateJavascript(HIDE_AD_BOXES, null)
             }
             override fun onPageFinished(view: WebView, url: String?) {
                 showPage(view.url)
-                view.evaluateJavascript(TYPED_DATES, null)
+                changePage(view)
                 if (measured) return
                 measured = true // the first page is our start page, so its answer can be trusted
                 view.evaluateJavascript("window.devicePixelRatio") { frame.zoom = pageZoom(it, DPI / 160f) }
@@ -460,10 +541,10 @@ class Browser(
                 setImageResource(icon)
                 contentDescription = label
                 scaleType = ImageView.ScaleType.FIT_CENTER
-                setPadding(13, 18, 13, 18)
+                setPadding(10, 18, 10, 18)
                 background = rounded(Color.TRANSPARENT, 20f)
                 setOnClickListener { run() }
-                this@toolbar.addView(this, LinearLayout.LayoutParams(80, 90))
+                this@toolbar.addView(this, LinearLayout.LayoutParams(74, 90))
             }
             button(R.drawable.ic_back, "Back") { if (!closeFile()) { if (downloadsOpen) openDownloads(false) else if (web.canGoBack()) web.goBack() } }
             button(R.drawable.ic_forward, "Forward") { openDownloads(false); if (web.canGoForward()) web.goForward() }
@@ -471,6 +552,20 @@ class Browser(
             button(R.drawable.ic_home, "Start page") { startPage() }
             addView(address, LinearLayout.LayoutParams(0, 90, 1f))
             star = button(R.drawable.ic_star_off, "Add bookmark") { toggleBookmark() }
+            shield = button(R.drawable.ic_shield, "Ads are blocked") { offerAds() }
+            // The number sits on the shield's lower right corner.
+            val place = indexOfChild(shield)
+            removeView(shield)
+            adCount = label(context, "", 9f).apply {
+                setPadding(7, 0, 7, 0)
+                background = rounded(Color.rgb(70, 76, 92), 12f)
+                visibility = View.GONE
+            }
+            addView(FrameLayout(context).apply {
+                addView(shield, FrameLayout.LayoutParams(74, 90))
+                addView(adCount, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM or Gravity.END).apply { bottomMargin = 10 })
+            }, place, LinearLayout.LayoutParams(74, 90))
             button(R.drawable.ic_up, "Scroll up") { scroll(-0.7f) }
             button(R.drawable.ic_down, "Scroll down") { scroll(0.7f) }
             pointer = button(R.drawable.ic_pointer, "Pointer") { onPointer() }

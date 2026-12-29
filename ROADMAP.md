@@ -18,7 +18,7 @@ Status is **done**, **working**, **paused** (waits for another change to the sam
 
 | # | Step | Status | Waits for |
 | --- | --- | --- | --- |
-| 0 | [Popups and notifications in VR](#0-popups-and-notifications-in-vr) | done, in review | |
+| 0 | [Popups and notifications in VR](#0-popups-and-notifications-in-vr) | done | |
 | 1 | [Automatic tests](#1-automatic-tests) | done | |
 | 2 | [Browser](#2-browser) | done | |
 | 3 | [Viewer profiles](#3-viewer-profiles) | done | 0 |
@@ -29,9 +29,9 @@ Status is **done**, **working**, **paused** (waits for another change to the sam
 | 8 | [Controllers other than DualSense](#8-controllers-other-than-dualsense) | done | 7 |
 | 9 | [Apps on Android 14 and later](#9-apps-on-android-14-and-later) | done | 8 |
 | 10 | [Final review](#10-final-review) | done for steps 0 to 9 | |
-| 11 | [Ad blocker](#11-ad-blocker) | working | |
-| 12 | [Theatre mode](#12-theatre-mode) | working | |
-| 13 | [Joy-Con motion control](#13-joy-con-motion-control) | working, menu part paused | 12 |
+| 11 | [Ad blocker](#11-ad-blocker) | done | |
+| 12 | [Theatre mode](#12-theatre-mode) | done | |
+| 13 | [Joy-Con motion control](#13-joy-con-motion-control) | connecting | 12 |
 | 14 | [Second review](#14-second-review) | next | 11, 12, 13 |
 
 ### 0. Popups and notifications in VR
@@ -128,9 +128,9 @@ Several agents work on this. These rules keep their changes from colliding.
 
 | Files | Owner now | After that |
 | --- | --- | --- |
-| `MainActivity.kt`, `VrRenderer.kt`, `Ui.kt`, `UiPainter.kt`, new `Theatre.kt` | 12 | 13 |
-| `Helper.kt`, `Controls.kt`, new `Motion.kt` | 13 | |
-| `Browser.kt`, `Downloads.kt`, `DownloadInfo.kt`, `Bookmarks.kt`, new `AdBlock.kt` | 11 | |
+| `MainActivity.kt`, `VrRenderer.kt`, `Ui.kt`, `UiPainter.kt`, `Theatre.kt`, `Pointer.kt` | 13 | |
+| `Helper.kt`, `Controls.kt`, `Motion.kt` | 13 | |
+| `Browser.kt`, `Downloads.kt`, `DownloadInfo.kt`, `Bookmarks.kt`, `AdBlock.kt` | nobody | |
 | `README.md`, `AGENTS.md`, `docs/`, `android/README.md` | Coordinator | |
 | `ROADMAP.md`, `.github/` | Coordinator | |
 

@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Process
 import android.os.SystemClock
+import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
@@ -20,6 +21,7 @@ import kotlin.math.abs
 const val PORT = 38917
 const val GREETING = "H" // the app's first line
 const val RETURNING = "returning" // in the intent that brings VR back after a VR app
+private const val RAW_BYTES = 512 // more than the longest report of a controller
 private const val PKG = "org.opencardboardlink"
 private const val POPUP_SETTING = "enabled_accessibility_services"
 private const val NOTICE_SETTING = "enabled_notification_listeners"
@@ -27,9 +29,16 @@ private const val NOTICE_SETTING = "enabled_notification_listeners"
 /** Runs through app_process as root (or shell): reads controllers, injects keys, launches apps. */
 object Helper {
     @Volatile private var out: PrintWriter? = null
-    private class Controller(val input: FileInputStream, val counted: Boolean) { lateinit var reader: Thread }
+    /** [motion] is one that only gives rays, beside another that is [counted]. */
+    private class Controller(val counted: Boolean, val motion: Boolean = false) { lateinit var reader: Thread }
     private val controllers = HashMap<String, Controller>() // by path; one that is taken out is closed by its reader
     private var toldCount = -1 // what the client knows, under the lock on [controllers]
+
+    // Pointing with Nintendo controllers. All under the lock on [controllers].
+    private var motionOn = false
+    private val refused = HashSet<String>() // raw devices without motion, until they are gone
+    private val checked = HashSet<String>() // raw devices that are known to send simple reports
+    private var toldNoMotion = false
 
     /** One VR window: a task on a virtual display of the app. */
     private class AppWindow(val display: Int, val pkg: String) {
@@ -68,7 +77,7 @@ object Helper {
             if (!greeted(client, lines)) { client.close(); continue }
             vrApp?.let { endVrApp(it) } // the app connects only while it is on the screen
             out = PrintWriter(client.getOutputStream(), true).apply { println("V $build") } // always the first line
-            synchronized(controllers) { toldCount = -1 }
+            synchronized(controllers) { toldCount = -1; motionOn = false }
             synchronized(windows) { inSight = true }
             val scanner = Thread { try { while (true) { scan(); Thread.sleep(2000) } } catch (e: InterruptedException) {} }
             scanner.start()
@@ -179,9 +188,11 @@ object Helper {
         for (touchpad in DualSense.parseTouchpads(info)) synchronized(controllers) {
             if (touchpad !in controllers) open(touchpad, true, counted = false) { touchpadReader() }
         }
-        for (pad in Pad.parse(info)) synchronized(controllers) {
+        val pads = Pad.parse(info)
+        for (pad in pads) synchronized(controllers) {
             if (pad.path !in controllers) open(pad.path, vrApp == null) { PadReader(pad)::event }
         }
+        scanMotion(info, pads)
         tellControllers()
     }
 
@@ -189,6 +200,126 @@ object Helper {
     private fun tellControllers() = synchronized(controllers) {
         val count = controllers.values.count { it.counted }
         if (count != toldCount) { toldCount = count; out?.println("J $count") }
+    }
+
+    /** A Nintendo controller's raw HID device, and the input devices that the kernel makes of it. */
+    private class RawDevice(val path: String, val folder: File, val kind: JoyCon, val hasDriver: Boolean, val events: Set<String>)
+
+    private fun rawDevices(): List<RawDevice> = File("/sys/class/hidraw").listFiles().orEmpty().mapNotNull { folder ->
+        val uevent = try { File(folder, "device/uevent").readText() } catch (e: IOException) { return@mapNotNull null }
+        val kind = JoyCon.of(uevent) ?: return@mapNotNull null
+        val events = File(folder, "device/input").listFiles().orEmpty().flatMap { it.list().orEmpty().toList() }
+            .filter { it.startsWith("event") }.map { "/dev/input/$it" }.toSet()
+        RawDevice("/dev/${folder.name}", folder, kind, JoyCon.hasDriver(uevent), events)
+    }
+
+    /**
+     * Starts reading motion where it is wanted. A kernel with the hid-nintendo driver has an input device for it.
+     * Otherwise it has to be switched on through the controller's raw device, and never while a VR app uses it.
+     */
+    private fun scanMotion(info: String, pads: List<Pad>) {
+        val nintendo = pads.filter { it.name != null }
+        if (nintendo.isEmpty()) return
+        val devices = rawDevices()
+        synchronized(controllers) {
+            val paths = devices.map { it.path }
+            refused.retainAll(paths)
+            checked.retainAll(paths)
+            val wanted = motionOn && vrApp == null
+            val sensors = MotionDevice.parse(info)
+            if (wanted) for (sensor in sensors) if (sensor.path !in controllers)
+                open(sensor.path, exclusive = false, counted = false, motion = true) { MotionReader(sensor)::event }
+            for (device in devices) {
+                if (device.hasDriver || device.path in controllers) continue
+                val pad = nintendo.firstOrNull { it.path in device.events } ?: continue
+                if (!wanted || device.path in refused) { if (checked.add(device.path)) simplify(device) }
+                else openRaw(device, pad)
+            }
+            if (wanted && devices.isEmpty() && sensors.isEmpty()) noMotion("this phone gives no access to it")
+        }
+    }
+
+    /** Says once that there is no motion. Everything else goes on as without it. */
+    private fun noMotion(why: String) {
+        if (toldNoMotion) return
+        toldNoMotion = true
+        report("Pointing by turning the controller is not possible: $why. Buttons and sticks still work")
+    }
+
+    /** Opens a raw device, or returns null. What is opened may be another one than what was listed, so it is looked up again. */
+    private fun openDevice(device: RawDevice): FileDescriptor? {
+        val fd = try { Os.open(device.path, OsConstants.O_RDWR, 0) } catch (e: ErrnoException) {
+            if (e.errno != OsConstants.ENOENT) { refused.add(device.path); noMotion(e.message ?: "access was refused") }
+            return null
+        }
+        val now = try { File(device.folder, "device/uevent").readText() } catch (e: IOException) { "" }
+        if (JoyCon.of(now) == device.kind && !JoyCon.hasDriver(now)) return fd
+        Os.close(fd)
+        return null
+    }
+
+    private fun pollFor(input: FileDescriptor) =
+        arrayOf(StructPollfd().apply { fd = input; events = OsConstants.POLLIN.toShort() })
+
+    /** Ends the full reports that a helper which was killed left on: no buttons would arrive. */
+    private fun simplify(device: RawDevice) {
+        val fd = try { Os.open(device.path, OsConstants.O_RDWR, 0) } catch (e: ErrnoException) { return }
+        try {
+            val bytes = ByteArray(RAW_BYTES)
+            if (Os.poll(pollFor(fd), 60) > 0 && JoyConLink.isFull(bytes, Os.read(fd, bytes, 0, bytes.size)) &&
+                JoyCon.of(File(device.folder, "device/uevent").readText()) == device.kind) restore(fd, JoyConLink.RESTORE)
+        } catch (e: ErrnoException) { println(e) } // it was disconnected
+        catch (e: IOException) { println(e) }
+        finally { Os.close(fd) }
+    }
+
+    private fun restore(fd: FileDescriptor, commands: List<ByteArray>) {
+        for (command in commands) { Os.write(fd, command, 0, command.size); Thread.sleep(60) }
+    }
+
+    /** Reads motion from a raw device and, once that is on, the buttons too, as [pad] gets no more events then. */
+    private fun openRaw(device: RawDevice, pad: Pad) {
+        val fd = openDevice(device) ?: return
+        val controller = Controller(counted = false, motion = true)
+        controllers[device.path] = controller
+        checked.remove(device.path)
+        fun wanted() = synchronized(controllers) { controllers[device.path] === controller }
+        fun send(line: String) { if (vrApp == null) out?.println(line) }
+        controller.reader = Thread {
+            val link = JoyConLink(device.kind, pad)
+            val poll = pollFor(fd)
+            val bytes = ByteArray(RAW_BYTES)
+            var problem: String? = null
+            try {
+                while (wanted() && link.failure == null) {
+                    link.write(SystemClock.elapsedRealtimeNanos())?.let { Os.write(fd, it, 0, it.size) }
+                    if (Os.poll(poll, 50) == 0) continue
+                    link.read(bytes, Os.read(fd, bytes, 0, bytes.size), SystemClock.elapsedRealtimeNanos(), ::send)
+                }
+                problem = link.failure
+            } catch (e: Exception) { problem = e.message ?: e.toString() }
+            try { restore(fd, link.end()) } catch (e: Exception) { println(e) }
+            try { Os.close(fd) } catch (e: ErrnoException) { println(e) }
+            send("P 0 0") // what was held cannot be followed any further
+            send("U")
+            send("Z ${pad.name}")
+            // Mostly it was disconnected, and is gone a moment later. Only one that stays has a problem.
+            if (problem != null) Thread.sleep(500)
+            synchronized(controllers) {
+                if (controllers[device.path] === controller) controllers.remove(device.path)
+                if (problem != null && device.folder.exists()) { refused.add(device.path); noMotion(problem) }
+            }
+        }.apply { start() }
+    }
+
+    /** Switches pointing by motion on or off. The next scan starts it. */
+    private fun motion(on: Boolean) {
+        val ended = synchronized(controllers) {
+            motionOn = on
+            refused.clear()
+            if (on) emptyMap() else controllers.filter { it.value.motion }.also { controllers.keys.removeAll(it.keys) }
+        }
+        ended.values.forEach { it.reader.join(1000) }
     }
 
     private fun touchpadReader(): (Int, Int, Int) -> String? {
@@ -238,12 +369,13 @@ object Helper {
 
     /**
      * Reads a controller. Without [exclusive], Android and the VR app on the screen get its events too. A touchpad is
-     * not [counted], as its controller already is.
+     * not [counted], as its controller already is, and neither are [motion] sensors.
      */
-    private fun open(path: String, exclusive: Boolean, counted: Boolean = true, reader: () -> (Int, Int, Int) -> String?) {
+    private fun open(path: String, exclusive: Boolean, counted: Boolean = true, motion: Boolean = false,
+                     reader: () -> (Int, Int, Int) -> String?) {
         val input = try { FileInputStream(path) } catch (e: IOException) { return }
         if (exclusive) grab(input.fd)
-        val controller = Controller(input, counted)
+        val controller = Controller(counted, motion)
         controllers[path] = controller
         val read = reader()
         fun wanted() = synchronized(controllers) { controllers[path] === controller }
@@ -305,6 +437,7 @@ object Helper {
             "W" -> if (c[1] == "0") refuse(c[2].toInt()) else open(c[1].toInt()) { adopt(it, c[2].toInt()) }
             "O" -> attempt("Launch") { openVrApp(c[1], c[2].split(",").toSet(), c.drop(3).toSet()) }
             "C" -> attempt("Close") { close(c[1].toInt()) }
+            "Z" -> motion(c[1] == "1")
             "V" -> attempt("Watching windows") { sight(c[1] == "1") }
             "M" -> sh("am start -n $PKG/.MainActivity")
             "Q" -> attempt("Close") { synchronized(windows) { windows.values.toList().forEach { stop(it) }; forgetWindows() } }

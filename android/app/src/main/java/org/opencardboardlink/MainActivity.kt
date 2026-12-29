@@ -197,6 +197,10 @@ class MainActivity : Activity(), SensorEventListener {
     private var trialUntil = 0L // when that happens, or 0
     private var gazeX = 0f // where the gaze meets the window, in panel pixels
 
+    private val theatre = Theatre()
+    /** Whether the browser is on the cinema screen now. A menu over it is shown at home. */
+    private val inTheatre get() = page == Page.BROWSER && windowSpec == null && Theatre.inside(theatre.time)
+
     private val dwell = Dwell()
     private var spot: Spot? = null
     private var gazed: Any? = null // the Tile or Spot under the gaze
@@ -760,7 +764,7 @@ class MainActivity : Activity(), SensorEventListener {
     /** The ambience plays in the home environment, quietly behind the browser and not over apps. */
     private fun updateAmbient() {
         val player = ambient ?: return
-        val play = resumed && !appOpen && settings.getBoolean("sound", true)
+        val play = resumed && !appOpen && !theatre.open && settings.getBoolean("sound", true)
         val volume = if (page == Page.BROWSER) 0.2f else 0.8f
         player.setVolume(volume, volume)
         if (play != player.isPlaying) { if (play) player.start() else player.pause() }
@@ -845,7 +849,8 @@ class MainActivity : Activity(), SensorEventListener {
         releaseTouch()
         drop()
         menuYaw = bar.yaw
-        menuGlide = Glide(renderer.menuYaw, 0f, menuYaw, 0f)
+        if (inTheatre) placeMenu(bar.yaw) // a whole room gliding around the viewer would be unpleasant
+        else menuGlide = Glide(renderer.menuYaw, 0f, menuYaw, 0f)
         rowYaw = bar.yaw
         gather(ordered(), rowYaw)
         session.changed()
@@ -863,6 +868,7 @@ class MainActivity : Activity(), SensorEventListener {
         if (page == Page.BROWSER && next != Page.BROWSER) browser?.pause()
         if (next != Page.PICKER) { previewRound++; previews.clear() }
         page = next
+        if (next != Page.BROWSER) { theatre.close(); showTheatre() }
         if (next != Page.APP) faceMenu()
         if (next == Page.APP) windows.lastOrNull()?.id?.let { send("F $it") }
         hidePointer()
@@ -889,10 +895,36 @@ class MainActivity : Activity(), SensorEventListener {
     private fun openBrowser(): Boolean {
         val surface = browserSurface ?: run { toast("The browser is not ready yet"); return false }
         return try {
-            browser?.resume() ?: run { browser = Browser(this, surface, { toast(it); repaintDock() }, { tryViewer(it) }, { switchPointer() }) { closeBrowser() } }
+            browser?.resume() ?: run { browser = Browser(this, surface, { toast(it); repaintDock() }, { tryViewer(it) }, { switchPointer() }) { closeBrowser() }
+                .also { it.onFullScreen = ::fullScreen } }
             browser?.showPointerOn(steering.pointer)
             true
         } catch (e: RuntimeException) { toast("Browser unavailable: ${e.message}"); false }
+    }
+
+    /** A video on a page fills the browser, or no longer does. */
+    private fun fullScreen(on: Boolean) {
+        if (on && page == Page.BROWSER && settings.getBoolean("theatre", true)) theatre.enter()
+        else if (!theatre.active) return
+        else if (stopped && overlay == null) theatre.close() // nobody sees the lights go up
+        else theatre.leave()
+        showTheatre()
+        if (!isDestroyed) render()
+    }
+
+    private fun updateTheatre(seconds: Float) {
+        if (!theatre.active) return
+        val before = inTheatre
+        val busy = browserPointer.moving || touching || layout != null
+        theatre.update(seconds, aim(Pose.forward(renderer.view)), busy, message.isNotEmpty())
+        showTheatre()
+        if (inTheatre != before && pointerShown) showPointer()
+    }
+
+    private fun showTheatre() {
+        renderer.theatre = theatre.time
+        renderer.barAlpha = if (inTheatre) theatre.bar else 1f
+        renderer.dotsHidden = inTheatre && theatre.still
     }
 
     private fun closeBrowser() {
@@ -1027,8 +1059,11 @@ class MainActivity : Activity(), SensorEventListener {
             Tile(236f + i * 129f, 78f, 125f, 176f, label, icon, Tile.Kind.DOCK, active, run)
         val tiles = listOf(
             tile(0, "Apps", R.drawable.ic_apps, page == Page.LIBRARY || page == Page.VR_OPEN || appOpen) { open(Page.LIBRARY) },
-            tile(1, "Browser", R.drawable.ic_browser, page == Page.BROWSER) { open(Page.BROWSER) },
-            tile(2, "PC VR", R.drawable.ic_pcvr, page == Page.PCVR) { open(Page.PCVR) },
+            if (theatre.open) tile(1, "Leave", R.drawable.ic_theatre, true) { browser?.back() }
+            else tile(1, "Browser", R.drawable.ic_browser, page == Page.BROWSER) { open(Page.BROWSER) },
+            // Most players show their buttons or pause by this. Gaze alone does not press the cinema screen.
+            if (theatre.open) tile(2, "Tap video", R.drawable.ic_pointer, false) { click(BROWSER_WIDTH / 2f, BROWSER_HEIGHT / 2f) }
+            else tile(2, "PC VR", R.drawable.ic_pcvr, page == Page.PCVR) { open(Page.PCVR) },
             tile(3, "Alerts", R.drawable.ic_alerts, page == Page.NOTICES || page == Page.NOTICE) { open(Page.NOTICES) },
             tile(4, "Settings", R.drawable.ic_settings, page in setOf(Page.SETTINGS, Page.VR_APPS, Page.RESET, Page.VIEWER, Page.BACKGROUND, Page.PICKER)) { open(Page.SETTINGS) },
             tile(5, "Bring here", R.drawable.ic_bring, false) { bringWindows() },
@@ -1060,6 +1095,7 @@ class MainActivity : Activity(), SensorEventListener {
             Page.SETTINGS -> {
                 val gaze = settings.getBoolean("gaze", false)
                 val boot = settings.getBoolean("boot", false)
+                val cinema = settings.getBoolean("theatre", true)
                 fun card(i: Int, label: String, icon: Int, active: Boolean = false, run: () -> Unit) =
                     card(i, 4, label, icon, active, 150f, 220f, run)
                 WindowSpec("Settings", "OpenCardboardLink " + packageManager.getPackageInfo(packageName, 0).versionName, listOf(
@@ -1070,9 +1106,12 @@ class MainActivity : Activity(), SensorEventListener {
                     card(2, "Background", R.drawable.ic_image) { go(Page.BACKGROUND) },
                     card(3, "Exit VR", R.drawable.ic_exit) { finish() },
                     Tile(220f, 392f, 840f, 140f, "Lens correction", kind = Tile.Kind.SLIDER) {}.also { it.value = lens.value },
-                    Tile(90f, 564f, 540f, 76f, "Viewer: " + (renderer.viewer?.name ?: "Standard"), kind = Tile.Kind.BUTTON) { go(Page.VIEWER) },
-                    Tile(650f, 564f, 540f, 76f, if (boot) "Start with phone: on" else "Start with phone: off", kind = Tile.Kind.BUTTON) {
+                    Tile(90f, 564f, 356f, 76f, "Viewer: " + (renderer.viewer?.name ?: "Standard"), kind = Tile.Kind.BUTTON) { go(Page.VIEWER) },
+                    Tile(462f, 564f, 356f, 76f, if (boot) "Start with phone: on" else "Start with phone: off", kind = Tile.Kind.BUTTON) {
                         setBoot(!boot)
+                    },
+                    Tile(834f, 564f, 356f, 76f, if (cinema) "Theatre: on" else "Theatre: off", kind = Tile.Kind.BUTTON) {
+                        settings.edit().putBoolean("theatre", !cinema).apply(); render()
                     },
                     Tile(90f, 666f, 260f, 76f, "Volume down", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_LOWER) },
                     Tile(370f, 666f, 260f, 76f, "Volume up", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_RAISE) },
@@ -1369,6 +1408,7 @@ class MainActivity : Activity(), SensorEventListener {
             showPointer()
             if (touching) browser?.touch(MotionEvent.ACTION_MOVE, browserPointer.x, browserPointer.y)
         }
+        updateTheatre(seconds)
         lens.update(seconds)
         updateLens()
         if (trialUntil != 0L && SystemClock.uptimeMillis() > trialUntil) endTrial(false)
@@ -1409,11 +1449,14 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     /** Where a direction meets the bottom bar, or the keyboard in its place. */
-    private fun hitBar(direction: FloatArray) = (if (keyboard != null) KEYBOARD_SHAPE else DOCK_SHAPE)
-        .hit(direction[0], direction[1], direction[2], bar.yaw)
+    private fun hitBar(direction: FloatArray) = if (inTheatre && theatre.bar < 0.5f) null
+        else (if (keyboard != null) KEYBOARD_SHAPE else DOCK_SHAPE).hit(direction[0], direction[1], direction[2], bar.yaw)
+
+    /** What the menu or browser is shown on. */
+    private val menuShape get() = if (inTheatre) THEATRE_SCREEN else WINDOW_SHAPE
 
     /** Where a direction meets the menu or browser. */
-    private fun hitMenu(direction: FloatArray) = WINDOW_SHAPE.hit(direction[0], direction[1], direction[2], renderer.menuYaw)
+    private fun hitMenu(direction: FloatArray) = menuShape.hit(direction[0], direction[1], direction[2], renderer.menuYaw)
 
     private fun moveCursor(seconds: Float) {
         val look = aim(Pose.forward(renderer.view))
@@ -1518,6 +1561,7 @@ class MainActivity : Activity(), SensorEventListener {
         }
         if (tile != null) target = tile
         gazed = target
+        renderer.dotFar = inTheatre && hitBar(direction) == null && hitPopup(direction) == null
         val useGaze = gazeOn()
         // Focus follows the gaze when it moves, so it does not override the controller while the head is still.
         val focusable = if (useGaze) tile else null
@@ -1526,12 +1570,15 @@ class MainActivity : Activity(), SensorEventListener {
         val last = clicked
         if (last != null && tile?.covers(last) != true) clicked = null
         // While a system prompt covers the menus the activity is paused, and gaze must not select behind it.
-        val canDwell = useGaze && clicked == null && !away && (resumed || overlay != null || windows.isNotEmpty())
+        // Nor should it press a video that is only being watched.
+        val watching = inTheatre && target is Spot
+        val canDwell = useGaze && !watching && clicked == null && !away && (resumed || overlay != null || windows.isNotEmpty())
         if (dwell.update(if (canDwell) target else null, SystemClock.uptimeMillis())) gazeClick()
         renderer.dwell = dwell.progress
     }
 
     private fun gazeClick() {
+        theatre.wake()
         when (val target = gazed) {
             is Tile -> {
                 if (target.kind != Tile.Kind.ARROW) clicked = target // resting on an arrow keeps turning pages
@@ -1553,14 +1600,14 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun showPointer() {
         renderer.pointer = if (!onWeb) onSurface(cursor.direction())
-            else WINDOW_SHAPE.point(browserPointer.x / BROWSER_WIDTH, browserPointer.y / BROWSER_HEIGHT, renderer.menuYaw)
+            else menuShape.point(browserPointer.x / BROWSER_WIDTH, browserPointer.y / BROWSER_HEIGHT, renderer.menuYaw)
     }
 
     /** The pointer's direction, moved nearer to lie on the menu or window under it, as wide ones curve toward the viewer. */
     private fun onSurface(direction: FloatArray): FloatArray {
         val away = if (hitPopup(direction) != null) POPUP_SHAPE.distance(wrap(cursor.yaw - renderer.popupYaw))
             else if (hitBar(direction) != null) return direction
-            else if (!appOpen) { if (hitMenu(direction) == null) return direction else WINDOW_SHAPE.distance(wrap(cursor.yaw - renderer.menuYaw)) }
+            else if (!appOpen) { if (hitMenu(direction) == null) return direction else menuShape.distance(wrap(cursor.yaw - renderer.menuYaw)) }
             else windowAt(direction)?.at?.let { it.shape.distance(wrap(cursor.yaw - it.yaw)) } ?: return direction
         return FloatArray(3) { direction[it] * away / WORKSPACE_RADIUS }
     }
@@ -1586,6 +1633,7 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun stickMoved(x: Float, y: Float) {
+        if (x != 0f || y != 0f) theatre.wake()
         if (!onWeb) cursor.stick(x, y) else browserPointer.stick(x, y)
     }
 
@@ -1600,6 +1648,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** Touches at the pointer until [releaseTouch]. If it is hidden, this only shows where it would touch. */
     private fun pointerDown() {
+        theatre.wake()
         if (held != null) return
         if (!onWeb) { if (pointing()) pressPointer(hold = true) else summon() }
         else if (!pointerShown) { pointerShown = true; showPointer() }
@@ -1951,6 +2000,7 @@ class MainActivity : Activity(), SensorEventListener {
             if (if (bound != null) bound == Action.HOME.name else DualSense.defaultAction(token) == Action.HOME) send("M")
             return
         }
+        theatre.wake()
         making?.let { return bind(it, token) }
         // A stick moves a focused slider even if only other buttons are bound to Left and Right.
         if (popup == null && hover?.kind == Tile.Kind.SLIDER && !prefs.contains(token)) {

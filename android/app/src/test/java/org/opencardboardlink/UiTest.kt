@@ -70,14 +70,14 @@ class UiTest {
     @Test fun dpadStopsAtAWideTileBelow() {
         val settings = listOf(75f, 365f, 655f, 945f).map { floatArrayOf(it, 150f, 260f, 220f) } +
             listOf(floatArrayOf(220f, 392f, 840f, 140f)) + // the slider
-            listOf(90f, 650f).map { floatArrayOf(it, 564f, 540f, 76f) } + // the viewer and start with phone
+            listOf(90f, 462f, 834f).map { floatArrayOf(it, 564f, 356f, 76f) } + // the viewer, start with phone and theatre
             listOf(90f, 370f, 650f, 930f).map { floatArrayOf(it, 666f, 260f, 76f) } +
             (0..7).map { floatArrayOf(236f + it * 129f, 878f, 125f, 176f) } // the dock
         for (card in 0..3) assertEquals(4, neighbor(settings, card, Action.DOWN))
-        assertEquals(5, neighbor(settings, 4, Action.DOWN))
-        for (button in 5..6) assertEquals(4, neighbor(settings, button, Action.UP))
-        for (button in 7..10) assertTrue(neighbor(settings, button, Action.UP) in 5..6)
-        for (button in 11..18) assertTrue(neighbor(settings, button, Action.UP) in 7..10)
+        assertEquals(6, neighbor(settings, 4, Action.DOWN))
+        for (button in 5..7) assertEquals(4, neighbor(settings, button, Action.UP))
+        for (button in 8..11) assertTrue(neighbor(settings, button, Action.UP) in 5..7)
+        for (button in 12..19) assertTrue(neighbor(settings, button, Action.UP) in 8..11)
         // Everything can be reached from the slider.
         val reached = mutableSetOf(4)
         do {

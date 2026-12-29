@@ -88,6 +88,12 @@ class ControlsTest {
             listOf(307, 310, 313, 314, 315, 316, 318, 288, 544).map { Pad.keyCode(it) })
     }
 
+    @Test fun stickClicksRecenter() {
+        assertTrue(Sticks.recenters("Joy-Con_(L):1:314:1"))
+        assertTrue(Sticks.recenters("Joy-Con_(R):1:315:1"))
+        for (other in listOf("Joy-Con_(R):1:316:1", "Joy-Con_(R):3:314:1", "k:106", "ds:R3")) assertFalse(Sticks.recenters(other))
+    }
+
     @Test fun rightStickPointsUnlessBound() {
         assertFalse(Sticks.drivesPointer("Joy-Con_(R)", emptySet()))
         assertFalse(Sticks.drivesPointer("Joy-Con_(R)", setOf("Joy-Con_(R):3:4:-1")))

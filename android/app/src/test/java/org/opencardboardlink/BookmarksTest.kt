@@ -89,4 +89,22 @@ class BookmarksTest {
             "about:blank", "http://[::1::]:$PORT/", "http://[1:2]:$PORT/", "http://256.0.0.1.5:$PORT/", "http://127.0.0.256:$PORT/"))
             assertFalse(address, isHelperAddress(address))
     }
+
+    @Test fun sitesWithAdsAreKept() {
+        val pages = Pages()
+        assertTrue(pages.setAds("https://www.News.org:8080/a?b", true))
+        assertTrue(pages.setAds("https://news.org/", true)) // covered already
+        assertTrue(pages.setAds("https://m.shop.com/", true))
+        assertFalse(pages.setAds("file:///a", true))
+        assertEquals(listOf("news.org", "m.shop.com"), pages.adSites)
+        assertEquals(pages.adSites, Pages.decode(pages.encode()).adSites)
+        assertTrue(adsAllowed("a.news.org", pages.adSites))
+        assertFalse(adsAllowed("badnews.org", pages.adSites))
+        assertFalse(adsAllowed("shop.com", pages.adSites))
+        pages.setAds("https://www.news.org/", false)
+        assertEquals(listOf("m.shop.com"), pages.adSites)
+        repeat(MAX_AD_SITES - 1) { assertTrue(pages.setAds("https://s$it.com/", true)) }
+        assertFalse(pages.setAds("https://more.com/", true))
+        assertTrue(Pages.decode("A\tjavascript:x\t\nA\thttps://\t\n").adSites.isEmpty())
+    }
 }

@@ -35,6 +35,9 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `Viewer.kt` | Viewer measurements, reading Google's formats, and the view and lens mesh for each eye |
 | `Browser.kt` | WebView, toolbar, keyboard and downloads list on a private virtual display |
 | `Bookmarks.kt` | Bookmarks and history lists, their limits and file format, and which web addresses are this phone itself |
+| `AdBlock.kt` | Ad and tracker list, and what a page may load |
+| `Theatre.kt` | Cinema for full-screen web video: scene change, bottom bar and dots, room geometry |
+| `Motion.kt` | Joy-Con motion: reading reports, calibration, fusion, and the ray (`Beam`) |
 | `Downloads.kt` | Saves browser files with Android's DownloadManager, and shows finished ones with Android's own views. Redirects of downloads with cookies are followed in the app first, as DownloadManager would send the cookies to every site on the way |
 | `DownloadInfo.kt` | Download file names and status text |
 | `Helper.kt` | Privileged process |
@@ -60,6 +63,11 @@ Android no longer knows its package.
 
 Menus are redrawn on the main thread only when something changes, and the GL thread uploads the new bitmap.
 Each app window and the browser draw into their own `SurfaceTexture` through their own virtual display.
+
+The theatre is one static vertex buffer with two baked colors per vertex, for the room's lamps and for the light of the
+screen. It has no depth buffer: the viewer turns but never moves, so its triangles are stored from far to near and faces
+that look away are left out. Anything added to the room must keep that order; `TheatreTest` checks it. Pointer, gaze and
+taps use `THEATRE_SCREEN` instead of `WINDOW_SHAPE` while the room is shown.
 
 Up to Android 13 the app windows' displays come from a `MediaProjection`. From Android 14 on, a projection is good for one
 display and Android asks again for the next. So there they are created with `DisplayManager` as public displays with only
@@ -220,6 +228,6 @@ work stops too. The activity handles configuration changes itself, as being recr
 
 ## Tests
 
-JUnit tests in `android/app/src/test/` cover pose math, head prediction, sensor fusion, tracking quality, the pointer, controller detection and steering, lens correction, viewer profiles, bookmarks, app search and favorites, saving and reopening windows, status and warnings,
+JUnit tests in `android/app/src/test/` cover pose math, head prediction, sensor fusion, tracking quality, the pointer, controller detection and steering, lens correction, viewer profiles, bookmarks, the ad blocker, the theatre, Joy-Con motion, app search and favorites, saving and reopening windows, status and warnings,
 window layout, the bar that follows the view, the keyboard, the choice of tasks that need a window or a cover, download names and status, the VR app logic in `VrApps.kt`, the popup and notification logic in `Alerts.kt`, the setup logic in `Setup.kt`, the
 file logic in `Files.kt` and the menu logic in `Ui.kt`. Rendering, the browser, the helper and the two Android services have no automated tests.

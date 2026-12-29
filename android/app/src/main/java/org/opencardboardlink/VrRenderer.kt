@@ -22,6 +22,7 @@ private const val APP_LONG_SIDE = 1280
 private const val EXTERNAL = 0x8D65 // GL_TEXTURE_EXTERNAL_OES
 private const val EYE = 0.032f // half the distance between the eyes, unless a viewer is chosen
 private const val RETICLE_DISTANCE = 2.3f
+private const val THEATRE_RETICLE_DISTANCE = 7.4f // near the screen, or it would be seen double
 const val BROWSER_WIDTH = 1280
 const val BROWSER_HEIGHT = 800
 
@@ -76,6 +77,14 @@ class VrRenderer(
     /** Pointer position in the world, or null when hidden. Replaced, never mutated. */
     @Volatile var pointer: FloatArray? = null
     @Volatile var dwell = 0f
+    /** The state of the cinema that the browser is shown in, as [Theatre.time]. 0 is the home environment. */
+    @Volatile var theatre = 0f
+    /** How visible the bottom bar is, 0..1. */
+    @Volatile var barAlpha = 1f
+    /** Whether the pointer and the dot straight ahead are left out. */
+    @Volatile var dotsHidden = false
+    /** Whether the dot straight ahead is on the far cinema screen, and not on a menu or popup before it. */
+    @Volatile var dotFar = false
     /** Lens correction, 0 (off) to 1. */
     @Volatile var lens = 0f
     /** The chosen viewer, or null for a lens over the middle of each half of the screen. */
@@ -102,6 +111,11 @@ class VrRenderer(
     private val identity = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
     private lateinit var flat: Program
     private lateinit var external: Program
+    private var roomProgram = 0
+    private var roomMatrix = 0
+    private var roomLight = 0
+    private var roomBuffer = 0 // made when a theatre is first shown
+    private var roomVertices = 0
     private var browserTexture = 0
     @Volatile private var browserFrames: SurfaceTexture? = null
     private val sky = Slot()
@@ -182,6 +196,12 @@ class VrRenderer(
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         flat = link("", "sampler2D")
         external = link("#extension GL_OES_EGL_image_external : require\n", "samplerExternalOES")
+        roomProgram = program("uniform mat4 m; uniform vec2 l; attribute vec3 p; attribute vec4 a; attribute vec4 b; varying vec3 c;" +
+            "void main(){ c=a.rgb*l.x+b.rgb*l.y; gl_Position=m*vec4(p,1.0); }",
+            "precision mediump float; varying vec3 c; void main(){ gl_FragColor=vec4(c,1.0); }", "p", "a", "b")
+        roomMatrix = glGetUniformLocation(roomProgram, "m")
+        roomLight = glGetUniformLocation(roomProgram, "l")
+        roomBuffer = 0
         for (slot in listOf(sky, windowSlot, dockSlot, keyboardSlot, popupSlot)) { slot.texture = 0; slot.source = null }
         shownBackdrop = null
         eyeTexture = 0; eyeBuffer = 0; eyeWidth = 0; eyeHeight = 0; eyeFailed = false
@@ -247,15 +267,15 @@ class VrRenderer(
         slot.source = bitmap
     }
 
-    private fun link(header: String, sampler: String): Program {
+    private fun link(header: String, sampler: String) = Program(program(
+        "uniform mat4 m; attribute vec3 p; attribute vec2 t; varying vec2 uv; void main(){ uv=t; gl_Position=m*vec4(p,1.0); }",
+        // Bitmaps have premultiplied alpha, so plain colors must too.
+        header + "precision mediump float; uniform $sampler s; uniform vec4 c; uniform float tex; varying vec2 uv;" +
+            "void main(){ gl_FragColor = tex > 0.5 ? texture2D(s,uv)*c : c; }", "p", "t"))
+
+    private fun program(vertex: String, fragment: String, vararg attributes: String): Int {
         val id = glCreateProgram()
-        listOf(
-            GL_VERTEX_SHADER to "uniform mat4 m; attribute vec3 p; attribute vec2 t; varying vec2 uv;" +
-                "void main(){ uv=t; gl_Position=m*vec4(p,1.0); }",
-            // Bitmaps have premultiplied alpha, so plain colors must too.
-            GL_FRAGMENT_SHADER to header + "precision mediump float; uniform $sampler s; uniform vec4 c; uniform float tex; varying vec2 uv;" +
-                "void main(){ gl_FragColor = tex > 0.5 ? texture2D(s,uv)*c : c; }"
-        ).forEach { (type, source) ->
+        listOf(GL_VERTEX_SHADER to vertex, GL_FRAGMENT_SHADER to fragment).forEach { (type, source) ->
             val shader = glCreateShader(type)
             glShaderSource(shader, source)
             glCompileShader(shader)
@@ -264,13 +284,12 @@ class VrRenderer(
             check(ok[0] != 0) { glGetShaderInfoLog(shader) }
             glAttachShader(id, shader)
         }
-        glBindAttribLocation(id, 0, "p")
-        glBindAttribLocation(id, 1, "t")
+        attributes.forEachIndexed { i, name -> glBindAttribLocation(id, i, name) }
         glLinkProgram(id)
         val linked = IntArray(1)
         glGetProgramiv(id, GL_LINK_STATUS, linked, 0)
         check(linked[0] != 0) { glGetProgramInfoLog(id) }
-        return Program(id)
+        return id
     }
 
     /** Makes the eye image match the screen, heat and drawing speed. Returns false if this GPU cannot draw into one. */
@@ -353,6 +372,10 @@ class VrRenderer(
         card?.let { upload(popupSlot, it) }
         val shown = screen
         val showWindow = shown == Screen.NONE && window != null
+        val scene = if (shown == Screen.BROWSER) theatre else 0f
+        val inTheatre = Theatre.inside(scene)
+        val shade = Theatre.shade(scene)
+        if (scene > 0f && roomBuffer == 0) loadRoom()
 
         glViewport(0, 0, width, height)
         glClearColor(0f, 0f, 0f, 1f)
@@ -405,7 +428,7 @@ class VrRenderer(
             val vp = FloatArray(16)
             Matrix.multiplyMM(vp, 0, projection, 0, eyeView, 0)
 
-            if (shownBackdrop != null) draw(flat, sphere, distant, sky.texture)
+            if (shownBackdrop != null && !inTheatre) draw(flat, sphere, distant, sky.texture, red = shade, green = shade, blue = shade)
             if (shown == Screen.APPS) for (panel in open) {
                 val at = panel.placement
                 if (panel.frames != null) draw(external, curved(at.shape), placed(vp, at.yaw, at.y), panel.texture, EXTERNAL)
@@ -414,17 +437,21 @@ class VrRenderer(
             }
             val menu = placed(vp, menuYaw, 0f)
             val bar = placed(vp, barYaw, 0f)
-            if (shown == Screen.BROWSER) draw(external, curved(WINDOW_SHAPE), menu, browserTexture, EXTERNAL)
+            if (inTheatre) drawRoom(menu, Theatre.lights(scene) * shade, shade)
+            if (shown == Screen.BROWSER) draw(external, curved(if (inTheatre) THEATRE_SCREEN else WINDOW_SHAPE), menu, browserTexture,
+                EXTERNAL, red = shade, green = shade, blue = shade)
             if (showWindow) draw(flat, curved(WINDOW_SHAPE), menu, windowSlot.texture)
             if (keys != null) draw(flat, curved(KEYBOARD_SHAPE), bar, keyboardSlot.texture)
-            else if (dockSlot.texture != 0) draw(flat, curved(DOCK_SHAPE), bar, dockSlot.texture)
+            else if (dockSlot.texture != 0 && barAlpha > 0f) draw(flat, curved(DOCK_SHAPE), bar, dockSlot.texture, alpha = barAlpha)
 
             if (card != null) draw(flat, curved(POPUP_SHAPE), placed(vp, popupYaw, popupY), popupSlot.texture)
 
-            pointer?.let { // white dot with a dark rim, turned to face the viewer
+            if (!dotsHidden) pointer?.let { // white dot with a dark rim, turned to face the viewer
                 val model = FloatArray(16)
                 Matrix.setRotateM(model, 0, -Math.toDegrees(atan2(it[0], -it[2]).toDouble()).toFloat(), 0f, 1f, 0f)
                 model[12] = it[0] * 0.98f; model[13] = it[1] * 0.98f; model[14] = it[2] * 0.98f
+                val size = (hypot(it[0], it[2]) / WORKSPACE_RADIUS).coerceAtLeast(1f) // on the far cinema screen
+                Matrix.scaleM(model, 0, size, size, 1f)
                 val mvp = FloatArray(16)
                 Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
                 dots(mvp)
@@ -432,8 +459,10 @@ class VrRenderer(
             // Fixed straight ahead of the head.
             val model = FloatArray(16)
             Matrix.multiplyMM(model, 0, projection, 0, offset, 0)
-            Matrix.translateM(model, 0, 0f, 0f, -RETICLE_DISTANCE)
-            dots(model)
+            val far = if (dotFar) THEATRE_RETICLE_DISTANCE else RETICLE_DISTANCE
+            Matrix.translateM(model, 0, 0f, 0f, -far)
+            Matrix.scaleM(model, 0, far / RETICLE_DISTANCE, far / RETICLE_DISTANCE, 1f)
+            if (!dotsHidden) dots(model)
             val count = (dwell * 48).toInt() * 2
             if (count > 0) draw(flat, ring, model, red = 0.18f, green = 0.53f, blue = 1f, count = count + 2)
 
@@ -444,6 +473,32 @@ class VrRenderer(
                 draw(flat, mesh, identity, eyeTexture)
             }
         }
+    }
+
+    private fun loadRoom() {
+        val data = TheatreRoom.build()
+        val id = IntArray(1)
+        glGenBuffers(1, id, 0)
+        roomBuffer = id[0]
+        roomVertices = data.remaining() / TheatreRoom.STRIDE
+        glBindBuffer(GL_ARRAY_BUFFER, roomBuffer)
+        glBufferData(GL_ARRAY_BUFFER, data.remaining(), data, GL_STATIC_DRAW)
+        glBindBuffer(GL_ARRAY_BUFFER, 0)
+    }
+
+    /** The cinema, with the brightness of its lamps and of the light from the screen. */
+    private fun drawRoom(mvp: FloatArray, lamps: Float, glow: Float) {
+        glUseProgram(roomProgram)
+        glUniformMatrix4fv(roomMatrix, 1, false, mvp, 0)
+        glUniform2f(roomLight, lamps, glow)
+        glBindBuffer(GL_ARRAY_BUFFER, roomBuffer)
+        glVertexAttribPointer(0, 3, GL_FLOAT, false, TheatreRoom.STRIDE, 0)
+        glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, true, TheatreRoom.STRIDE, 12)
+        glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, true, TheatreRoom.STRIDE, 16)
+        for (i in 0..2) glEnableVertexAttribArray(i)
+        glDrawArrays(GL_TRIANGLES, 0, roomVertices)
+        glDisableVertexAttribArray(2)
+        glBindBuffer(GL_ARRAY_BUFFER, 0) // everything else is drawn from the app's own memory
     }
 
     /** [vp] for a shape turned to a yaw in radians and raised to a height. */

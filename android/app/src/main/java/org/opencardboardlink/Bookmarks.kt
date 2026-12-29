@@ -6,6 +6,7 @@ import java.util.Locale
 
 const val MAX_BOOKMARKS = 60
 const val MAX_HISTORY = 40
+const val MAX_AD_SITES = 100
 private const val MAX_URL = 2048
 private const val MAX_TITLE = 100
 
@@ -28,6 +29,13 @@ private fun hostAndPort(url: String): Pair<String, Int?> {
     val end = if (site.startsWith("[")) site.indexOf(']') + 1 else site.indexOf(':').let { if (it < 0) site.length else it }
     return site.substring(0, end) to site.substring(end).removePrefix(":").toIntOrNull()
 }
+
+/** The host in a web address in lower case, or nothing when there is none. */
+fun webHost(url: String) = hostAndPort(url).first.lowercase(Locale.ROOT).removeSuffix(".")
+
+/** Whether [host] is one of [sites] or below one. */
+fun adsAllowed(host: String, sites: List<String>) =
+    sites.any { host.endsWith(it) && (host.length == it.length || host[host.length - it.length - 1] == '.') }
 
 /** Whether a page wants to reach the [Helper]. It would refuse, but web pages have no business there. */
 fun isHelperAddress(url: String) = hostAndPort(url).let { (host, port) -> port == PORT && isLoopback(host) }
@@ -80,6 +88,9 @@ class Pages {
     private val visited = ArrayList<SavedPage>()
     val bookmarks: List<SavedPage> get() = marked
     val history: List<SavedPage> get() = visited
+    private val withAds = ArrayList<String>()
+    /** Hosts where the user allows ads, which also goes for hosts below them. */
+    val adSites: List<String> get() = withAds
 
     fun isBookmarked(url: String?) = marked.any { it.url == url }
 
@@ -115,10 +126,22 @@ class Pages {
 
     fun clearHistory() = visited.clear()
 
-    /** One page per line: B or H, address, title, separated by tabs, which neither can contain. */
+    /** Allows ads on the site of [url], or blocks them there again. False when it cannot be saved or the list is full. */
+    fun setAds(url: String, allow: Boolean): Boolean {
+        siteOf(url) ?: return false
+        val host = webHost(url)
+        if (!allow) { withAds.removeAll { adsAllowed(host, listOf(it)) }; return true }
+        if (adsAllowed(host, withAds)) return true
+        if (host.isEmpty() || withAds.size >= MAX_AD_SITES) return false
+        withAds.add(host.removePrefix("www."))
+        return true
+    }
+
+    /** One page per line: B, H or A (ads allowed, by host), address, title, separated by tabs, which neither can contain. */
     fun encode() = buildString {
         for ((kind, list) in listOf("B" to marked, "H" to visited))
             for (page in list) append(kind).append('\t').append(page.url).append('\t').append(page.title).append('\n')
+        for (host in withAds) append("A\thttps://").append(host).append("/\t\n")
     }
 
     companion object {
@@ -131,6 +154,7 @@ class Pages {
                 val (kind, url, title) = parts
                 val site = siteOf(url) ?: continue
                 if (kind == "B") pages.addBookmark(url, title)
+                else if (kind == "A") pages.setAds(url, true)
                 else if (kind == "H" && pages.visited.size < MAX_HISTORY && pages.visited.none { it.url == url })
                     pages.visited.add(SavedPage(url, pageTitle(title).ifEmpty { site }))
             }

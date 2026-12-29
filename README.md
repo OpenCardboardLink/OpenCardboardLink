@@ -18,7 +18,7 @@ The Android client has:
 - A bottom bar of icon buttons that follows your view, and a paged grid of your installed apps, with search, favorites and recent apps
 - A first-run setup that checks for root and sets up a controller
 - DualSense, Joy-Con, gamepad and screen tap input, plus optional gaze selection (off by default)
-- A web browser with its own on-screen keyboard, bookmarks and downloads
+- A web browser with its own on-screen keyboard, bookmarks, downloads, an ad blocker and a virtual theatre for full-screen video
 - 2D Android apps in windows side by side, in portrait or landscape (needs a [helper](android/README.md#helper))
 - A keyboard for typing in those windows
 - Android's notifications, dialogs and messages shown in VR instead of over it (turned on by the helper, or by hand)
@@ -62,4 +62,4 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first. More detail:
 
 ## License
 
-[MIT](LICENSE). The bundled environment image and sound (`bg.jpg`, `bg.mp3`) are CC0.
+[MIT](LICENSE). The bundled environment image and sound (`bg.jpg`, `bg.mp3`) are CC0. The ad list (`adblock.txt`) is MIT, by Anudeep ND.

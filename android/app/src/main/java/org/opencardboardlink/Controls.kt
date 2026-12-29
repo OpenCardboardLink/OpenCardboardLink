@@ -42,6 +42,12 @@ object Sticks {
     }
 
     /**
+     * Whether a button without an action of its own recenters. With the generic driver these are the stick clicks of
+     * Joy-Cons and Pro Controllers, and with hid-nintendo their Minus and Plus.
+     */
+    fun recenters(token: String) = token.endsWith(":1:314:1") || token.endsWith(":1:315:1")
+
+    /**
      * Whether the right stick of the controller called [name] in tokens may drive the pointer: not before a layout
      * is made, and not if the user chose that stick for something in the [saved] layout, as with a single Joy-Con (R).
      */
