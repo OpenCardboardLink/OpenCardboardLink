@@ -21,6 +21,7 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `Keyboard.kt` | Keys and layout of the keyboard for app windows |
 | `Workspace.kt` | Placement, layout and dragging of app windows, the pointer among them, and how the bottom bar follows the view |
 | `Tasks.kt` | Decides which Android tasks need a window |
+| `VrApps.kt` | Which manifests are for VR, which buttons leave a VR app, and when one has ended |
 | `Files.kt` | File picker listing, safe file replacement, image sizing |
 | `Backdrop.kt` | Loads and imports the background image and sound |
 | `Setup.kt` | First-run setup steps, root check result and its message |
@@ -91,6 +92,19 @@ drawing on the display it was created on. A window whose task is gone is closed.
 
 On Android 8 and later the helper does not watch tasks, so new ones open wherever Android puts them.
 
+## VR apps
+
+An app that draws its own VR gets the phone's screen. `MainActivity` finds such apps by the categories of their
+activities, their required features and their meta-data; the user's own choices are kept in the `vrApps` preferences.
+
+Android stops the VR activity while such an app runs, and it disconnects from the helper. The helper goes on alone:
+
+- It gives up its exclusive hold on the controllers, so Android passes them to the app, and only listens for PS or Home.
+  It returns when the button is released, so that Android sees the release too. The DualSense touchpad stays held.
+- Twice a second it asks Android which app is in front. A launcher or VR itself, twice in a row, means that the
+  phone's Home was pressed or the app closed (`VrApps.Watch`).
+- It then starts the VR activity, which connects again and gets the controllers back.
+
 ## Helper protocol
 
 A line-based text protocol on `127.0.0.1:38917`. The helper accepts only connections from the app's user ID.
@@ -106,6 +120,7 @@ another build.
 | | `I <display> <character>` | Type a character, given as its ASCII code |
 | | `A <display>` | Point the keys at a window, and warn if that fails |
 | | `T <display> <action> <x> <y>` | Touch |
+| | `O <component> <launchers> <buttons...>` | Close all windows and open a VR app. Launcher packages are separated by commas; buttons are tokens that return |
 | | `C <display>` | Close a window |
 | | `Q` | Close all windows, on leaving VR |
 | Helper to app | `V <build>` | First line: APK path and time |
@@ -130,5 +145,5 @@ plays only while the activity is resumed and no app window is shown.
 ## Tests
 
 JUnit tests in `android/app/src/test/` cover pose math, the pointer, DualSense and Joy-Con detection, lens correction,
-window layout, the bar that follows the view, the keyboard, the choice of tasks that need a window or a cover, download names and status, the setup logic in `Setup.kt`, the
+window layout, the bar that follows the view, the keyboard, the choice of tasks that need a window or a cover, download names and status, the VR app logic in `VrApps.kt`, the setup logic in `Setup.kt`, the
 file logic in `Files.kt` and the menu logic in `Ui.kt`. Rendering, the browser and the helper have no automated tests.

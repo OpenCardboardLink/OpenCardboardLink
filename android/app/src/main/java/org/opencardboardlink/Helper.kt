@@ -4,21 +4,28 @@ import android.content.Intent
 import android.os.Build
 import android.os.Process
 import android.os.SystemClock
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import android.view.*
 import java.io.*
 import java.net.*
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 const val PORT = 38917
+const val RETURNING = "returning" // in the intent that brings VR back after a VR app
 private const val PKG = "org.opencardboardlink"
 
 /** Runs through app_process as root (or shell): reads Joy-Cons and DualSense, injects keys, launches apps. */
 object Helper {
     @Volatile private var out: PrintWriter? = null
-    private val grabbed = HashMap<String, FileInputStream>()
+    private class Controller(val input: FileInputStream) { lateinit var reader: Thread }
+    private val controllers = HashMap<String, Controller>() // by path; one that is taken out is closed by its reader
 
     /** One VR window: a task on a virtual display of the app. */
     private class AppWindow(val display: Int, val pkg: String) {
@@ -30,6 +37,10 @@ object Helper {
         var cover: Cover? = null // what lies over the app now, if anything (Android 6 and 7)
         var missing = 0 // scans in a row in which the task was gone
     }
+
+    /** A VR app that has the phone's screen. It goes on without the client, which Android stops meanwhile. */
+    private class VrApp(val home: Set<String>) { val leave = CountDownLatch(1) }
+    @Volatile private var vrApp: VrApp? = null
 
     // Opening, closing and watching windows hold the lock on [windows]. Input only looks one up.
     private val windows = ConcurrentHashMap<Int, AppWindow>() // by display id
@@ -47,6 +58,7 @@ object Helper {
         while (true) {
             val client = server.accept()
             if (uidOf(client.port) != appUid) { client.close(); continue }
+            vrApp?.let { endVrApp(it) } // the app connects only while it is on the screen
             out = PrintWriter(client.getOutputStream(), true).apply { println("V $build") } // always the first line
             val scanner = Thread { try { while (true) { scan(); Thread.sleep(2000) } } catch (e: InterruptedException) {} }
             scanner.start()
@@ -59,7 +71,7 @@ object Helper {
             watcher.interrupt()
             scanner.join()
             watcher.join()
-            synchronized(grabbed) { grabbed.values.forEach { it.close() }; grabbed.clear() } // releases the grab
+            if (vrApp == null) releaseControllers()
             out = null
             forgetWindows()
             client.close()
@@ -97,15 +109,15 @@ object Helper {
 
     private fun scan() {
         val info = sh("getevent -pil")
-        for (pad in DualSense.parseDevices(info)) synchronized(grabbed) {
-            if (pad.path !in grabbed) open(pad.path) { dualSenseReader(pad.genericDriver) }
+        for (pad in DualSense.parseDevices(info)) synchronized(controllers) {
+            if (pad.path !in controllers) open(pad.path, vrApp == null) { dualSenseReader(pad.genericDriver) }
         }
         // Grabbed too, so that Android does not turn it into a mouse on the phone's screen.
-        for (touchpad in DualSense.parseTouchpads(info)) synchronized(grabbed) {
-            if (touchpad !in grabbed) open(touchpad) { touchpadReader() }
+        for (touchpad in DualSense.parseTouchpads(info)) synchronized(controllers) {
+            if (touchpad !in controllers) open(touchpad, true) { touchpadReader() }
         }
-        for (pad in Sticks.parseDevices(info)) synchronized(grabbed) {
-            if (pad.path !in grabbed) open(pad.path) { joyConReader(pad.name, pad.analog) }
+        for (pad in Sticks.parseDevices(info)) synchronized(controllers) {
+            if (pad.path !in controllers) open(pad.path, vrApp == null) { joyConReader(pad.name, pad.analog) }
         }
     }
 
@@ -158,32 +170,50 @@ object Helper {
         }
     }
 
-    private fun open(path: String, reader: () -> (Int, Int, Int) -> String?) {
+    /** Gives all controllers back to Android. Waits for that, as a device can be grabbed only once. */
+    private fun releaseControllers() {
+        val open = synchronized(controllers) { controllers.values.toList().also { controllers.clear() } }
+        open.forEach { it.reader.join(1000) }
+    }
+
+    /** Reads a controller. Without [exclusive], Android and the VR app on the screen get its events too. */
+    private fun open(path: String, exclusive: Boolean, reader: () -> (Int, Int, Int) -> String?) {
         val input = try { FileInputStream(path) } catch (e: IOException) { return }
-        grab(input.fd)
-        grabbed[path] = input
+        if (exclusive) grab(input.fd)
+        val controller = Controller(input)
+        controllers[path] = controller
         val read = reader()
-        Thread {
+        fun wanted() = synchronized(controllers) { controllers[path] === controller }
+        controller.reader = Thread {
+            var leaving = false
             val timeSize = if (Process.is64Bit()) 16 else 8
             val bytes = ByteArray(timeSize + 8)
             val data = ByteBuffer.wrap(bytes).order(ByteOrder.nativeOrder())
             try {
                 val stream = DataInputStream(input)
-                while (true) {
+                // Closing a device does not end a read that is waiting on it, and so would not release the grab.
+                val poll = StructPollfd().apply { fd = input.fd; events = OsConstants.POLLIN.toShort() }
+                while (wanted()) {
+                    if (Os.poll(arrayOf(poll), 200) == 0) continue
                     stream.readFully(bytes)
                     val type = data.getShort(timeSize).toInt()
                     val code = data.getShort(timeSize + 2).toInt()
                     val value = data.getInt(timeSize + 4)
-                    read(type, code, value)?.let { out?.println(it) }
+                    val line = read(type, code, value) ?: continue
+                    val app = vrApp
+                    if (app == null) out?.println(line)
+                    else if (VrApps.leaves(line, app.home)) leaving = true
+                    // Leave on the release: grabbing the controller earlier would hide that from Android.
+                    else if (leaving && line == "U") app.leave.countDown()
                 }
-            } catch (e: IOException) {
-                synchronized(grabbed) { if (grabbed[path] === input) grabbed.remove(path) }
+            } catch (e: Exception) { // it was disconnected
+                synchronized(controllers) { if (controllers[path] === controller) controllers.remove(path) }
                 out?.println("R 0") // a controller that drops out must not leave a touch or pointer moving
                 out?.println("G 0")
                 out?.println("P 0 0")
                 out?.println("U")
-            }
-        }.start()
+            } finally { input.close() }
+        }.apply { start() }
     }
 
     /** EVIOCGRAB, so the focused app does not also receive the raw controller events. */
@@ -206,6 +236,7 @@ object Helper {
             "A" -> attempt("Checking the focus") { windows[c[1].toInt()]?.let { checkFocus(it) } }
             "L" -> open(c[1].toInt()) { launch(it, c[2]) }
             "W" -> if (c[1] == "0") refuse(c[2].toInt()) else open(c[1].toInt()) { adopt(it, c[2].toInt()) }
+            "O" -> attempt("Launch") { openVrApp(c[1], c[2].split(",").toSet(), c.drop(3).toSet()) }
             "C" -> attempt("Close") { close(c[1].toInt()) }
             "Q" -> attempt("Close") { synchronized(windows) { windows.values.toList().forEach { stop(it) }; forgetWindows() } }
         }
@@ -236,6 +267,62 @@ object Helper {
         }
         out?.println("S $status")
         if (!windows.containsKey(display)) { out?.println("X $display"); showVr() }
+    }
+
+    /**
+     * Opens an app that draws its own VR on the phone's screen, and brings VR back when it ends. App windows are
+     * closed first.
+     *
+     * @param homes the launchers: one of them in front means that the phone's Home was pressed or the app ended
+     * @param buttons controller buttons that the user made Home
+     */
+    private fun openVrApp(component: String, homes: Set<String>, buttons: Set<String>) {
+        synchronized(windows) { windows.values.toList().forEach { stop(it) }; forgetWindows() }
+        val app = VrApp(buttons)
+        vrApp = app
+        releaseControllers() // the scan opens them again, shared with the app
+        // As the launcher does it, so an app that still runs continues.
+        val result = sh("am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER " +
+            "-f 0x10200000 -n ${quote(component)}") // NEW_TASK | RESET_TASK_IF_NEEDED
+        if ("Error" in result || "Exception" in result) {
+            endVrApp(app)
+            return report("Launch failed: " + result.lines().last { it.isNotBlank() })
+        }
+        Thread { follow(app, VrApps.Watch(PKG, homes)) }.start()
+    }
+
+    private fun follow(app: VrApp, watch: VrApps.Watch) {
+        val start = SystemClock.uptimeMillis()
+        var scanned = 0L
+        while (vrApp === app) {
+            val now = SystemClock.uptimeMillis()
+            if (scanned == 0L || now - scanned > 5000) { scan(); scanned = now } // also finds those connected later
+            val pressed = app.leave.await(500, TimeUnit.MILLISECONDS)
+            val front = try { frontPackage() } catch (e: Exception) { report("Watching the app failed: ${e.cause ?: e}"); null }
+            if (!pressed && !watch.ended(front, SystemClock.uptimeMillis() - start)) continue
+            if (endVrApp(app)) sh("am start -n $PKG/.MainActivity --ez $RETURNING true")
+        }
+    }
+
+    /** Takes the controllers back for VR. False if that was done before. */
+    private fun endVrApp(app: VrApp): Boolean {
+        synchronized(this) { if (vrApp !== app) return false; vrApp = null }
+        releaseControllers() // the scan opens them again for VR alone
+        return true
+    }
+
+    /** The app in front on the phone's screen. */
+    private fun frontPackage(): String? {
+        val manager = if (Build.VERSION.SDK_INT < 29) activityManager
+            else Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null)!!
+        val type = Class.forName(if (Build.VERSION.SDK_INT < 29) "android.app.IActivityManager" else "android.app.IActivityTaskManager")
+        val method = type.methods.first { it.name == "getTasks" }
+        // The other parameters differ by version: flags, filters and a display, for which 0 is the phone's screen.
+        val args = method.parameterTypes.mapIndexed { i, kind ->
+            if (i == 0) 1 else if (kind == Boolean::class.javaPrimitiveType) false else 0
+        }
+        val task = (method.invoke(manager, *args.toTypedArray()) as List<*>).firstOrNull()
+        return (task as android.app.ActivityManager.RunningTaskInfo?)?.baseActivity?.packageName
     }
 
     private fun forgetWindows() = synchronized(windows) {

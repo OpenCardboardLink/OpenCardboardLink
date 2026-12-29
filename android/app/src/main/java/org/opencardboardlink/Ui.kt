@@ -49,7 +49,7 @@ class Curved(val radius: Float, val width: Float, val centerY: Float, val height
 /** A selectable rectangle, in panel pixels. */
 class Tile(
     val x: Float, val y: Float, val w: Float, val h: Float,
-    val label: String, val icon: Int = 0, val kind: Kind = Kind.CARD, val active: Boolean = false,
+    val label: String, val icon: Int = 0, val kind: Kind = Kind.CARD, var active: Boolean = false,
     val run: () -> Unit,
 ) {
     enum class Kind { CARD, APP, FILE, DOCK, ARROW, BUTTON, SLIDER, KEY }

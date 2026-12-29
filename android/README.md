@@ -56,9 +56,9 @@ Recenter** and **Sound**.
 - Nothing needs the phone's own buttons. In menus, they change the volume, and holding volume up recenters. While app
   windows are shown they go to the app.
 - **Phone Back button:** leaves a menu page.
-- **Settings:** controller setup, gaze select, background, Exit VR, lens correction, volume and reset.
-- **Reset settings** asks first. It returns all settings to their defaults, clears the controller layout and your
-  background, then starts [setup](#first-run) again. Open apps, downloads and browser data are kept.
+- **Settings:** controller setup, gaze select, background, Exit VR, lens correction, volume, reset and [VR apps](#vr-apps).
+- **Reset settings** asks first. It returns all settings to their defaults, clears the controller layout, your
+  [VR apps](#vr-apps) choices and your background, then starts [setup](#first-run) again. Open apps, downloads and browser data are kept.
 
 ### Lens correction
 
@@ -100,6 +100,23 @@ deletes that folder. Android runs the downloads, so they continue when you leave
 builds itself (`blob:` and `data:` links) cannot be saved, and downloaded files cannot be opened from VR yet.
 
 Pages are laid out about 730 CSS pixels wide on every phone. The size is `DPI` in `Browser.kt`: higher is larger.
+
+## VR apps
+
+Apps made for VR open on the whole screen instead of in a window. They carry a **VR** badge in the app grid.
+
+- **Found by themselves:** apps whose manifest names Cardboard, Daydream, Gear VR or OpenXR, also those without a
+  launcher icon. Being found does not mean that an app works: many Gear VR and OpenXR apps need their own headset.
+- **Settings > VR apps** changes this for any app. Select an app to turn its badge on or off. Turn it off for an app that
+  can use VR but that you want in a window.
+- **Return** with PS on a DualSense, or with Home on a Joy-Con or the button you bound to Home. Options stays with the
+  app. The phone's own Home button also returns, and so does closing the app; both take about a second.
+- The app stays open in the background, so opening it again continues where you were, unless Android has closed it.
+- Opening one closes your app windows. You are asked first.
+
+Returning needs the [helper](#helper), started with root or ADB. Without it VR apps open after a warning, and
+no controller button brings you back. In a VR app, buttons do what Android and the app make of them. It also sees the
+press that leaves it.
 
 ## App windows
 
@@ -153,7 +170,7 @@ Hold Create + PS until the light bar blinks, then pair over Bluetooth. No setup 
 | D-pad or left stick | Move; in the browser, up and down scroll |
 | Cross | Select; in apps, taps at the pointer while it is visible |
 | Circle | Back |
-| Options or PS | Home: switch between app windows and the menu |
+| Options or PS | Home: switch between app windows and the menu. In a [VR app](#vr-apps), only PS returns |
 | Triangle | In apps: switch between portrait and landscape |
 | Square | In apps: open or close the keyboard |
 | Right stick press (R3) | Recenter |
@@ -188,6 +205,8 @@ There is no pointer and no motion input.
 
 ## Known limits
 
+- Opening VR apps and returning from them has only been compiled and unit tested, not run on a device.
+- If Android closes OpenCardboardLink while a VR app runs, opening an app window asks for screen capture again.
 - The menus, file picker, browser, environment, sound and lens correction have only been compiled and unit tested, not run on a device.
 - No viewer profiles. Lens correction assumes each lens is centered on its half of the screen, and does not correct
   color fringes.
