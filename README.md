@@ -21,6 +21,7 @@ The Android client has:
 - A web browser with its own on-screen keyboard
 - 2D Android apps in windows side by side, in portrait or landscape (needs a [helper](android/README.md#helper))
 - A keyboard for typing in those windows
+- Android's notifications, dialogs and messages shown in VR instead of over it (turned on by the helper, or by hand)
 - Opening apps made for VR, and returning with PS or Home (needs the helper)
 - 3DoF head tracking (rotation only, not position) and recentering
 - Lens correction with an adjustable strength

@@ -20,6 +20,8 @@ import kotlin.math.abs
 const val PORT = 38917
 const val RETURNING = "returning" // in the intent that brings VR back after a VR app
 private const val PKG = "org.opencardboardlink"
+private const val POPUP_SETTING = "enabled_accessibility_services"
+private const val NOTICE_SETTING = "enabled_notification_listeners"
 
 /** Runs through app_process as root (or shell): reads Joy-Cons and DualSense, injects keys, launches apps. */
 object Helper {
@@ -63,7 +65,12 @@ object Helper {
             val scanner = Thread { try { while (true) { scan(); Thread.sleep(2000) } } catch (e: InterruptedException) {} }
             scanner.start()
             val watcher = Thread { try { while (true) { Thread.sleep(300); watch() } } catch (e: InterruptedException) {} }
-            if (Build.VERSION.SDK_INT < 26 && Process.myUid() == 0) watcher.start()
+            if (Build.VERSION.SDK_INT < 26 && Process.myUid() == 0) {
+                attempt("Listing tasks") { tasksBefore = runningTasks().map { it.id }.toSet() }
+                watcher.start()
+            }
+            val enabler = Thread { attempt("Turning on popups in VR") { enableAlerts() } }
+            enabler.start()
             try {
                 client.getInputStream().bufferedReader().forEachLine { handle(it.split(" ")) }
             } catch (e: Exception) { println(e) }
@@ -71,6 +78,8 @@ object Helper {
             watcher.interrupt()
             scanner.join()
             watcher.join()
+            enabler.join()
+            attempt("Turning off popups in VR") { disableAlerts() }
             if (vrApp == null) releaseControllers()
             out = null
             forgetWindows()
@@ -105,6 +114,43 @@ object Helper {
     private fun sh(command: String): String {
         val p = ProcessBuilder("sh", "-c", command).redirectErrorStream(true).start()
         return p.inputStream.bufferedReader().readText().also { p.waitFor() }
+    }
+
+    // Settings that this helper changed, so that it leaves alone what the user turned on.
+    private var addedPopups = false
+    private var addedNotices = false
+
+    /** Lets the app's two services read popups and notifications, as the user could in Android's settings. */
+    private fun enableAlerts() {
+        if (changeList(POPUP_SETTING, "$PKG/$PKG.PopupService", true)) {
+            sh("settings put secure accessibility_enabled 1")
+            addedPopups = true
+        }
+        if (changeList(NOTICE_SETTING, "$PKG/$PKG.NoticeService", true)) addedNotices = true
+    }
+
+    /** Takes them back when VR closes. */
+    private fun disableAlerts() {
+        if (addedPopups) {
+            changeList(POPUP_SETTING, "$PKG/$PKG.PopupService", false)
+            val left = sh("settings get secure $POPUP_SETTING").trim()
+            if (left.isEmpty() || left == "null") sh("settings put secure accessibility_enabled 0")
+        }
+        if (addedNotices) changeList(NOTICE_SETTING, "$PKG/$PKG.NoticeService", false)
+        addedPopups = false
+        addedNotices = false
+    }
+
+    /** Adds a service to a list in Android's settings, or removes it. False if there was nothing to change. */
+    private fun changeList(setting: String, service: String, add: Boolean): Boolean {
+        val list = Alerts.edit(sh("settings get secure $setting"), service, add) ?: return false
+        // Since Android 8.1 that setting only mirrors a list kept elsewhere.
+        val result = if (setting == NOTICE_SETTING && Build.VERSION.SDK_INT >= 27)
+                sh("cmd notification ${if (add) "allow_listener" else "disallow_listener"} ${quote(service)}")
+            else if (list.isEmpty()) sh("settings delete secure $setting")
+            else sh("settings put secure $setting ${quote(list)}")
+        check("Exception" !in result && "Error" !in result) { result.lines().first { it.isNotBlank() } }
+        return true
     }
 
     private fun scan() {
@@ -286,6 +332,7 @@ object Helper {
             "-f 0x10200000 -n ${quote(component)}") // NEW_TASK | RESET_TASK_IF_NEEDED
         if ("Error" in result || "Exception" in result) {
             endVrApp(app)
+            out?.println("E")
             return report("Launch failed: " + result.lines().last { it.isNotBlank() })
         }
         Thread { follow(app, VrApps.Watch(PKG, homes)) }.start()
@@ -377,7 +424,6 @@ object Helper {
             return result
         }
         if (Process.myUid() != 0) return "Root is required to launch apps before Android 8"
-        if (windows.isEmpty()) tasksBefore = runningTasks().map { it.id }.toSet()
         createStack(window)
         sh("am start -n $quoted")
         for (attempt in 1..20) {
@@ -472,11 +518,12 @@ object Helper {
 
     /**
      * Before Android 8 every new task opens on the phone's screen, over VR, even when an app on another
-     * display starts it. Asks for a window for each, and reports windows whose app is gone.
+     * display starts it. Asks for a window for each, and reports windows whose app is gone. This also runs while no
+     * window is open, for calls, alarms and what notifications open.
      */
     private fun watch() = attempt("Watching windows") {
         synchronized(windows) {
-            if (windows.isEmpty()) return@synchronized
+            if (vrApp != null) return@synchronized // it is meant to cover VR
             val running = runningTasks().associate { it.id to it.baseActivity!!.packageName }
             val stacks = stackTasks()
             for (window in windows.values) window.missing = if (window.task in running) 0 else window.missing + 1

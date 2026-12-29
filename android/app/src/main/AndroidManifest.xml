@@ -23,5 +23,19 @@
         <activity android:name=".OpaqueCover" android:exported="false" android:allowEmbedded="true"
             android:taskAffinity="org.opencardboardlink.cover" android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Black.NoTitleBar" />
+        <!-- Both work only while VR is open. The helper turns them on, or the user does in Android's settings. -->
+        <service android:name=".PopupService" android:exported="true" android:label="OpenCardboardLink popups"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/popups" />
+        </service>
+        <service android:name=".NoticeService" android:exported="true" android:label="OpenCardboardLink notifications"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>
