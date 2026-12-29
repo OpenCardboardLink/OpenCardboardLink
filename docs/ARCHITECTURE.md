@@ -17,6 +17,7 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `VrRenderer.kt` | Stereo OpenGL ES scene: environment, curved panels, pointer, reticle |
 | `UiPainter.kt` | Draws the menu, bottom bar and window titles into bitmaps |
 | `Ui.kt` | Panel geometry and hit testing, D-pad navigation, dwell timer, address parsing |
+| `Keyboard.kt` | Keys and layout of the keyboard for app windows |
 | `Workspace.kt` | Placement, layout and dragging of app windows, and the pointer among them |
 | `Tasks.kt` | Decides which Android tasks need a window |
 | `Files.kt` | File picker listing, safe file replacement, image sizing |
@@ -58,6 +59,11 @@ under the center dot. After a gaze selection the gaze must leave that spot befor
 - Other apps need the helper to inject keys and touches, using hidden Android APIs that differ by version
   (see the comments in `Helper.kt`).
 
+Android 6 shows its own keyboard only on the phone's screen, so app windows have one drawn by the VR scene. The helper
+turns each character into key events for the window's display.
+
+Sensor events arrive on their own thread, so drawing the menus does not hold up head tracking.
+
 ## App windows
 
 Each open app is a window with its own virtual display, up to six. All stand on one cylinder around the viewer,
@@ -84,6 +90,7 @@ another build.
 | | `W <display> <task>` | Move a task to a display; display 0 closes the task instead |
 | | `F <display>` | Give a window the keys |
 | | `K <display> <keycode>` | Send a key |
+| | `I <display> <character>` | Type a character, given as its ASCII code |
 | | `T <display> <action> <x> <y>` | Touch |
 | | `C <display>` | Close a window |
 | | `Q` | Close all windows, on leaving VR |
@@ -96,7 +103,7 @@ another build.
 | | `X <display>` | A window's app has closed |
 | | `U` | A button, D-pad or stick was released |
 | | `D <x>` | Touchpad swipe, as a fraction of its width |
-| | `S <text>` | Status message |
+| | `S <text>` | Status message or problem to show |
 
 This is separate from the planned OCL Protocol for PC streaming.
 
@@ -109,5 +116,5 @@ plays only while the activity is resumed and no app window is shown.
 ## Tests
 
 JUnit tests in `android/app/src/test/` cover pose math, the pointer, DualSense and Joy-Con detection, lens correction,
-window layout, the choice of tasks that need a window, download names and status, the setup logic in `Setup.kt`, the
+window layout, the keyboard, the choice of tasks that need a window, download names and status, the setup logic in `Setup.kt`, the
 file logic in `Files.kt` and the menu logic in `Ui.kt`. Rendering, the browser and the helper have no automated tests.

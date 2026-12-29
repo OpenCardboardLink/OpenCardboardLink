@@ -45,7 +45,8 @@ The bar below you has **Apps, Browser, PC VR** (not built yet), **Settings, Rece
   After a selection, look away before selecting in the same place again.
 - The bar stays below open apps. Apps keep running while a menu is open.
 - A dot marks the center of your view.
-- **Recenter:** the Recenter button, volume up, or a tap while looking at nothing.
+- **Recenter:** the Recenter button, holding volume up, or a tap while looking at nothing.
+- **Volume:** the phone's volume buttons. Volume up acts when you let go.
 - **Phone Back button:** leaves a menu page.
 - **Settings:** controller setup, gaze select, background, Exit VR and lens correction.
 
@@ -97,10 +98,24 @@ Open an app, press Home, and open another: they stand side by side, up to six.
 - **Move a window:** hold L2 and move the right stick or turn your head. It takes the window under the pointer
   or, with no pointer, the one you look at.
 - **Buttons** act on that same window. The one with the blue title is in front.
+- **Type:** press Square, or select the keyboard button in the title. See [Keyboard](#keyboard).
 - **Close:** point or look at the X in the title and select it. Exit VR closes all apps.
 - **Home** switches between the windows and the app menu. Choosing an app that is already open brings it forward.
 - **New windows** (Android 6 and 7): when an app opens something separately, such as a link in another app, it gets
   its own window instead of covering VR. It is restarted once on the way there.
+
+### Keyboard
+
+Select a text field in the app first, then open the keyboard. It takes the place of the bottom bar and types into the
+window in front (blue title). To type in another window, press it or its keyboard button.
+
+- **Press keys** with the pointer and R2 or Cross, by moving the highlight with the D-pad or stick and pressing
+  Select, or by looking at a key and tapping the screen.
+- **#+=** shows more symbols. Shift stays on until you press it again.
+- **Close it** with Hide, Square or Back. While it is open, the D-pad moves between keys and does not reach the app.
+
+It sends key presses, so it types only the letters, digits and symbols of a US keyboard: no accents or emoji. An app that
+ignores hardware keyboards will ignore it. It needs the helper.
 
 ## Helper
 
@@ -129,6 +144,7 @@ Hold Create + PS until the light bar blinks, then pair over Bluetooth. No setup 
 | Circle | Back |
 | Options or PS | Home: switch between app windows and the menu |
 | Triangle | In apps: switch between portrait and landscape |
+| Square | In apps: open or close the keyboard |
 | Touchpad | In Settings: move the lens correction slider (not on older phones, see above) |
 | Right stick | Move the pointer (menus, apps and browser) |
 | L2 | In apps: hold to move a window |
@@ -149,9 +165,10 @@ There is no pointer and no motion input.
 | Problem | Try |
 | --- | --- |
 | "Helper not connected" | Start the helper; on Android 6 or 7 check that root was granted |
-| App screen stays blank | Close it with the X and open it again; check the helper output |
+| App screen stays blank | Close it with the X and open it again; read any message above the bottom bar |
 | "Old helper running" | Start the helper again, or restart the phone |
-| Taps do nothing | Look for "Touch failed" in the helper output |
+| Taps or typing do nothing | Look for "Touch failed" or "Typing failed" above the bottom bar or keyboard |
+| The keyboard types nowhere | Select the text field in the app, then type |
 | "Screen permission denied" | Open an app again and accept the prompt |
 | "Allow storage in Android's settings" | Android settings > Apps > OpenCardboardLink > Permissions |
 | Menus face the wrong way | Look ahead and recenter |
@@ -162,7 +179,7 @@ There is no pointer and no motion input.
 - No viewer profiles. Lens correction assumes each lens is centered on its half of the screen, and does not correct
   color fringes.
 - Opening apps does not work on Android 14 or later: the required screen capture service is not built.
-- App windows have not been run on a device. Android may pause apps that are not in front, so a video can stop.
+- App windows and their keyboard have not been confirmed to work on a device. Android may pause apps that are not in front, so a video can stop.
 - A window that opens separately restarts, so it can lose what it had loaded. Files shared to it may not open.
 - On Android 8 and later, an app that closes itself leaves an empty window, and separate windows are not caught.
 - Moving windows needs L2 on a DualSense; other controllers cannot do it yet.

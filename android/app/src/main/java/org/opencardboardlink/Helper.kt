@@ -193,13 +193,14 @@ object Helper {
             ioctl.isAccessible = true
             val arg = ioctl.parameterTypes[2].getConstructor(Int::class.javaPrimitiveType).newInstance(1)
             ioctl.invoke(os, fd, 0x40044590, arg)
-        } catch (e: Exception) { println("Could not grab controller: $e") }
+        } catch (e: Exception) { report("Could not grab controller: $e") }
     }
 
     private fun handle(c: List<String>) {
         when (c[0]) {
             "K" -> attempt("Key") { windows[c[1].toInt()]?.let { key(it, c[2].toInt()) } }
             "T" -> attempt("Touch") { windows[c[1].toInt()]?.let { touch(it, c[2].toInt(), c[3].toFloat(), c[4].toFloat()) } }
+            "I" -> attempt("Typing") { windows[c[1].toInt()]?.let { type(it, c[2].toInt()) } }
             "F" -> attempt("Focus") { windows[c[1].toInt()]?.let { focus(it) } }
             "L" -> open(c[1].toInt()) { launch(it, c[2]) }
             "W" -> if (c[1] == "0") refuse(c[2].toInt()) else open(c[1].toInt()) { adopt(it, c[2].toInt()) }
@@ -210,7 +211,20 @@ object Helper {
 
     private fun attempt(what: String, run: () -> Unit) {
         try { run() } catch (e: InterruptedException) { throw e } // the watcher was told to stop
-        catch (e: Exception) { println("$what failed: ${e.cause ?: e}") }
+        catch (e: Exception) { report("$what failed: ${e.cause ?: e}") }
+    }
+
+    private var reported = ""
+    private var reportedAt = 0L
+
+    /** Shows a problem in VR: nobody sees the output of a helper started as root. One that repeats is shown rarely. */
+    @Synchronized private fun report(problem: String) {
+        println(problem)
+        val now = SystemClock.uptimeMillis()
+        if (problem == reported && now - reportedAt < 10_000) return
+        reported = problem
+        reportedAt = now
+        out?.println("S " + problem.replace('\n', ' '))
     }
 
     /** Fills a display. Reports what happened, and that the window is closed if that failed. */
@@ -392,11 +406,27 @@ object Helper {
     private fun key(window: AppWindow, code: Int) {
         val time = SystemClock.uptimeMillis()
         for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
-            val event = KeyEvent(time, time, action, code, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
-            try { target(event, window.display) } catch (e: Exception) { println("Could not target display: $e") }
-            // Before Android 8 the app's container delivers to its own display.
-            if (Build.VERSION.SDK_INT < 26) injectIntoContainer(window, event) else inject(event)
+            send(window, KeyEvent(time, time, action, code, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD))
         }
+    }
+
+    private val characters by lazy { KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD) }
+
+    /** Types a character as the keys that make it, Shift included. Only ASCII is sure to have such keys. */
+    private fun type(window: AppWindow, character: Int) {
+        if (character !in 32..126) return
+        val events = characters.getEvents(charArrayOf(character.toChar()))
+            ?: return report("This phone has no key for ${character.toChar()}")
+        for (event in events) {
+            event.source = InputDevice.SOURCE_KEYBOARD
+            send(window, event)
+        }
+    }
+
+    private fun send(window: AppWindow, event: KeyEvent) {
+        try { target(event, window.display) } catch (e: Exception) { report("Could not target display: $e") }
+        // Before Android 8 the app's container delivers to its own display.
+        if (Build.VERSION.SDK_INT < 26) injectIntoContainer(window, event) else inject(event)
     }
 
     private fun injectIntoContainer(window: AppWindow, event: InputEvent) {

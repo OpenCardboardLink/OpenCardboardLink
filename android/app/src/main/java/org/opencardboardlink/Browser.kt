@@ -247,7 +247,7 @@ class Browser(
             }
             panel.addView(row)
         }
-        for (line in listOf("1234567890", "qwertyuiop", "asdfghjkl@", "zxcvbnm.-/")) row { key ->
+        for (line in LETTER_ROWS) row { key ->
             line.forEach { c ->
                 lateinit var button: Button
                 button = key(c.toString(), 1f) { type(button.text[0]) }

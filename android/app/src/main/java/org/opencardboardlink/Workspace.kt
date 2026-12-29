@@ -14,6 +14,7 @@ private const val TITLE_GAP = 0.01f
 private const val CENTER_Y = 0.12f
 private const val LOWEST = -0.7f // the bottom bar starts below this
 private const val HIGHEST = 1.5f
+private const val LOWEST_POINTER = -1.75f // just below the keyboard
 
 // Centered on yaw 0 and height 0. A window's own position is applied on top.
 val LANDSCAPE_SHAPE = Curved(WORKSPACE_RADIUS, 2.56f, 0f, 1.44f)
@@ -105,7 +106,7 @@ class Cursor {
     private var velocityY = 0f
     val moving get() = velocityX != 0f || velocityY != 0f
 
-    fun set(newYaw: Float, newY: Float) { yaw = wrap(newYaw); y = newY.coerceIn(-1.1f, 2.4f) }
+    fun set(newYaw: Float, newY: Float) { yaw = wrap(newYaw); y = newY.coerceIn(LOWEST_POINTER, 2.4f) }
 
     fun stick(horizontal: Float, vertical: Float) {
         val (x, down) = stickSpeed(horizontal, vertical)
