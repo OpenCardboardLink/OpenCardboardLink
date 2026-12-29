@@ -113,7 +113,8 @@ Opening and controlling other apps needs a privileged helper process.
 adb shell 'p=$(pm path org.opencardboardlink); CLASSPATH=${p#package:} app_process /system/bin org.opencardboardlink.Helper'
 ```
 
-Shizuku's `rish` should be able to run the same command (untested). Restart the helper after updating the app.
+Shizuku's `rish` should be able to run the same command (untested). After an app update, a rooted phone
+replaces the old helper by itself; with ADB, run the command again.
 
 ## Controls
 
@@ -129,9 +130,9 @@ Hold Create + PS until the light bar blinks, then pair over Bluetooth. No setup 
 | Options or PS | Home: switch between app windows and the menu |
 | Triangle | In apps: switch between portrait and landscape |
 | Touchpad | In Settings: move the lens correction slider (not on older phones, see above) |
-| Right stick | Move the pointer (apps, the bar below them, and browser) |
+| Right stick | Move the pointer (menus, apps and browser) |
 | L2 | In apps: hold to move a window |
-| R2 | Select in menus; in apps and browser, tap at the pointer, or hold and move the stick to drag |
+| R2 | Select in menus, at the pointer if it is shown; in apps and browser, tap at the pointer, or hold and move the stick to drag |
 
 In apps, the first R2 pull only shows the pointer. Many apps ignore the D-pad, so use the pointer for those.
 The app pointer needs the helper and does not work on Android 8.0.
@@ -149,6 +150,7 @@ There is no pointer and no motion input.
 | --- | --- |
 | "Helper not connected" | Start the helper; on Android 6 or 7 check that root was granted |
 | App screen stays blank | Close it with the X and open it again; check the helper output |
+| "Old helper running" | Start the helper again, or restart the phone |
 | Taps do nothing | Look for "Touch failed" in the helper output |
 | "Screen permission denied" | Open an app again and accept the prompt |
 | "Allow storage in Android's settings" | Android settings > Apps > OpenCardboardLink > Permissions |

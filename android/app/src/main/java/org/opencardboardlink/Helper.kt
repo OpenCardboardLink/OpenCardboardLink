@@ -38,13 +38,15 @@ object Helper {
     private val moves = ArrayList<Pair<String, Long>>() // recently moved activities and when
 
     @JvmStatic fun main(args: Array<String>) {
-        val server = ServerSocket(PORT, 4, InetAddress.getByName("127.0.0.1"))
+        val apk = File(System.getenv("CLASSPATH") ?: "")
+        val build = buildId(apk.path, apk.lastModified()) // now, before an update can replace the file
+        val server = listen()
         val appUid = Regex("userId=(\\d+)").find(sh("dumpsys package $PKG"))!!.groupValues[1].toInt()
         println("Helper ready")
         while (true) {
             val client = server.accept()
             if (uidOf(client.port) != appUid) { client.close(); continue }
-            out = PrintWriter(client.getOutputStream(), true)
+            out = PrintWriter(client.getOutputStream(), true).apply { println("V $build") } // always the first line
             val scanner = Thread { try { while (true) { scan(); Thread.sleep(2000) } } catch (e: InterruptedException) {} }
             scanner.start()
             val watcher = Thread { try { while (true) { Thread.sleep(300); watch() } } catch (e: InterruptedException) {} }
@@ -61,6 +63,20 @@ object Helper {
             forgetWindows()
             client.close()
         }
+    }
+
+    /** Takes the port, ending a helper that is still running, such as one from before an update. */
+    private fun listen(): ServerSocket {
+        for (process in File("/proc").listFiles().orEmpty()) {
+            val pid = process.name.toIntOrNull() ?: continue
+            val command = try { File(process, "cmdline").readText() } catch (e: IOException) { continue } // it has ended
+            if (pid != Process.myPid() && isHelper(command)) Process.killProcess(pid)
+        }
+        for (attempt in 1..20) {
+            try { return ServerSocket(PORT, 4, InetAddress.getByName("127.0.0.1")) }
+            catch (e: BindException) { Thread.sleep(100) } // the old one is still ending
+        }
+        return ServerSocket(PORT, 4, InetAddress.getByName("127.0.0.1"))
     }
 
     private fun uidOf(clientPort: Int): Int {

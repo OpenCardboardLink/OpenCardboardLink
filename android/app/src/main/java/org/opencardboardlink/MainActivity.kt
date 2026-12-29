@@ -25,6 +25,7 @@ import java.io.File
 import java.io.IOException
 import java.io.PrintWriter
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.text.DateFormat
 import java.util.Date
 import java.util.concurrent.Executors
@@ -429,15 +430,20 @@ class MainActivity : Activity(), SensorEventListener {
                 su.outputStream.close()
                 isRootId(su.inputStream.bufferedReader().readText())
             } catch (e: IOException) { false } // no su: not rooted, the helper can be started over adb
-            if (granted && helper == null) try {
-                Runtime.getRuntime().exec(arrayOf("su", "-c",
-                    "CLASSPATH=$packageCodePath app_process /system/bin ${Helper::class.java.name} >/dev/null 2>&1"))
-            } catch (e: IOException) { runOnUiThread { toast("Helper did not start: ${e.message}") } }
+            if (granted && helper == null) startHelper()
             runOnUiThread {
                 root = if (granted) Root.GRANTED else Root.MISSING
                 if (setup == SetupStep.ROOT && !isDestroyed) render()
             }
         }.start()
+    }
+
+    /** Starts the helper as root. It replaces one that is already running. */
+    private fun startHelper() {
+        try {
+            Runtime.getRuntime().exec(arrayOf("su", "-c",
+                "CLASSPATH=$packageCodePath app_process /system/bin $HELPER >/dev/null 2>&1"))
+        } catch (e: IOException) { runOnUiThread { toast("Helper did not start: ${e.message}"); repaintDock() } }
     }
 
     private fun dock(): List<Tile> {
@@ -585,8 +591,8 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** Moves the stick pointer and follows the gaze. */
     private fun onFrame(seconds: Float) {
-        if (appOpen) moveCursor(seconds)
-        else if (page == Page.BROWSER && browserPointer.moving) {
+        if (page != Page.BROWSER) moveCursor(seconds)
+        else if (browserPointer.moving) {
             browserPointer.move(seconds)
             pointerShown = true
             showPointer()
@@ -617,7 +623,7 @@ class MainActivity : Activity(), SensorEventListener {
         lastAim = look
     }
 
-    /** The app window pointer is shown and roughly in view. One left behind is ignored, so nothing unseen is pressed. */
+    /** The pointer is shown and roughly in view. One left behind is ignored, so nothing unseen is pressed. */
     private fun pointing(): Boolean {
         val look = aim(Pose.forward(renderer.view))
         return pointerShown && abs(wrap(cursor.yaw - look.first)) < 0.7f && abs(cursor.y - look.second) < 1.8f
@@ -725,7 +731,7 @@ class MainActivity : Activity(), SensorEventListener {
     private val canTouch = Build.VERSION.SDK_INT != 26
 
     private fun showPointer() {
-        renderer.pointer = if (appOpen) cursor.direction()
+        renderer.pointer = if (page != Page.BROWSER) cursor.direction()
             else WINDOW_SHAPE.point(browserPointer.x / BROWSER_WIDTH, browserPointer.y / BROWSER_HEIGHT)
     }
 
@@ -750,7 +756,7 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun stickMoved(x: Float, y: Float) {
-        if (appOpen) cursor.stick(x, y) else if (page == Page.BROWSER) browserPointer.stick(x, y)
+        if (page != Page.BROWSER) cursor.stick(x, y) else browserPointer.stick(x, y)
     }
 
     /** R2 touches at the pointer, and holding it while moving drags. A saved R2 binding takes priority. */
@@ -770,10 +776,17 @@ class MainActivity : Activity(), SensorEventListener {
         else press(token) // browser without a pointer: click where you look
     }
 
-    /** Presses what is under the pointer among the app windows. */
+    /** Presses the menu button or app window under the pointer. */
     private fun pressPointer(hold: Boolean) {
         val direction = cursor.direction()
-        tileAt(direction)?.let { return it.run() }
+        val tile = tileAt(direction)
+        if (tile != null) {
+            if (tile.kind == Tile.Kind.SLIDER) WINDOW_SHAPE.hit(direction[0], direction[1], direction[2])?.let {
+                lens.set((it.first * PANEL_WIDTH - tile.trackX) / tile.trackWidth)
+            }
+            return tile.run()
+        }
+        if (!appOpen) return
         val window = windowAt(direction) ?: return
         toFront(window)
         if (!canTouch || window.at.hit(cursor.yaw, cursor.y) == null) return
@@ -970,11 +983,11 @@ class MainActivity : Activity(), SensorEventListener {
         }
         when (action) {
             // With gaze off nothing is highlighted at first: the first press only shows the focus.
-            Action.SELECT -> hover?.run?.invoke() ?: focus(tiles().firstOrNull())
+            Action.SELECT -> if (pointing()) pressPointer(hold = false) else hover?.run?.invoke() ?: focus(tiles().firstOrNull())
             Action.BACK -> if (page != Page.HOME) back()
             Action.HOME -> home()
             Action.ROTATE -> {}
-            else -> move(action)
+            else -> { hidePointer(); move(action) } // back to the highlight
         }
     }
 
@@ -1009,13 +1022,30 @@ class MainActivity : Activity(), SensorEventListener {
         if (setup != null) checkRoot() // even with a helper running, which may lack root
         Thread {
             var askedRoot = false
+            var replaced = false
             while (active && mine == generation) {
                 try {
                     val s = Socket("127.0.0.1", PORT)
                     socket = s
+                    val lines = s.getInputStream().bufferedReader()
+                    // Another build's helper does not understand this one's window commands.
+                    s.soTimeout = 3000
+                    val first = try { lines.readLine() } catch (e: SocketTimeoutException) { null }
+                    s.soTimeout = 0
+                    if (first != "V " + buildId(packageCodePath, File(packageCodePath).lastModified())) {
+                        s.close()
+                        if (!replaced) {
+                            replaced = true
+                            runOnUiThread { toast("Replacing an old helper"); repaintDock() }
+                            startHelper()
+                        } else runOnUiThread { toast("Old helper running: start it again, or restart the phone"); repaintDock() }
+                        Thread.sleep(3000)
+                        continue
+                    }
+                    replaced = false
                     helper = PrintWriter(s.getOutputStream(), true)
                     runOnUiThread { render() }
-                    s.getInputStream().bufferedReader().forEachLine { line ->
+                    lines.forEachLine { line ->
                         runOnUiThread {
                             if (line.startsWith("B ")) press(line.substring(2))
                             else if (line.startsWith("S ")) { toast(line.substring(2)); repaintDock() }
@@ -1219,8 +1249,8 @@ class MainActivity : Activity(), SensorEventListener {
             if (sy != 0) press(if (dualSense) DualSense.token(DualSense.direction(false, sy)!!) else "ay:$sy")
         }
         if (dualSense) {
-            // Without the helper the right stick still drives the browser pointer.
-            if (page == Page.BROWSER) stickMoved(event.getAxisValue(MotionEvent.AXIS_Z), event.getAxisValue(MotionEvent.AXIS_RZ))
+            // Without the helper the right stick still drives the pointer in the menus and browser.
+            stickMoved(event.getAxisValue(MotionEvent.AXIS_Z), event.getAxisValue(MotionEvent.AXIS_RZ))
         }
         return true
     }

@@ -75,6 +75,8 @@ On Android 8 and later the helper does not watch tasks, so new ones open whereve
 ## Helper protocol
 
 A line-based text protocol on `127.0.0.1:38917`. The helper accepts only connections from the app's user ID.
+Its first line names the build it was started from. The helper outlives app updates, so the app replaces one from
+another build.
 
 | Direction | Line | Meaning |
 | --- | --- | --- |
@@ -85,7 +87,8 @@ A line-based text protocol on `127.0.0.1:38917`. The helper accepts only connect
 | | `T <display> <action> <x> <y>` | Touch |
 | | `C <display>` | Close a window |
 | | `Q` | Close all windows, on leaving VR |
-| Helper to app | `B <token>` | Button pressed |
+| Helper to app | `V <build>` | First line: APK path and time |
+| | `B <token>` | Button pressed |
 | | `R <0 or 1>` | R2 released or pressed |
 | | `G <0 or 1>` | L2 released or pressed |
 | | `P <x> <y>` | Right stick position |
