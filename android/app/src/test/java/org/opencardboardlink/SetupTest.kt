@@ -22,6 +22,17 @@ class SetupTest {
         assertFalse(broken in rootMessage(Root.GRANTED, false, 23))
     }
 
+    @Test fun findsRunningHelpersButNotTheirShell() {
+        assertTrue(isHelper("app_process\u0000/system/bin\u0000org.opencardboardlink.Helper\u0000"))
+        assertFalse(isHelper("su\u0000-c\u0000CLASSPATH=/a.apk app_process /system/bin org.opencardboardlink.Helper\u0000"))
+        assertFalse(isHelper("org.opencardboardlink\u0000"))
+    }
+
+    @Test fun anUpdateChangesTheBuild() {
+        assertNotEquals(buildId("/a.apk", 1), buildId("/a.apk", 2))
+        assertNotEquals(buildId("/a-1.apk", 1), buildId("/a-2.apk", 1))
+    }
+
     @Test fun backStopsAtTheFirstStep() {
         assertEquals(SetupStep.CONTROLLER, SetupStep.LAYOUT.previous())
         assertNull(SetupStep.WELCOME.previous())
