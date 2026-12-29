@@ -1,6 +1,7 @@
 package org.opencardboardlink
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class TasksTest {
@@ -29,4 +30,21 @@ class TasksTest {
         assertEquals(emptyList<Int>(), wanted(running + (13 to "recents"), stacks + (0 to listOf(1, 13))))
         assertEquals(emptyList<Int>(), wanted(running + (14 to vr), stacks + (1 to listOf(2, 3, 14))))
     }
+
+    @Test fun findsTheAppThatHasTheKeyboardFocus() {
+        fun focused(line: String) = Tasks.focusedPackage("  mLastFocus=Window{1 u0 a.b/a.b.C}\n  $line\n  mFocusedApp=x")
+        assertEquals("com.app.one", focused("mCurrentFocus=Window{41f0a2c u0 com.app.one/com.app.one.Main}"))
+        assertEquals("com.app", focused("mCurrentFocus=Window{41f0a2c u0 d0 com.app/com.app.Main t12}"))
+        assertNull(focused("mCurrentFocus=null"))
+        assertNull(focused("mCurrentFocus=Window{41f0a2c u0 PopupWindow:3f2}"))
+    }
+
+    @Test fun windowsOnLowerDisplaysAreCoveredAndOnlyOneCoverIsClear() {
+        assertEquals(emptyMap<Int, Cover>(), Tasks.covers(listOf(9, 4, 7), target = 4))
+        assertEquals(mapOf(4 to Cover.CLEAR), Tasks.covers(listOf(9, 4, 7), target = 7))
+        assertEquals(mapOf(4 to Cover.CLEAR, 7 to Cover.OPAQUE), Tasks.covers(listOf(9, 4, 7), target = 9))
+    }
+
+    @Test fun coverNamesAreThoseOfTheActivities() =
+        assertEquals(listOf(ClearCover::class.java.name, OpaqueCover::class.java.name), Cover.values().map { it.activity })
 }

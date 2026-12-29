@@ -27,6 +27,7 @@ object Helper {
         var stack = 0
         var forwarder: Any? = null // IInputForwarder (Android 8.1 and 9)
         var touchStart = 0L
+        var cover: Cover? = null // what lies over the app now, if anything (Android 6 and 7)
         var missing = 0 // scans in a row in which the task was gone
     }
 
@@ -201,7 +202,8 @@ object Helper {
             "K" -> attempt("Key") { windows[c[1].toInt()]?.let { key(it, c[2].toInt()) } }
             "T" -> attempt("Touch") { windows[c[1].toInt()]?.let { touch(it, c[2].toInt(), c[3].toFloat(), c[4].toFloat()) } }
             "I" -> attempt("Typing") { windows[c[1].toInt()]?.let { type(it, c[2].toInt()) } }
-            "F" -> attempt("Focus") { windows[c[1].toInt()]?.let { focus(it) } }
+            "F" -> attempt("Focus") { windows[c[1].toInt()]?.let { if (it.cover == Cover.OPAQUE) direct(it) else focus(it) } }
+            "A" -> attempt("Checking the focus") { windows[c[1].toInt()]?.let { checkFocus(it) } }
             "L" -> open(c[1].toInt()) { launch(it, c[2]) }
             "W" -> if (c[1] == "0") refuse(c[2].toInt()) else open(c[1].toInt()) { adopt(it, c[2].toInt()) }
             "C" -> attempt("Close") { close(c[1].toInt()) }
@@ -237,6 +239,7 @@ object Helper {
     }
 
     private fun forgetWindows() = synchronized(windows) {
+        windows.values.forEach { uncover(it) }
         windows.clear()
         launched.clear()
         offered.clear()
@@ -255,6 +258,7 @@ object Helper {
 
     /** Ends the window's task. The app itself is stopped only if the user opened it and no other window needs it. */
     private fun stop(window: AppWindow) {
+        uncover(window)
         val shared = windows.values.any { it !== window && it.pkg == window.pkg }
         if (!shared && launched.remove(window.pkg)) sh("am force-stop ${quote(window.pkg)}")
         else if (window.task >= 0) call("removeTask", window.task)
@@ -268,6 +272,12 @@ object Helper {
 
     private fun runningTasks() = (call("getTasks", 100, 0) as List<*>)
         .map { it as android.app.ActivityManager.RunningTaskInfo }.filter { it.baseActivity != null }
+
+    /** Task ids by stack id, each from bottom to top. */
+    private fun stackTasks() = (call("getAllStackInfos") as List<*>).associate {
+        val type = it!!.javaClass
+        type.getField("stackId").getInt(it) to (type.getField("taskIds").get(it) as IntArray).toList()
+    }
 
     private fun launch(display: Int, component: String): String {
         val pkg = component.substringBefore('/')
@@ -311,6 +321,69 @@ object Helper {
     }
 
     /**
+     * Makes keys reach a window. Before Android 10 there is one focused window for all displays, and the lowest
+     * display with a window that takes keys has it, whatever [focus] asked for. So before Android 8, windows on
+     * lower displays get a cover. Called before every key, because an app can put itself above its cover.
+     */
+    private fun direct(window: AppWindow) = synchronized(windows) {
+        if (Build.VERSION.SDK_INT >= 26) return@synchronized
+        val wanted = Tasks.covers(windows.keys, window.display)
+        var changed = false
+        if (wanted.isNotEmpty() || windows.values.any { it.cover != null }) {
+            val running = runningTasks().associate { it.id to it.baseActivity!!.className }
+            val stacks = stackTasks()
+            for (other in windows.values) {
+                val want = wanted[other.display]
+                val top = stacks[other.stack].orEmpty().lastOrNull { it in running }
+                if (other.cover == want && (want == null || running[top] == want.activity)) continue
+                uncover(other)
+                if (want != null) cover(other, want)
+                changed = true
+            }
+        }
+        // The app that Android calls focused must be the clear cover, if there is one.
+        focus(windows.values.firstOrNull { it.cover == Cover.CLEAR } ?: window)
+        if (changed) Thread.sleep(300) // the focused window changes a little later
+    }
+
+    private fun cover(window: AppWindow, cover: Cover) {
+        val container = window.container ?: return
+        val intent = Intent().setClassName(PKG, cover.activity)
+        val result = Class.forName("android.app.IActivityContainer").getMethod("startActivity", Intent::class.java)
+            .invoke(container, intent) as Int
+        check(result >= 0) { "Android refused the cover ($result)" }
+        window.cover = cover
+    }
+
+    /** Takes the cover off a window. Left behind, it could end up on the phone's screen. */
+    private fun uncover(window: AppWindow) {
+        if (window.cover == null) return
+        window.cover = null
+        attempt("Uncovering a window") {
+            val tasks = stackTasks()[window.stack].orEmpty()
+            val names = Cover.values().map { it.activity }
+            runningTasks().filter { it.id in tasks && it.baseActivity!!.className in names }.forEach { call("removeTask", it.id) }
+        }
+    }
+
+    /** Points the keys at a window, and warns if that did not work. */
+    private fun checkFocus(window: AppWindow) {
+        direct(window)
+        if (Build.VERSION.SDK_INT >= 29) return
+        var focused: String? = null
+        for (attempt in 1..4) {
+            Thread.sleep(200) // the focus may still be moving here
+            focused = Tasks.focusedPackage(sh("dumpsys window windows"))
+            if (focused == window.pkg) return
+        }
+        out?.println("S " + when (focused) {
+            null -> "No app is taking keys yet: select a text field"
+            PKG -> "VR itself is taking the keys: typing may not work"
+            else -> "Typing may go to $focused instead: close it first"
+        })
+    }
+
+    /**
      * Before Android 8 every new task opens on the phone's screen, over VR, even when an app on another
      * display starts it. Asks for a window for each, and reports windows whose app is gone.
      */
@@ -318,10 +391,7 @@ object Helper {
         synchronized(windows) {
             if (windows.isEmpty()) return@synchronized
             val running = runningTasks().associate { it.id to it.baseActivity!!.packageName }
-            val stacks = (call("getAllStackInfos") as List<*>).associate {
-                val type = it!!.javaClass
-                type.getField("stackId").getInt(it) to (type.getField("taskIds").get(it) as IntArray).toList()
-            }
+            val stacks = stackTasks()
             for (window in windows.values) window.missing = if (window.task in running) 0 else window.missing + 1
             offered.retainAll(running.keys)
             val known = windows.values.map { it.task }.toSet() + offered
@@ -333,6 +403,7 @@ object Helper {
                 else { offered.add(task); out?.println("N $task $pkg") }
             }
             for (window in windows.values.filter { it.missing > 1 }) {
+                uncover(window)
                 windows.remove(window.display)
                 out?.println("X ${window.display}")
                 showVr()
@@ -361,6 +432,7 @@ object Helper {
         moves.add(base.flattenToString() to now)
         val window = AppWindow(display, base.packageName)
         window.task = id
+        windows[display]?.let { uncover(it) }
         createStack(window)
         val intent = baseIntent(id) ?: Intent().setComponent(base)
         call("moveTaskToStack", id, window.stack, true)
@@ -404,6 +476,7 @@ object Helper {
     }
 
     private fun key(window: AppWindow, code: Int) {
+        direct(window)
         val time = SystemClock.uptimeMillis()
         for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
             send(window, KeyEvent(time, time, action, code, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD))
@@ -417,6 +490,7 @@ object Helper {
         if (character !in 32..126) return
         val events = characters.getEvents(charArrayOf(character.toChar()))
             ?: return report("This phone has no key for ${character.toChar()}")
+        direct(window)
         for (event in events) {
             event.source = InputDevice.SOURCE_KEYBOARD
             send(window, event)

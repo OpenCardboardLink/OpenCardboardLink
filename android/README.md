@@ -45,8 +45,10 @@ The bar below you has **Apps, Browser, PC VR** (not built yet), **Settings, Rece
   After a selection, look away before selecting in the same place again.
 - The bar stays below open apps. Apps keep running while a menu is open.
 - A dot marks the center of your view.
-- **Recenter:** the Recenter button, holding volume up, or a tap while looking at nothing.
-- **Volume:** the phone's volume buttons. Volume up acts when you let go.
+- **Recenter:** the Recenter button, pressing the right stick (R3) on a DualSense, or a tap while looking at nothing.
+- **Volume:** L1 and R1 on a DualSense, or the volume buttons in Settings.
+- Nothing needs the phone's own buttons. In menus, they change the volume, and holding volume up recenters. While app
+  windows are shown they go to the app.
 - **Phone Back button:** leaves a menu page.
 - **Settings:** controller setup, gaze select, background, Exit VR and lens correction.
 
@@ -107,7 +109,7 @@ Open an app, press Home, and open another: they stand side by side, up to six.
 ### Keyboard
 
 Select a text field in the app first, then open the keyboard. It takes the place of the bottom bar and types into the
-window in front (blue title). To type in another window, press it or its keyboard button.
+window in front (blue title). To type in another window, select it: the keyboard follows.
 
 - **Press keys** with the pointer and R2 or Cross, by moving the highlight with the D-pad or stick and pressing
   Select, or by looking at a key and tapping the screen.
@@ -145,6 +147,8 @@ Hold Create + PS until the light bar blinks, then pair over Bluetooth. No setup 
 | Options or PS | Home: switch between app windows and the menu |
 | Triangle | In apps: switch between portrait and landscape |
 | Square | In apps: open or close the keyboard |
+| Right stick press (R3) | Recenter |
+| L1, R1 | Volume down, up |
 | Touchpad | In Settings: move the lens correction slider (not on older phones, see above) |
 | Right stick | Move the pointer (menus, apps and browser) |
 | L2 | In apps: hold to move a window |
@@ -168,7 +172,7 @@ There is no pointer and no motion input.
 | App screen stays blank | Close it with the X and open it again; read any message above the bottom bar |
 | "Old helper running" | Start the helper again, or restart the phone |
 | Taps or typing do nothing | Look for "Touch failed" or "Typing failed" above the bottom bar or keyboard |
-| The keyboard types nowhere | Select the text field in the app, then type |
+| The keyboard types nowhere, or in another app | Select the text field first. Read the message above the keyboard. If it names another app, close that one |
 | "Screen permission denied" | Open an app again and accept the prompt |
 | "Allow storage in Android's settings" | Android settings > Apps > OpenCardboardLink > Permissions |
 | Menus face the wrong way | Look ahead and recenter |
@@ -183,5 +187,8 @@ There is no pointer and no motion input.
 - A window that opens separately restarts, so it can lose what it had loaded. Files shared to it may not open.
 - On Android 8 and later, an app that closes itself leaves an empty window, and separate windows are not caught.
 - Moving windows needs L2 on a DualSense; other controllers cannot do it yet.
+- On Android 6 and 7, with three or more windows, typing or pressing buttons in a later one hides and pauses some of the
+  earlier ones until you select them. They may stay paused until you use them.
+- On Android 8 and 9, keys may reach only the window opened first. Close the earlier ones to type in a later one.
 - Opening an app force-stops it first. Touch is one finger, so there is no pinch zoom.
 - The sound is an MP3, which may leave a short gap each time it loops.
