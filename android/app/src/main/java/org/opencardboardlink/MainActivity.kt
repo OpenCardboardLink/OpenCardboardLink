@@ -2,12 +2,18 @@ package org.opencardboardlink
 
 import android.Manifest
 import android.app.Activity
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ActivityInfo
 import android.content.pm.FeatureInfo
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Point
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.media.AudioManager
@@ -26,6 +32,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.HandlerThread
 import android.view.*
+import android.widget.FrameLayout
 import java.io.File
 import java.io.IOException
 import java.io.PrintWriter
@@ -40,12 +47,14 @@ import kotlin.math.hypot
 private const val APP_DPI = 240
 private const val TOAST_MILLIS = 5000L
 private const val TILES_PER_PAGE = 15
+private const val ROWS_PER_PAGE = 4
+private const val NOTICE_MILLIS = 10_000L
 // One prompt covers both.
 private val STORAGE = arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
 private const val STORAGE_AT_START = 2
 private const val STORAGE_FOR_PICKER = 3
 
-private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, RESET, BACKGROUND, PICKER, PCVR, BROWSER, APP }
+private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, RESET, BACKGROUND, PICKER, NOTICES, NOTICE, PCVR, BROWSER, APP }
 /** [declared] is whether the manifest says that the app is for VR. */
 private class App(val label: String, val component: String, val declared: Boolean, val icon: () -> Drawable) {
     val pkg get() = component.substringBefore('/')
@@ -69,7 +78,8 @@ class MainActivity : Activity(), SensorEventListener {
     private var projection: MediaProjection? = null
     private var browserSurface: Surface? = null
     private var browser: Browser? = null
-    private var pending: App? = null
+    /** What waits for screen access, each with what to do if that is refused. */
+    private val pending = ArrayList<Pair<() -> Unit, () -> Unit>>()
     private var windows = listOf<AppWindow>() // the last one is in front and gets the keys
     private val cursor = Cursor() // the pointer while app windows are shown
     private val browserPointer = Pointer(BROWSER_WIDTH, BROWSER_HEIGHT)
@@ -85,6 +95,25 @@ class MainActivity : Activity(), SensorEventListener {
     private var menuYaw = 0f // where the menu and browser are, or are gliding to
     private var menuGlide: Glide? = null
     private var rowYaw = 0f // the middle of the app windows, until one is dragged
+
+    // While both services run, the view is in a window above everything that Android draws, instead of in this activity.
+    private lateinit var stage: FrameLayout // the activity's own content, black while the view is elsewhere
+    private var overlay: WindowManager? = null
+    private var overlayOwner: PopupService? = null
+    private var overlayFailed = false
+    private var away = false // the user left for the phone's own screen or a VR app
+    private var stopped = true
+    private var popup: Popup? = null // what the phone shows under VR
+    private var popupPage = 0
+    private var notice: Notice? = null // the one that came up; a popup goes before it
+    private var noticeUntil = 0L
+    private var layout: PopupLayout? = null // of the popup or notification shown
+    private var shownAlert: Any? = null // the popup's id or the notification's key
+    private var backIgnored = 0L // until when
+    private var notices = listOf<Notice>() // on the notifications page
+    private var noticePage = 0
+    private var reading: Notice? = null
+    private val icons = HashMap<String, Drawable>() // by package
 
     private var page = Page.LIBRARY
     private val appOpen get() = page == Page.APP
@@ -166,7 +195,12 @@ class MainActivity : Activity(), SensorEventListener {
         view.setRenderer(renderer)
         // A screen tap is the Cardboard viewer's button: press what you look at, otherwise recenter.
         view.setOnClickListener { if (gazed != null) { dwell.consume(); gazeClick() } else recenter() }
-        setContentView(view)
+        view.setOnTouchListener { _, event -> touchpadMouse(event) } // the activity gets no events for the overlay
+        view.setOnGenericMotionListener { _, event -> touchpadMouse(event) }
+        stage = FrameLayout(this).apply { setBackgroundColor(Color.BLACK); addView(view) }
+        setContentView(stage)
+        PopupService.client = alerts
+        registerReceiver(leaving, IntentFilter(Intent.ACTION_CLOSE_SYSTEM_DIALOGS).apply { addAction(Intent.ACTION_SCREEN_OFF) })
         loadBackdrop()
         if (!settings.getBoolean("setup", false)) setup = SetupStep.WELCOME
         startAmbient()
@@ -179,6 +213,238 @@ class MainActivity : Activity(), SensorEventListener {
         if (intent.getBooleanExtra(RETURNING, false)) return
         if (if (canReadFiles()) canSaveFiles() else asked) askProjection()
         else requestPermissions(STORAGE, STORAGE_AT_START)
+    }
+
+    private val alerts = object : AlertClient {
+        private fun later(run: () -> Unit) = runOnUiThread { if (!isDestroyed) run() }
+        override fun servicesChanged() = later { overlayFailed = false; updateOverlay() }
+        override fun popup(popup: Popup?) = later { showPopup(popup) }
+        override fun launcherShown() = later { if (stopped) leave() }
+        override fun message(text: String) = later { if (overlay != null) { toast(text); repaintDock() } }
+        override fun notice(notice: Notice, comesUp: Boolean) = later { noticed(notice, comesUp) }
+        override fun noticeGone(key: String) = later {
+            if (notice?.key == key) hideNotice()
+            if (page == Page.NOTICES) { refreshNotices(); render() }
+        }
+    }
+
+    /** The phone's Home, recent apps and power buttons. The overlay would otherwise hide what they open. */
+    private val leaving = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF || intent.getStringExtra("reason") in setOf("homekey", "recentapps")) leave()
+        }
+    }
+
+    private fun leave() { away = true; updateOverlay() }
+
+    /**
+     * Puts the view above everything on the phone's screen, or back into the activity. Popups must not be hidden
+     * unless they can be shown in VR, so it needs both services.
+     */
+    private fun updateOverlay() {
+        val service = PopupService.current
+        val wanted = active && !away && !isFinishing && !overlayFailed && service != null && NoticeService.current != null
+        if (overlay != null && (!wanted || service !== overlayOwner)) lower()
+        if (wanted && overlay == null) raise(service!!)
+        watchPopups()
+        if (overlay == null) {
+            showPopup(null)
+            if (stopped) browser?.pause()
+            if (active && stopped && windows.isEmpty()) release()
+        }
+    }
+
+    /** The view gets a new surface and graphics context by this, which the renderer handles like a lost one. */
+    private fun raise(service: PopupService) {
+        val manager = service.getSystemService(Context.WINDOW_SERVICE) as WindowManager // only its own may add the window
+        @Suppress("DEPRECATION")
+        val size = Point().also { windowManager.defaultDisplay.getRealSize(it) }
+        val params = WindowManager.LayoutParams(maxOf(size.x, size.y), minOf(size.x, size.y),
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            // Without the focus, so keys go where they would without it.
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            PixelFormat.TRANSLUCENT) // the view draws behind its window
+        params.gravity = Gravity.TOP or Gravity.LEFT
+        params.screenOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE // also over a portrait app
+        params.title = "OpenCardboardLink"
+        if (Build.VERSION.SDK_INT >= 28)
+            params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        if (Build.VERSION.SDK_INT >= 30) params.fitInsetsTypes = 0
+        stage.removeView(view)
+        try {
+            manager.addView(view, params)
+            overlay = manager
+            overlayOwner = service
+        } catch (e: RuntimeException) {
+            overlayFailed = true
+            stage.addView(view)
+            toast("Popups stay on the phone's screen: ${e.message}")
+            repaintDock()
+        }
+    }
+
+    private fun lower() {
+        val manager = overlay ?: return
+        overlay = null
+        overlayOwner = null
+        try { manager.removeViewImmediate(view) } catch (e: IllegalArgumentException) {} // went with the service
+        stage.addView(view)
+    }
+
+    private fun watchPopups() {
+        val service = PopupService.current ?: return
+        // The helper gives other apps' screens a window on Android 6 and 7, which takes it a moment.
+        val patience = if (Build.VERSION.SDK_INT < 26 && helper != null) 1500L else 400L
+        service.watch(if (overlay == null) null
+            else PopupService.Watch(launchers().toSet(), windows.map { it.pkg }.toSet(), patience))
+    }
+
+    private fun launchers() =
+        packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
+            .filter { it.priority >= 0 } // Android's stand-in during startup belongs to its Settings
+            .map { it.activityInfo.packageName }.distinct()
+
+    private fun showPopup(next: Popup?) {
+        val old = popup
+        if (next != null && overlay == null || next == null && old == null) return
+        popup = next
+        if (next != null && old != null && next.id == old.id && next.card.same(old.card)) return
+        if (next?.id != old?.id) {
+            popupPage = 0
+            releaseTouch()
+            // The browser's own pointer cannot reach a popup, so the stick changes over.
+            if (page == Page.BROWSER) { cursor.stick(0f, 0f); browserPointer.stick(0f, 0f); hidePointer() }
+        }
+        layoutAlert()
+    }
+
+    private fun closePopup() {
+        val closing = popup ?: return
+        backIgnored = SystemClock.uptimeMillis() + 600
+        PopupService.current?.close(closing)
+    }
+
+    private fun noticed(next: Notice, comesUp: Boolean) {
+        val shown = notice
+        if (shown?.key == next.key) { notice = next; layoutAlert() } // the text of a call changes, for example
+        else if (comesUp && overlay != null) {
+            if (shown?.urgent == true && !next.urgent) { toast("${labelOf(next.pkg)}: ${next.title}"); repaintDock() }
+            else { notice = next; noticeUntil = SystemClock.uptimeMillis() + NOTICE_MILLIS; layoutAlert() }
+        }
+        // Others only change on the page when it is opened again, so that a selection is not lost.
+        if (page == Page.NOTICES && notices.none { it.key == next.key }) { refreshNotices(); render() }
+    }
+
+    private fun hideNotice() { notice = null; layoutAlert() }
+
+    /** Lays out and draws the popup, or else the notification that came up. */
+    private fun layoutAlert() {
+        val dialog = popup
+        val card = notice
+        val source: Any? = dialog?.id ?: card?.key
+        val old = layout?.takeIf { source == shownAlert }
+        fun close(run: () -> Unit) = Tile(0f, 0f, 64f, 64f, "Close popup", R.drawable.ic_close, Tile.Kind.ARROW, run = run)
+        // Buttons look up what they do when pressed, as the tiles may be kept while the popup is read again.
+        val next = if (dialog != null) PopupLayout.dialog(
+                Card(dialog.card.lines, dialog.card.choices.mapIndexed { i, choice ->
+                    Choice(choice.label) { popup?.card?.choices?.getOrNull(i)?.run?.invoke() }
+                }), popupPage, { popupPage++; layoutAlert() }, close { closePopup() })
+            else if (card != null) PopupLayout.notice(card.title + "\n" + card.text, noticeChoices(card) { notice }, close { hideNotice() })
+            else null
+        if (source != shownAlert && source != null) placePopup(aim(Pose.forward(renderer.view)).first)
+        shownAlert = source
+        val highlighted = hover?.takeIf { it in layout?.tiles.orEmpty() }
+        layout = next?.keeping(old)
+        if (highlighted != null && highlighted !in layout?.tiles.orEmpty())
+            hover = if (old == null) null else layout?.tiles?.firstOrNull { it.label == highlighted.label }
+        renderer.popupY = if (dialog == null) NOTICE_RAISE else 0f
+        repaintPopup()
+    }
+
+    private fun placePopup(yaw: Float) { renderer.popupYaw = yaw }
+
+    private fun repaintPopup() {
+        val pkg = popup?.pkg ?: notice?.pkg
+        renderer.popup = layout?.let { painter.popup(labelOf(pkg!!), it, hover) }
+    }
+
+    /** Where a direction meets the popup, or null. */
+    private fun hitPopup(direction: FloatArray): Pair<Float, Float>? {
+        val shown = layout ?: return null
+        val (yaw, y) = aim(direction)
+        return POPUP_SHAPE.locate(wrap(yaw - renderer.popupYaw), y / WORKSPACE_RADIUS, renderer.popupY)
+            .takeIf { it.first in 0f..1f && it.second in 0f..1f && shown.covers(it.second) }
+    }
+
+    private fun labelOf(pkg: String) =
+        try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() }
+        catch (e: PackageManager.NameNotFoundException) { pkg }
+
+    private fun iconOf(pkg: String) = icons.getOrPut(pkg) {
+        try { packageManager.getApplicationIcon(pkg) } catch (e: PackageManager.NameNotFoundException) { packageManager.defaultActivityIcon }
+    }
+
+    /** Buttons for a notification. [now] gives its latest version, or null if it is gone. */
+    private fun noticeChoices(of: Notice, now: () -> Notice?) =
+        listOfNotNull(if (of.open == null) null else Choice("Open") { now()?.let { openNotice(it) } }) +
+            of.actions.mapIndexed { i, action -> Choice(action.first) { now()?.let { act(it, i) } } }
+
+    private fun act(on: Notice, index: Int) {
+        val action = on.actions.getOrNull(index) ?: return
+        if (notice === on) hideNotice()
+        sendIntent(action.second)
+        if (page == Page.NOTICE) open(Page.NOTICES)
+    }
+
+    private fun sendIntent(intent: PendingIntent) =
+        try { intent.send(); true } catch (e: PendingIntent.CanceledException) { toast("That is no longer available"); repaintDock(); false }
+
+    /** Opens what a notification is about. The helper gives it a window on Android 6 and 7. */
+    private fun openNotice(from: Notice) {
+        val intent = from.open ?: return
+        if (notice === from) hideNotice()
+        fun follow(): Boolean = sendIntent(intent).also { if (it && from.closesWhenOpened) NoticeService.current?.cancelNotification(from.key) }
+        val app = apps.firstOrNull { it.pkg == from.pkg }
+        // Later versions would open it on the phone's screen, so there the app itself is opened in a window.
+        if (app != null && (Build.VERSION.SDK_INT >= 26 || opensInVr(app))) return launchApp(app)
+        if (Build.VERSION.SDK_INT >= 26) { follow(); return }
+        if (helper == null) { toast("Start the helper first (see README)"); return repaintDock() }
+        withProjection { if (follow()) windows.lastOrNull { it.pkg == from.pkg }?.let { toFront(it); go(Page.APP) } }
+    }
+
+    private fun refreshNotices() { notices = NoticeService.current?.active() ?: emptyList() }
+
+    private fun noticesSpec(): WindowSpec {
+        val on = NoticeService.current != null
+        val pages = pageCount(notices.size, ROWS_PER_PAGE)
+        noticePage = noticePage.coerceIn(0, pages - 1)
+        val rows = notices.drop(noticePage * ROWS_PER_PAGE).take(ROWS_PER_PAGE).mapIndexed { i, item ->
+            Tile(100f, 136f + i * 152f, 1080f, 138f, item.title.ifEmpty { labelOf(item.pkg) }, kind = Tile.Kind.ROW) {
+                reading = item
+                go(Page.NOTICE)
+            }.also { tile ->
+                tile.detail = item.text.replace('\n', ' ')
+                appIcons[tile] = { iconOf(item.pkg) }
+            }
+        }
+        val clear = if (notices.none { it.clearable }) emptyList() else
+            listOf(Tile(530f, 28f, 220f, 72f, "Clear all", kind = Tile.Kind.BUTTON) { NoticeService.current?.cancelAllNotifications() })
+        return WindowSpec("Notifications", if (on) "${notices.size}" else "Off", rows + arrows(noticePage, pages) + clear,
+            heroText = if (!on) "The helper turns this on. Without it, allow it in Android's\nsettings under Notification access." else
+                if (notices.isEmpty()) "No notifications" else "", pages = pages, page = noticePage)
+    }
+
+    private fun noticeSpec(item: Notice): WindowSpec {
+        val choices = noticeChoices(item) { reading }.take(4) + (if (item.clearable)
+            listOf(Choice("Dismiss") { NoticeService.current?.cancelNotification(item.key); open(Page.NOTICES) }) else emptyList()) +
+            Choice("Back") { open(Page.NOTICES) }
+        val pitch = minOf(1200f / choices.size, 314f)
+        val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(item.time))
+        return WindowSpec(labelOf(item.pkg), time, choices.mapIndexed { i, choice ->
+            Tile((PANEL_WIDTH - pitch * choices.size) / 2 + i * pitch + 7f, 680f, pitch - 14f, 80f, choice.label, kind = Tile.Kind.BUTTON, run = choice.run)
+        }, R.drawable.ic_alerts, Alerts.wrap(item.title + "\n" + item.text, 58, 4).joinToString("\n"))
     }
 
     private fun canReadFiles() =
@@ -387,6 +653,7 @@ class MainActivity : Activity(), SensorEventListener {
         bar.set(0f)
         renderer.barYaw = 0f
         placeMenu(0f)
+        placePopup(0f)
         rowYaw = 0f
         arrange(ordered(), center = rowYaw)
     }
@@ -407,7 +674,8 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** Brings the menu or browser and all app windows to above the bar, which is where the user faces. */
     private fun bringWindows() {
-        if (windows.isEmpty() && page == Page.HOME) { toast("No windows are open"); return repaintDock() }
+        placePopup(bar.yaw)
+        if (windows.isEmpty() && page == Page.HOME && layout == null) { toast("No windows are open"); return repaintDock() }
         releaseTouch()
         held = null
         menuYaw = bar.yaw
@@ -443,6 +711,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun open(next: Page) {
         binding = -1
         if (next == Page.LIBRARY || next == Page.VR_APPS) { loadApps(); appPage = 0 }
+        if (next == Page.NOTICES) refreshNotices()
         if (next == Page.BROWSER && !openBrowser()) return render()
         go(next)
     }
@@ -548,15 +817,16 @@ class MainActivity : Activity(), SensorEventListener {
     private fun dock(): List<Tile> {
         val sound = settings.getBoolean("sound", true)
         fun tile(i: Int, label: String, icon: Int, active: Boolean, run: () -> Unit) =
-            Tile(236f + i * 146f, 78f, 140f, 176f, label, icon, Tile.Kind.DOCK, active, run)
+            Tile(236f + i * 129f, 78f, 125f, 176f, label, icon, Tile.Kind.DOCK, active, run)
         val tiles = listOf(
             tile(0, "Apps", R.drawable.ic_apps, page == Page.LIBRARY || page == Page.VR_OPEN || appOpen) { open(Page.LIBRARY) },
             tile(1, "Browser", R.drawable.ic_browser, page == Page.BROWSER) { open(Page.BROWSER) },
             tile(2, "PC VR", R.drawable.ic_pcvr, page == Page.PCVR) { open(Page.PCVR) },
-            tile(3, "Settings", R.drawable.ic_settings, page in setOf(Page.SETTINGS, Page.VR_APPS, Page.RESET, Page.BACKGROUND, Page.PICKER)) { open(Page.SETTINGS) },
-            tile(4, "Bring here", R.drawable.ic_bring, false) { bringWindows() },
-            tile(5, "Recenter", R.drawable.ic_recenter, false) { recenter() },
-            tile(6, if (sound) "Sound on" else "Sound off",
+            tile(3, "Alerts", R.drawable.ic_alerts, page == Page.NOTICES || page == Page.NOTICE) { open(Page.NOTICES) },
+            tile(4, "Settings", R.drawable.ic_settings, page in setOf(Page.SETTINGS, Page.VR_APPS, Page.RESET, Page.BACKGROUND, Page.PICKER)) { open(Page.SETTINGS) },
+            tile(5, "Bring here", R.drawable.ic_bring, false) { bringWindows() },
+            tile(6, "Recenter", R.drawable.ic_recenter, false) { recenter() },
+            tile(7, if (sound) "Sound on" else "Sound off",
                 if (sound) R.drawable.ic_sound_on else R.drawable.ic_sound_off, false) {
                 settings.edit().putBoolean("sound", !sound).apply(); render()
             },
@@ -602,6 +872,8 @@ class MainActivity : Activity(), SensorEventListener {
                 "This clears the controller layout, VR apps and your background.\nOpen apps and downloads are kept.")
             Page.BACKGROUND -> background()
             Page.PICKER -> picker()
+            Page.NOTICES -> noticesSpec()
+            Page.NOTICE -> reading?.let { noticeSpec(it) }
             Page.PCVR -> WindowSpec("PC VR", "Not available yet", listOf(button("Close") { home() }),
                 R.drawable.ic_pcvr, "Streaming from a PC is planned but not built yet.")
             else -> null
@@ -631,7 +903,7 @@ class MainActivity : Activity(), SensorEventListener {
             heroText = if (apps.isEmpty()) "No apps found" else "", pages = pages, page = appPage)
     }
 
-    private fun pageCount(items: Int) = maxOf(1, (items + TILES_PER_PAGE - 1) / TILES_PER_PAGE)
+    private fun pageCount(items: Int, perPage: Int = TILES_PER_PAGE) = maxOf(1, (items + perPage - 1) / perPage)
 
     private fun gridTile(i: Int, label: String, kind: Tile.Kind, icon: Int = 0, active: Boolean = false, run: () -> Unit) =
         Tile(100f + (i % 5) * 218f, 134f + (i / 5) * 206f, 208f, 190f, label, icon, kind, active, run)
@@ -644,13 +916,21 @@ class MainActivity : Activity(), SensorEventListener {
             if (at < pages - 1) arrow(1196f, "Next page", R.drawable.ic_forward, 1) else null)
     }
 
-    /** Turns the page of the app grid or file picker, if there is one that way. */
+    /** Turns the page of the app grid, file picker or notifications, if there is one that way. */
     private fun turnPage(by: Int): Boolean {
-        val picker = page == Page.PICKER
-        val to = (if (picker) filePage else appPage) + by
-        if (to !in 0 until pageCount(if (picker) entries.size else apps.size)) return false
+        val (at, pages) = when (page) {
+            Page.PICKER -> filePage to pageCount(entries.size)
+            Page.NOTICES -> noticePage to pageCount(notices.size, ROWS_PER_PAGE)
+            else -> appPage to pageCount(apps.size)
+        }
+        val to = at + by
+        if (to !in 0 until pages) return false
         val arrow = hover?.takeIf { it.kind == Tile.Kind.ARROW }?.label
-        if (picker) showFiles(to) else { appPage = to; render() }
+        when (page) {
+            Page.PICKER -> showFiles(to)
+            Page.NOTICES -> { noticePage = to; render() }
+            else -> { appPage = to; render() }
+        }
         tiles().firstOrNull { it.label == arrow }?.let { focus(it) } // stay on the arrow to keep turning
         return true
     }
@@ -682,7 +962,7 @@ class MainActivity : Activity(), SensorEventListener {
         if (pass) window.addFlags(flag) else window.clearFlags(flag)
     }
 
-    private fun repaint() { repaintWindow(); repaintDock(); repaintTitles() }
+    private fun repaint() { repaintWindow(); repaintDock(); repaintTitles(); repaintPopup() }
 
     private fun repaintTitles() {
         for (window in windows) window.panel.title = painter.title(window.label, window.buttons, window === windows.last(), hover)
@@ -739,7 +1019,12 @@ class MainActivity : Activity(), SensorEventListener {
 
     private var shownKeys = listOf<Tile>()
 
-    private fun tiles() = keyboard?.keys ?: (windowSpec?.tiles ?: emptyList()) + dockTiles
+    /** What the highlight moves among. A popup comes first, since it also takes the keys from the apps. */
+    private fun tiles() = layout?.takeIf { popup != null }?.tiles
+        ?: keyboard?.keys ?: (windowSpec?.tiles ?: emptyList()) + dockTiles
+
+    /** The stick moves the browser's own pointer. */
+    private val onWeb get() = page == Page.BROWSER && popup == null
 
     private fun focus(tile: Tile?) {
         if (tile === hover) return
@@ -749,6 +1034,7 @@ class MainActivity : Activity(), SensorEventListener {
         if (dockTiles.any { it === tile || it === old }) repaintDock()
         if (keyboard?.keys?.any { it === tile || it === old } == true) repaintKeyboard()
         if (windows.any { w -> w.buttons.any { it === tile || it === old } }) repaintTitles()
+        if (layout?.tiles?.any { it === tile || it === old } == true) repaintPopup()
     }
 
     private fun nextFrame() { Choreographer.getInstance().postFrameCallback(frame) }
@@ -757,7 +1043,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun onFrame(seconds: Float) {
         followView(seconds)
         glideWindows(seconds)
-        if (page != Page.BROWSER) moveCursor(seconds)
+        if (!onWeb) moveCursor(seconds)
         else if (browserPointer.moving) {
             browserPointer.move(seconds)
             pointerShown = true
@@ -769,11 +1055,16 @@ class MainActivity : Activity(), SensorEventListener {
         if (message.isNotEmpty() && SystemClock.uptimeMillis() > messageUntil) { message = ""; repaintDock() }
         else if (now() != minute) repaintDock()
         gaze()
+        if (notice?.urgent == false) {
+            val time = SystemClock.uptimeMillis()
+            val used = popup != null || layout?.tiles.orEmpty().any { it === hover || it === gazed }
+            if (used) noticeUntil = maxOf(noticeUntil, time + 3000) else if (time > noticeUntil) hideNotice()
+        }
     }
 
     /** Moves the bottom bar after the view, and the pointer along with it if it is on the bar. */
     private fun followView(seconds: Float) {
-        val carried = pointerShown && page != Page.BROWSER && held == null && !touching && hitBar(cursor.direction()) != null
+        val carried = pointerShown && !onWeb && held == null && !touching && hitBar(cursor.direction()) != null
         val moved = bar.update(aim(Pose.forward(renderer.view)), seconds)
         if (moved == 0f) return
         renderer.barYaw = bar.yaw
@@ -838,6 +1129,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** The menu button in a direction, or null. */
     private fun tileAt(direction: FloatArray): Tile? {
+        hitPopup(direction)?.let { (u, v) -> return layout?.tileAt(u, v) }
         val keys = keyboard?.keys
         hitBar(direction)?.let { (u, v) ->
             return (keys ?: dockTiles).firstOrNull {
@@ -883,7 +1175,8 @@ class MainActivity : Activity(), SensorEventListener {
         var target: Any? = null
         val tile = tileAt(direction)
         if (windowSpec != null) hitMenu(direction)?.let { gazeX = it.first * PANEL_WIDTH }
-        if (tile == null && page == Page.BROWSER && windowSpec == null && !touching && hitBar(direction) == null) {
+        if (tile == null && page == Page.BROWSER && windowSpec == null && popup == null && !touching &&
+            hitBar(direction) == null && hitPopup(direction) == null) {
             hitMenu(direction)?.let { (u, v) ->
                 val x = u * BROWSER_WIDTH
                 val y = v * BROWSER_HEIGHT
@@ -902,7 +1195,7 @@ class MainActivity : Activity(), SensorEventListener {
         val last = clicked
         if (last != null && tile?.covers(last) != true) clicked = null
         // While a system prompt covers the menus the activity is paused, and gaze must not select behind it.
-        val canDwell = useGaze && clicked == null && (resumed || windows.isNotEmpty())
+        val canDwell = useGaze && clicked == null && (resumed || overlay != null || windows.isNotEmpty())
         if (dwell.update(if (canDwell) target else null, SystemClock.uptimeMillis())) gazeClick()
         renderer.dwell = dwell.progress
     }
@@ -928,14 +1221,15 @@ class MainActivity : Activity(), SensorEventListener {
     private val canTouch = Build.VERSION.SDK_INT != 26
 
     private fun showPointer() {
-        renderer.pointer = if (page != Page.BROWSER) onSurface(cursor.direction())
+        renderer.pointer = if (!onWeb) onSurface(cursor.direction())
             else WINDOW_SHAPE.point(browserPointer.x / BROWSER_WIDTH, browserPointer.y / BROWSER_HEIGHT, renderer.menuYaw)
     }
 
     /** The pointer's direction, moved nearer to lie on the menu or window under it, as wide ones curve toward the viewer. */
     private fun onSurface(direction: FloatArray): FloatArray {
-        if (hitBar(direction) != null) return direction
-        val away = if (!appOpen) { if (hitMenu(direction) == null) return direction else WINDOW_SHAPE.distance(wrap(cursor.yaw - renderer.menuYaw)) }
+        val away = if (hitPopup(direction) != null) POPUP_SHAPE.distance(wrap(cursor.yaw - renderer.popupYaw))
+            else if (hitBar(direction) != null) return direction
+            else if (!appOpen) { if (hitMenu(direction) == null) return direction else WINDOW_SHAPE.distance(wrap(cursor.yaw - renderer.menuYaw)) }
             else windowAt(direction)?.at?.let { it.shape.distance(wrap(cursor.yaw - it.yaw)) } ?: return direction
         return FloatArray(3) { direction[it] * away / WORKSPACE_RADIUS }
     }
@@ -961,7 +1255,7 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun stickMoved(x: Float, y: Float) {
-        if (page != Page.BROWSER) cursor.stick(x, y) else browserPointer.stick(x, y)
+        if (!onWeb) cursor.stick(x, y) else browserPointer.stick(x, y)
     }
 
     /** R2 touches at the pointer, and holding it while moving drags. A saved R2 binding takes priority. */
@@ -969,7 +1263,7 @@ class MainActivity : Activity(), SensorEventListener {
         val token = DualSense.token(DualSense.Button.R2)
         if (!down) releaseTouch(MotionEvent.ACTION_UP)
         else if (binding >= 0 || prefs.contains(token)) press(token)
-        else if (appOpen) {
+        else if (appOpen || popup != null) {
             if (held != null) return
             if (!pointing()) summon() // the first pull only shows where it would touch
             else pressPointer(hold = true)
@@ -991,7 +1285,7 @@ class MainActivity : Activity(), SensorEventListener {
             }
             return tile.run()
         }
-        if (!appOpen) return
+        if (!appOpen || hitPopup(direction) != null) return
         val window = windowAt(direction) ?: return
         toFront(window)
         if (!canTouch || window.at.hit(cursor.yaw, cursor.y) == null) return
@@ -1047,8 +1341,14 @@ class MainActivity : Activity(), SensorEventListener {
         windows.lastOrNull { it.pkg == pkg }?.let { toFront(it); return go(Page.APP) }
         if (helper == null) { toast("Start the helper first (see README)"); return repaintDock() }
         if (windows.size >= MAX_WINDOWS) { toast("Close a window first: $MAX_WINDOWS are open"); return repaintDock() }
-        pending = app
-        if (projection != null) launch() else askProjection()
+        withProjection { launch(app) }
+    }
+
+    /** Runs [run] once this app may show others, which Android asks the user about. */
+    private fun withProjection(failed: () -> Unit = {}, run: () -> Unit) {
+        if (projection != null) return run()
+        pending.add(run to failed)
+        if (pending.size == 1) askProjection() // otherwise the prompt is showing
     }
 
     /** Asked when opening a VR app costs something. */
@@ -1066,51 +1366,54 @@ class MainActivity : Activity(), SensorEventListener {
         val app = opening ?: return
         opening = null
         if (helper != null) {
-            val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-            val homes = packageManager.queryIntentActivities(home, 0)
-                .filter { it.priority >= 0 } // Android's stand-in during startup belongs to its Settings
-                .map { it.activityInfo.packageName }.filter { it != app.pkg }.distinct()
+            val homes = launchers().filter { it != app.pkg }
             // On a DualSense only PS leaves, as games need the other buttons.
             val buttons = prefs.all.filter { it.value == Action.HOME.name && !it.key.startsWith("ds:") }.keys
             send((listOf("O", app.component, homes.joinToString(",").ifEmpty { "-" }) + buttons).joinToString(" "))
             windows.forEach { removeWindow(it) } // the helper has closed their apps
+            leave() // the VR app must be seen
         } else try {
+            leave()
             startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
                 .setComponent(ComponentName.unflattenFromString(app.component))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
-        } catch (e: RuntimeException) { toast("${app.label} did not open: ${e.message}") } // gone, or not open to other apps
+        } catch (e: RuntimeException) { // gone, or not open to other apps
+            toast("${app.label} did not open: ${e.message}")
+            away = false
+            updateOverlay()
+        }
         go(Page.LIBRARY)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (resultCode != RESULT_OK || data == null) { pending = null; toast("Screen permission denied"); return render() }
+        val waiting = pending.toList()
+        pending.clear()
+        if (resultCode != RESULT_OK || data == null) { waiting.forEach { it.second() }; toast("Screen permission denied"); return render() }
         try {
             val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             projection = manager.getMediaProjection(resultCode, data)
-            launch()
-        } catch (e: Exception) { toast("No screen access: ${e.message}"); render() }
+        } catch (e: Exception) { waiting.forEach { it.second() }; toast("No screen access: ${e.message}"); return render() }
+        waiting.forEach { it.first() }
     }
 
-    private fun launch() {
-        val app = pending ?: return
-        pending = null
+    private fun launch(app: App) {
         rowYaw = menuYaw // the menu may have been opened facing another way
         openWindow(app.label, app.component.substringBefore('/')) { id -> send("L $id ${app.component}") }
         go(Page.APP)
     }
 
-    /** An open app started something in a new task. Without a window for it, it would cover VR. */
+    /** Something opened in a new task: from an open app, a notification or a call. Without a window it would cover VR. */
     private fun adopt(task: String, pkg: String) {
-        if (windows.size >= MAX_WINDOWS || projection == null) {
+        if (windows.size >= MAX_WINDOWS) {
             toast("Close a window first: $MAX_WINDOWS are open")
             repaintDock()
             return send("W 0 $task")
         }
-        val label = try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() }
-            catch (e: PackageManager.NameNotFoundException) { pkg }
-        openWindow(label, pkg, failed = { send("W 0 $task") }) { id -> send("W $id $task") }
-        releaseTouch()
-        repaintTitles()
+        withProjection({ send("W 0 $task") }) {
+            openWindow(labelOf(pkg), pkg, failed = { send("W 0 $task") }) { id -> send("W $id $task") }
+            releaseTouch()
+            if (!appOpen && setup == null && binding < 0) go(Page.APP) else repaintTitles() // it asked for attention
+        }
     }
 
     /** Adds a window next to the others. [fill] gets the display id once the display exists. */
@@ -1145,6 +1448,7 @@ class MainActivity : Activity(), SensorEventListener {
         opened = opened + window
         renderer.panels = windows.map { it.panel }
         arrange(ordered(), window.at, aim(Pose.forward(renderer.view)).first, rowYaw)
+        watchPopups()
         view.queueEvent { renderer.attach(panel) }
     }
 
@@ -1159,6 +1463,7 @@ class MainActivity : Activity(), SensorEventListener {
         window.display?.release()
         view.queueEvent { renderer.detach(window.panel) }
         arrange(ordered(), center = rowYaw)
+        watchPopups()
         windows.lastOrNull()?.id?.let { send("F $it") }
         if (windows.isEmpty() && appOpen) go(Page.HOME) else repaintTitles()
     }
@@ -1194,6 +1499,18 @@ class MainActivity : Activity(), SensorEventListener {
         val action = prefs.getString(token, null)?.let { Action.valueOf(it) } ?: preset
             // Unbound R2 selects in the menus and browser.
             ?: (if (token == DualSense.token(DualSense.Button.R2) && !appOpen) Action.SELECT else return)
+        // The popup or notification you look at, unless the pointer is in use.
+        if (action == Action.SELECT && (onWeb || !pointing()) && layout?.tiles.orEmpty().any { it === gazed }) {
+            dwell.consume()
+            return gazeClick()
+        }
+        if (popup != null) when (action) {
+            Action.SELECT -> return if (pointing()) pressPointer(hold = false)
+                else hover?.takeIf { it in tiles() }?.run?.invoke() ?: focus(tiles().firstOrNull())
+            Action.BACK -> return closePopup()
+            Action.UP, Action.DOWN, Action.LEFT, Action.RIGHT -> { hidePointer(); return move(action) }
+            Action.HOME, Action.ROTATE -> {}
+        }
         if (appOpen) {
             if (action == Action.HOME) return open(Page.LIBRARY)
             if (action == Action.SELECT) {
@@ -1259,6 +1576,7 @@ class MainActivity : Activity(), SensorEventListener {
         Page.PICKER -> folderUp()
         Page.BACKGROUND, Page.RESET, Page.VR_APPS -> go(Page.SETTINGS)
         Page.VR_OPEN -> open(Page.LIBRARY)
+        Page.NOTICE -> open(Page.NOTICES)
         else -> home()
     }
 
@@ -1270,7 +1588,7 @@ class MainActivity : Activity(), SensorEventListener {
         // The dock is treated as lying below the window.
         val tiles = tiles()
         val rects = tiles.mapIndexed { i, t ->
-            floatArrayOf(t.x, t.y + if (i < (spec?.tiles?.size ?: 0)) 0 else WINDOW_HEIGHT, t.w, t.h)
+            floatArrayOf(t.x, t.y + if (popup != null || i < (spec?.tiles?.size ?: 0)) 0 else WINDOW_HEIGHT, t.w, t.h)
         }
         val current = tiles.indexOfFirst { it === hover }
         val next = neighbor(rects, current, action)
@@ -1309,7 +1627,7 @@ class MainActivity : Activity(), SensorEventListener {
                     }
                     replaced = false
                     helper = PrintWriter(s.getOutputStream(), true)
-                    runOnUiThread { render() }
+                    runOnUiThread { render(); watchPopups() }
                     lines.forEachLine { line ->
                         runOnUiThread {
                             if (line.startsWith("B ")) press(line.substring(2))
@@ -1319,6 +1637,7 @@ class MainActivity : Activity(), SensorEventListener {
                             else if (line.startsWith("N ")) line.split(" ").let { adopt(it[1], it[2]) }
                             else if (line.startsWith("X ")) windows.firstOrNull { it.id == line.substring(2).toInt() }?.let { removeWindow(it) }
                             else if (line == "U") lens.release()
+                            else if (line == "E") { away = false; updateOverlay() } // the VR app did not open
                             else if (line.startsWith("D ")) swiped(line.substring(2).toFloatOrNull() ?: 0f)
                             else if (line.startsWith("P ")) line.split(" ").let { stickMoved(it[1].toFloat(), it[2].toFloat()) }
                         }
@@ -1328,7 +1647,7 @@ class MainActivity : Activity(), SensorEventListener {
                 }
                 val wasConnected = helper != null
                 helper = null
-                if (wasConnected) runOnUiThread { render() }
+                if (wasConnected) runOnUiThread { render(); watchPopups() }
                 runOnUiThread {
                     lens.release()
                     touching = false
@@ -1349,6 +1668,8 @@ class MainActivity : Activity(), SensorEventListener {
     // With an app open this activity may lose focus or be paused, so work stops in onStop only when idle.
     override fun onStart() {
         super.onStart()
+        stopped = false
+        away = false
         view.onResume()
         if (!active) { active = true; connect() }
         val sensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
@@ -1357,24 +1678,32 @@ class MainActivity : Activity(), SensorEventListener {
         else sensors.registerListener(this, sensor, SensorManager.SENSOR_DELAY_FASTEST, tracking)
         if (page == Page.BROWSER) browser?.resume()
         if (!running) { running = true; lastFrame = 0L; nextFrame() }
+        updateOverlay()
         render()
     }
 
     override fun onResume() {
         super.onResume()
         resumed = true
+        away = false
+        updateOverlay()
         updateAmbient()
     }
 
     override fun onPause() {
         resumed = false
+        if (isFinishing) updateOverlay() // Android may take a while to destroy the activity
         updateAmbient()
         super.onPause()
     }
 
     override fun onStop() {
-        browser?.pause()
-        if (windows.isEmpty()) release()
+        stopped = true
+        // Under the overlay something else is in front, but the user still sees VR.
+        if (overlay == null) {
+            browser?.pause()
+            if (windows.isEmpty()) release()
+        }
         super.onStop()
     }
 
@@ -1390,6 +1719,10 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     override fun onDestroy() {
+        unregisterReceiver(leaving)
+        lower()
+        PopupService.current?.watch(null)
+        if (PopupService.client === alerts) PopupService.client = null
         if (windows.isNotEmpty()) send("Q") // before release, which disconnects the helper
         release()
         browser?.destroy()
@@ -1408,6 +1741,7 @@ class MainActivity : Activity(), SensorEventListener {
     // The phone's own Back button leaves a menu page before it leaves VR.
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (SystemClock.uptimeMillis() < backIgnored) return // meant for a popup that was already gone
         val step = setup
         if (step != null && binding >= 0) cancelBinding()
         else if (step?.previous() != null) showSetup(step.previous()!!)

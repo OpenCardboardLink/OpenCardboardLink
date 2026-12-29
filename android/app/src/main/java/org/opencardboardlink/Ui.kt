@@ -52,7 +52,9 @@ class Tile(
     val label: String, val icon: Int = 0, val kind: Kind = Kind.CARD, var active: Boolean = false,
     val run: () -> Unit,
 ) {
-    enum class Kind { CARD, APP, FILE, DOCK, ARROW, BUTTON, SLIDER, KEY }
+    enum class Kind { CARD, APP, FILE, DOCK, ARROW, BUTTON, SLIDER, KEY, ROW }
+    /** The second line of a row. */
+    var detail = ""
     /** Position of a slider, 0..1. */
     var value = 0f
     /** Left end and length of a slider's track. */

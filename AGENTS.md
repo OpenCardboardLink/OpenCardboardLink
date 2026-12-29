@@ -25,6 +25,8 @@ The sections below describe direction and rules. This one describes what exists.
 - 2D apps in up to six draggable windows, each on its own virtual display, controlled through a privileged helper (root, or ADB on Android 8+).
 - VR apps (detected from the manifest, or chosen in Settings) open full screen; the helper returns on PS or Home.
 - VR keyboard for app windows, which sends ASCII key events through the helper.
+- Popups and notifications: an accessibility service and a notification listener show them in VR, and VR lies in an
+  accessibility overlay above everything else Android draws. The helper turns both on while VR is open.
 - First-run setup in VR: root check, controller question, controller layout. It runs with gaze on, and again after
   Settings > Reset settings.
 - DualSense and Joy-Con input, 3DoF tracking, recentering.
@@ -34,7 +36,7 @@ The sections below describe direction and rules. This one describes what exists.
 restore, startup integration, media projection service (needed to open apps on Android 14+), CI.
 
 **Verified on hardware:** only showing an app and pointer taps with a DualSense on a rooted Galaxy Note 4
-(Android 6.0.1), before the current menus. The current menus, app windows, VR apps, setup, file picker, gaze, browser,
+(Android 6.0.1), before the current menus. The current menus, app windows, VR apps, popups and notifications, setup, file picker, gaze, browser,
 environment, sound and lens correction have not been run on any device.
 
 **Build and test**, from `android/`:
@@ -51,7 +53,7 @@ environment, sound and lens correction have not been run on any device.
 - Gaze navigation is unimportant (maintainer's call). The existing gaze selection is not a requirement for new features.
 - Menus are drawn with Canvas into textures; Android views are used only inside the browser.
 - Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Setup.kt`, `Files.kt`, `Lens.kt`,
-  `Workspace.kt`, `Keyboard.kt`, `Tasks.kt`, `Pointer.kt`, `DualSense.kt`, `DownloadInfo.kt`, `VrApps.kt`) with tests.
+  `Workspace.kt`, `Keyboard.kt`, `Tasks.kt`, `Pointer.kt`, `DualSense.kt`, `DownloadInfo.kt`, `VrApps.kt`, `Alerts.kt`) with tests.
 - Bundled assets `bg.jpg` and `bg.mp3` are CC0. Only add assets that may be redistributed.
 
 ## 2. Product principles

@@ -37,7 +37,7 @@ Setup runs until you finish it once. To run it again, use **Settings > Reset set
 
 ## Menus
 
-The bar below you has **Apps, Browser, PC VR** (not built yet), **Settings, Bring here,
+The bar below you has **Apps, Browser, PC VR** (not built yet), **Alerts, Settings, Bring here,
 Recenter** and **Sound**.
 
 - **The bar follows you:** turn past its side and it glides back in front of you. It rests while you look at or above
@@ -100,6 +100,28 @@ deletes that folder. Android runs the downloads, so they continue when you leave
 builds itself (`blob:` and `data:` links) cannot be saved, and downloaded files cannot be opened from VR yet.
 
 Pages are laid out about 730 CSS pixels wide on every phone. The size is `DPI` in `Browser.kt`: higher is larger.
+
+## Popups and notifications
+
+While VR is open it covers everything Android draws on the phone's screen, and shows it in VR instead:
+
+- **Notifications** come up above the middle of your view for 10 seconds, with their buttons. Calls and alarms stay until they end.
+  Those that Android would show silently, and ongoing ones such as music, are only listed. Do Not Disturb is respected.
+- **Alerts** on the bar lists all notifications, to open, answer or dismiss them.
+- **Dialogs and system prompts** appear as a panel with their text and buttons, such as "App has stopped", a low battery or a permission
+  request. Use the pointer, the D-pad and Select, or gaze. Back or X closes one.
+- **Short messages** (toasts) appear above the bottom bar.
+- **Calls, alarms and apps that open by themselves** get an app window on Android 6 and 7. On later versions they are shown as text and buttons.
+
+Home, recent apps and the power button bring back the phone's normal screen.
+
+The [helper](#helper) turns this on when VR opens and off when it closes. Without the helper, turn on both in Android's settings:
+
+- Accessibility > **OpenCardboardLink popups**
+- Notification access > **OpenCardboardLink notifications**
+
+Turned on by hand they stay on, but do nothing while VR is closed. They read the text of notifications and of what is on the
+phone's screen. It is only shown in VR: nothing is stored or sent. If one of them is off, popups stay on the phone's screen.
 
 ## VR apps
 
@@ -201,11 +223,19 @@ There is no pointer and no motion input.
 | The keyboard types nowhere, or in another app | Select the text field first. Read the message above the keyboard. If it names another app, close that one |
 | "Screen permission denied" | Open an app again and accept the prompt |
 | "Allow storage in Android's settings" | Android settings > Apps > OpenCardboardLink > Permissions |
+| Popups or notifications still cover VR | Check that the helper runs, or turn on both services under [Popups and notifications](#popups-and-notifications) |
 | Menus face the wrong way | Look ahead and recenter, or select **Bring here** |
 
 ## Known limits
 
 - Opening VR apps and returning from them has only been compiled and unit tested, not run on a device.
+- Popups and notifications in VR have only been compiled and unit tested, not run on a device. The way it works was checked against
+  the source of stock Android 6 and 14; Samsung's version may differ.
+- Popups are shown as text and buttons, without pictures. Text cannot be typed into them, and notifications cannot be replied to with text.
+- While a [VR app](#vr-apps) runs, popups and notifications appear over it as usual. So do Android's prompts until the helper has started.
+- On Android 8 and later, **Open** on a notification opens the app itself, not the message.
+- Without the helper, a popup on the phone's screen takes the controller's buttons. Use gaze or tap for it.
+- If the helper is stopped by force, the two services stay on in Android's settings. They do nothing while VR is closed.
 - If Android closes OpenCardboardLink while a VR app runs, opening an app window asks for screen capture again.
 - The menus, file picker, browser, environment, sound and lens correction have only been compiled and unit tested, not run on a device.
 - No viewer profiles. Lens correction assumes each lens is centered on its half of the screen, and does not correct
