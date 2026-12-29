@@ -24,9 +24,12 @@ data class Viewer(
     /** Which part of the phone is at a known place in the viewer. The order is that of Google's format. */
     enum class Alignment { BOTTOM, CENTER, TOP }
 
-    /** False for measurements no phone viewer has. NaN is in no range. */
-    val valid get() = screenToLens in 0.015f..0.15f && betweenLenses in 0.03f..0.1f && trayToLens in 0.005f..0.1f &&
-        fov.size == 4 && fov.all { it in 1f..90f } &&
+    /**
+     * False for measurements no phone viewer has. Web pages can offer viewers, and one that hides the picture or keeps the
+     * eyes from joining it could not be undone from inside the headset. NaN is in no range.
+     */
+    val valid get() = screenToLens in 0.025f..0.15f && betweenLenses in 0.05f..0.08f && trayToLens in 0.005f..0.1f &&
+        fov.size == 4 && fov.all { it in 20f..90f } &&
         distortion.size <= MAX_COEFFICIENTS && distortion.all { it in -10f..10f }
 
     /** For the preferences; [load] reads it. */
@@ -243,7 +246,9 @@ data class ScreenSize(val width: Float, val height: Float) {
  */
 class ViewerOptics private constructor(viewer: Viewer, screen: ScreenSize, strength: Float) {
     /** How far the drawn view reaches from its axis to each side, as positive tangents. */
-    data class View(val left: Float, val right: Float, val bottom: Float, val top: Float)
+    data class View(val left: Float, val right: Float, val bottom: Float, val top: Float) {
+        internal fun within(least: Float, most: Float) = listOf(left, right, bottom, top).all { it in least..most }
+    }
 
     /** Half the distance between the eyes, in meters. */
     val eyeOffset = viewer.betweenLenses / 2
@@ -316,9 +321,26 @@ class ViewerOptics private constructor(viewer: Viewer, screen: ScreenSize, stren
         }
     }
 
+    /** How much of the eye's half of the screen shows a picture, 0 to 1. The rest is black. */
+    private fun filled(): Float {
+        var count = 0
+        for (i in 0 until SAMPLES) for (j in 0 until SAMPLES) {
+            val x = (i + 0.5f) / SAMPLES * (edges.left + edges.right) - edges.left
+            val y = (j + 0.5f) / SAMPLES * (edges.bottom + edges.top) - edges.bottom
+            val r = hypot(x, y)
+            val scale = if (r > 0f) distort(r) / r else 1f
+            if (x * scale in -leftView.left..leftView.right && y * scale in -leftView.bottom..leftView.top) count++
+        }
+        return count.toFloat() / (SAMPLES * SAMPLES)
+    }
+
     companion object {
+        private const val SAMPLES = 16
         private const val BORDER = 0.003f // from the phone's edge to the lit screen, as Cardboard assumes
         private const val MAX_DEGREES = 75f
+        private const val MIN_EDGE = 0.25f // the tangent of 14 degrees; less leaves no view to that side
+        private const val MIN_VIEW = 0.17f // the same after lens correction, which can take a little away
+        private const val MIN_FILLED = 0.2f
         private const val MAX_EDGE = 5f // the tangent of 79 degrees
         private const val MAX_RADIUS = 8f // beyond a corner with both edges at MAX_EDGE
         private const val STEPS = 2048
@@ -326,12 +348,13 @@ class ViewerOptics private constructor(viewer: Viewer, screen: ScreenSize, stren
 
         /**
          * [strength] is the slider: 0 is off, [Lens.DEFAULT] the viewer's own lens. Null if the viewer does not fit
-         * the screen, so that a lens center would lie outside it or its edge be absurdly far to the side.
+         * the screen, so that a lens center would lie outside it or its edge be too near or absurdly far to a side.
          */
         fun of(viewer: Viewer, screen: ScreenSize, strength: Float): ViewerOptics? {
             if (!viewer.valid) return null
             val optics = ViewerOptics(viewer, screen, if (strength.isNaN()) 0f else strength.coerceIn(0f, 1f))
-            return optics.takeIf { with(it.edges) { listOf(left, right, bottom, top).all { edge -> edge in 0.05f..MAX_EDGE } } }
+            return optics.takeIf { it.edges.within(MIN_EDGE, MAX_EDGE) && it.leftView.within(MIN_VIEW, Float.MAX_VALUE) &&
+                it.filled() >= MIN_FILLED }
         }
     }
 }

@@ -1,6 +1,8 @@
 package org.opencardboardlink
 
 import android.app.DownloadManager
+import java.io.IOException
+import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
@@ -82,6 +84,14 @@ fun decodeText(bytes: ByteArray, length: Int): String? {
         .decode(ByteBuffer.wrap(bytes, skip, length - skip), out, false)
     val text = if (result.isError) String(bytes, 0, length, Charsets.ISO_8859_1) else { out.flip(); out.toString() }
     return text.replace("\r\n", "\n").replace('\r', '\n').filter { it == '\n' || it == '\t' || !it.isISOControl() }
+}
+
+/** Where a site redirects a download from [url] to. Throws if that is no web address, or on this phone. */
+fun redirectTarget(url: URL, location: String?): URL {
+    val next = URL(url, location ?: throw IOException("the site did not say where the file is"))
+    if (next.protocol != "http" && next.protocol != "https" || next.host.isNullOrEmpty() || isLoopback(next.host))
+        throw IOException("the site leads to an address that is not allowed")
+    return next
 }
 
 /** Milliseconds as 1:05 or 1:02:03. */

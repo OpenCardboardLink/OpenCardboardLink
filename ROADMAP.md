@@ -28,7 +28,11 @@ Status is **done**, **working**, **paused** (waits for another change to the sam
 | 7 | [Status and comfort](#7-status-and-comfort) | done | 4, 6 |
 | 8 | [Controllers other than DualSense](#8-controllers-other-than-dualsense) | done | 7 |
 | 9 | [Apps on Android 14 and later](#9-apps-on-android-14-and-later) | done | 8 |
-| 10 | [Final review](#10-final-review) | working | all |
+| 10 | [Final review](#10-final-review) | done for steps 0 to 9 | |
+| 11 | [Ad blocker](#11-ad-blocker) | working | |
+| 12 | [Theatre mode](#12-theatre-mode) | working | |
+| 13 | [Joy-Con motion control](#13-joy-con-motion-control) | working, menu part paused | 12 |
+| 14 | [Second review](#14-second-review) | next | 11, 12, 13 |
 
 ### 0. Popups and notifications in VR
 
@@ -89,6 +93,27 @@ This stays rotation only (3DoF).
 - Read through all of the client for errors in lifecycle, cleanup and threads, and fix what is found.
 - Bring the README, client guide, architecture page and AGENTS.md up to date.
 
+### 11. Ad blocker
+
+- The browser does not load ads and trackers, from a list kept in the app so that it works without a server of ours.
+- A button to allow ads on a site that breaks, and the number of blocked requests. On by default.
+
+### 12. Theatre mode
+
+- When a web video goes full screen, the user sits in a dark virtual theatre with the video on its big screen.
+- The lights go down on entering and come up on leaving. Back leaves it.
+- It can be turned off, so that full screen stays a normal panel.
+
+### 13. Joy-Con motion control
+
+- A Joy-Con works as a laser pointer: turn it to point at menus, app windows and the browser.
+- Rotation only (3DoF). It has no position, so the ray starts from a fixed place beside the viewer.
+- Recenter, calibration and drift correction, and a clear fallback to the stick on phones where motion cannot be read.
+
+### 14. Second review
+
+- The same review as step 10 for the steps added since.
+
 ## Working on this at the same time
 
 Several agents work on this. These rules keep their changes from colliding.
@@ -103,15 +128,9 @@ Several agents work on this. These rules keep their changes from colliding.
 
 | Files | Owner now | After that |
 | --- | --- | --- |
-| `MainActivity.kt`, `VrRenderer.kt`, `Ui.kt`, `UiPainter.kt` | 10 | |
-| `Helper.kt`, `Tasks.kt`, `Covers.kt`, `AndroidManifest.xml` | 10 | |
-| `Browser.kt`, `Downloads.kt`, `DownloadInfo.kt`, new `Bookmarks.kt` | 2 | |
-| `Lens.kt`, new `Viewer.kt` | 3 | |
-| `Pose.kt`, new `Tracking.kt` | 4 | 7 |
-| New `Library.kt` | 5 | |
-| New `Session.kt` | 6 | |
-| New `Status.kt` | 7 | |
-| `Controls.kt` | 8 | |
+| `MainActivity.kt`, `VrRenderer.kt`, `Ui.kt`, `UiPainter.kt`, new `Theatre.kt` | 12 | 13 |
+| `Helper.kt`, `Controls.kt`, new `Motion.kt` | 13 | |
+| `Browser.kt`, `Downloads.kt`, `DownloadInfo.kt`, `Bookmarks.kt`, new `AdBlock.kt` | 11 | |
 | `README.md`, `AGENTS.md`, `docs/`, `android/README.md` | Coordinator | |
 | `ROADMAP.md`, `.github/` | Coordinator | |
 
@@ -128,6 +147,9 @@ None of the steps count as confirmed until they were tried on a phone. Android 6
 - [ ] Turning the head feels immediate and does not overshoot or shake
 - [ ] Search, favorites and recent apps
 - [ ] App windows return after a restart
+- [ ] Ads are gone on a few sites, and allowing them on one site works
+- [ ] Full-screen video opens the theatre, and Back leaves it
+- [ ] A Joy-Con points where it is aimed, and recentering it works
 - [ ] 30 minutes of use without overheating
 
 ## After this
@@ -136,7 +158,7 @@ In the order of [AGENTS.md](AGENTS.md#13-milestone-priorities), once the client 
 
 1. Linux server with a USB connection and the OCL Protocol, together with the phone's side of both.
 2. SteamVR virtual headset, then video streaming and decoding on the phone.
-3. Controller motion input.
+3. Motion of the controllers for PC VR.
 4. Windows server.
 5. Research: 6DoF, wireless streaming, OpenXR, Quest apps.
 

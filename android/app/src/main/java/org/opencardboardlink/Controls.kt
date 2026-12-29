@@ -1,6 +1,13 @@
 package org.opencardboardlink
 
-enum class Action { UP, DOWN, LEFT, RIGHT, SELECT, BACK, HOME, ROTATE }
+enum class Action {
+    UP, DOWN, LEFT, RIGHT, SELECT, BACK, HOME, ROTATE;
+    val label get() = name.lowercase().replaceFirstChar { it.uppercase() }
+}
+
+/** Whether a released button or axis, given by its token with or without the value, is that of a press. "" is all. */
+private fun isOf(token: String, name: String) =
+    name.isEmpty() || token.startsWith(name) && (token.length == name.length || token[name.length] == ':')
 
 /** Stick and D-pad tokens from controllers without a preset, such as Joy-Cons. No Android dependencies. */
 object Sticks {
@@ -16,12 +23,83 @@ object Sticks {
         return match.groupValues[1].toInt()
     }
 
+    /** The stick or D-pad that a direction token is from, and whether it is sideways, or null for a button. */
+    fun source(token: String): Pair<String, Boolean>? {
+        if (token.startsWith("ds:")) return when (DualSense.defaultAction(token)) { // its D-pad and stick look the same
+            Action.LEFT, Action.RIGHT -> "ds" to true
+            Action.UP, Action.DOWN -> "ds" to false
+            else -> null
+        }
+        val match = Regex("(?:(.*):3:(\\d+)|(a?)([xy])):-?1").matchEntire(token) ?: return null
+        val (name, axis, stick, letter) = match.destructured
+        if (letter.isNotEmpty()) return stick to (letter == "x")
+        return when (axis) {
+            "0", "1" -> "$name:0" to (axis == "0")
+            "3", "4" -> "$name:3" to (axis == "3")
+            "16", "17" -> "$name:16" to (axis == "16")
+            else -> null
+        }
+    }
+
     /**
      * Whether the right stick of the controller called [name] in tokens may drive the pointer: not before a layout
      * is made, and not if the user chose that stick for something in the [saved] layout, as with a single Joy-Con (R).
      */
     fun drivesPointer(name: String, saved: Set<String>) =
         saved.isNotEmpty() && saved.none { it.startsWith("$name:3:3:") || it.startsWith("$name:3:4:") }
+}
+
+/**
+ * What [LayoutMaker] made of a press. SAME: it belongs to a stick push that already counted. USED: that button has an
+ * action already. NEXT: on to the next action.
+ */
+enum class Made { SAME, USED, NEXT, DONE }
+
+/**
+ * Asks for a button for each action in turn. Nothing is saved before [layout] is complete, so stopping halfway keeps the
+ * layout from before. The actions that the menus need always get a button of their own. Main thread only.
+ */
+class LayoutMaker {
+    private val made = LinkedHashMap<String, Action>()
+    private val pushed = HashMap<String, String>() // the token that counted, by the stick or D-pad that is still held
+    private var repeated = "" // the used button that was pressed last in this step
+    private var step = 0
+    val number get() = step + 1
+    val action get() = Action.values()[step]
+    /** Whether [action] can be left out, by pressing a button that is used already twice. */
+    val optional get() = action !in NEEDED
+    /** By token. */
+    val layout: Map<String, Action> get() = made
+
+    fun press(token: String): Made {
+        if (!hold(token)) return Made.SAME
+        if (token in made) {
+            if (!optional || repeated != token) { repeated = token; return Made.USED }
+        } else made[token] = action
+        repeated = ""
+        if (step == Action.values().size - 1) return Made.DONE
+        step++
+        return Made.NEXT
+    }
+
+    /** Notes a direction as held. False if its stick is held to another side already, as in a push that is not straight. */
+    fun hold(token: String): Boolean {
+        val (stick, sideways) = Sticks.source(token) ?: return true
+        val first = pushed[stick]
+        if (first != null && Sticks.source(first)?.second != sideways) return false
+        pushed[stick] = token
+        return true
+    }
+
+    /** A button or axis was released, as in [Steering.release]. */
+    fun release(name: String) { pushed.values.removeAll { isOf(it, name) } }
+
+    companion object {
+        private val NEEDED = setOf(Action.UP, Action.DOWN, Action.LEFT, Action.RIGHT, Action.SELECT)
+
+        /** Whether a saved layout, given by its actions' names, can reach everything. Older versions saved unfinished ones. */
+        fun usable(saved: Collection<*>) = NEEDED.all { it.name in saved }
+    }
 }
 
 /**
@@ -228,8 +306,5 @@ class Steering {
         const val RAMP = 0.9f // seconds
         const val SHORTEST = 0.05f
         const val LONGEST = 12f // enough to go all the way around
-
-        fun isOf(token: String, name: String) =
-            name.isEmpty() || token.startsWith(name) && (token.length == name.length || token[name.length] == ':')
     }
 }

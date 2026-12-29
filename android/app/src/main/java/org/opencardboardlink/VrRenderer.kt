@@ -338,6 +338,8 @@ class VrRenderer(
     override fun onDrawFrame(gl: GL10?) {
         val open = panels
         for (panel in open) {
+            // It was attached while there was no surface to draw on, so it got no texture.
+            if (panel.frames != null && panel.texture == 0) { panel.frames?.release(); attach(panel) }
             panel.frames?.updateTexImage()
             panel.title?.let { upload(panel.titleSlot, it) }
         }

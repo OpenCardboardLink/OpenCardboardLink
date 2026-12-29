@@ -190,4 +190,65 @@ class ControlsTest {
             assertEquals(Steered.NO, steering.press(end, "k:96"))
         }
     }
+
+    private fun LayoutMaker.pressAll(vararg tokens: String) = tokens.map { token -> press(token).also { release(token) } }
+
+    @Test fun aLayoutNeedsAButtonForEachAction() {
+        val maker = LayoutMaker()
+        assertEquals(List(7) { Made.NEXT } + Made.DONE,
+            maker.pressAll("ay:-1", "ay:1", "ax:-1", "ax:1", "k:96", "k:97", "k:110", "k:100"))
+        assertEquals(Action.values().toList(), maker.layout.values.toList())
+        assertEquals(Action.SELECT, maker.layout["k:96"])
+    }
+
+    @Test fun aSidewaysSlipOfAStickTakesNoStep() {
+        for ((up, right, axis) in listOf(Triple("ay:-1", "ax:1", "ay"), Triple("y:-1", "x:1", "y"), Triple("ds:UP", "ds:RIGHT", "ds:UP"),
+            Triple("Joy-Con_(L):3:1:-1", "Joy-Con_(L):3:0:1", "Joy-Con_(L):3:1"), Triple("P:3:4:-1", "P:3:3:1", "P:3:4"),
+            Triple("P:3:17:-1", "P:3:16:1", "P:3:17"))) {
+            val maker = LayoutMaker()
+            assertEquals(up, Made.NEXT, maker.press(up))
+            assertEquals(up, Made.SAME, maker.press(right))
+            assertEquals(Action.DOWN, maker.action)
+            maker.release(axis)
+            assertEquals(up, Made.NEXT, maker.press(right)) // a push of its own
+            maker.release("") // the controller dropped out
+            assertEquals(up, Made.USED, maker.press(up))
+        }
+    }
+
+    @Test fun otherSticksAndButtonsCountWhileAStickIsHeld() {
+        val maker = LayoutMaker()
+        maker.press("P:3:1:-1")
+        assertEquals(Made.NEXT, maker.press("P:3:3:1")) // the right stick
+        assertEquals(Made.NEXT, maker.press("P:1:304:1"))
+        assertEquals(Made.NEXT, maker.press("Q:3:0:1")) // another controller
+    }
+
+    @Test fun thePushThatStartedTheLayoutDoesNotCount() {
+        val maker = LayoutMaker()
+        assertTrue(maker.hold("ay:1"))
+        assertEquals(Made.SAME, maker.press("ax:1"))
+        assertEquals(Action.UP, maker.action)
+        maker.release("ay")
+        assertEquals(Made.NEXT, maker.press("ay:-1"))
+    }
+
+    @Test fun aUsedButtonKeepsItsActionAndSkipsOnlyWhatIsOptional() {
+        val maker = LayoutMaker()
+        maker.pressAll("x:1", "x:-1", "y:1", "y:-1")
+        assertEquals(listOf(Made.USED, Made.USED, Made.USED), maker.pressAll("x:1", "x:1", "x:1")) // Select is needed
+        assertEquals(Made.NEXT, maker.press("k:96"))
+        assertEquals(Made.USED, maker.press("k:96")) // pressed twice by accident
+        assertEquals(Action.BACK, maker.action)
+        assertEquals(Made.NEXT, maker.press("k:96"))
+        assertEquals(listOf(Made.USED, Made.NEXT, Made.USED, Made.DONE), maker.pressAll("k:96", "k:96", "k:96", "k:96"))
+        assertEquals(setOf(Action.UP, Action.DOWN, Action.LEFT, Action.RIGHT, Action.SELECT), maker.layout.values.toSet())
+        assertEquals(Action.SELECT, maker.layout["k:96"])
+    }
+
+    @Test fun unfinishedSavedLayoutsAreNotUsable() {
+        assertTrue(LayoutMaker.usable(listOf("UP", "DOWN", "LEFT", "RIGHT", "SELECT")))
+        assertFalse(LayoutMaker.usable(listOf("UP", "DOWN", "LEFT", "RIGHT", "BACK", "HOME", "ROTATE")))
+        assertFalse(LayoutMaker.usable(emptyList<String>()))
+    }
 }

@@ -54,6 +54,10 @@ private const val APP_DPI = 240
 private const val TOAST_MILLIS = 5000L
 private const val TILES_PER_PAGE = APPS_PER_PAGE
 private const val ROWS_PER_PAGE = 4
+private const val TRIAL_MILLIS = 10_000L // to keep a viewer that a link described
+private const val SLIDER_MILLIS = 100L // between drawings of a moving slider
+private const val HELPER_WAIT = 10_000 // milliseconds for its first line: it may still be closing the last session
+private const val SILENT_TRIES = 3
 private const val NOTICE_MILLIS = 10_000L
 private const val HEALTH_NANOS = 250_000_000L // between checks of head tracking
 // One prompt covers both.
@@ -64,7 +68,7 @@ private const val STORAGE_FOR_VIEWER = 4
 private const val STATUS_MILLIS = 1000L
 private const val HELPER_PATIENCE = 10_000L // before saying that there is none
 
-private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, RESET, VIEWER, BACKGROUND, PICKER, NOTICES, NOTICE, SESSION, PCVR, BROWSER, APP }
+private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, RESET, VIEWER, VIEWER_TRIAL, BACKGROUND, PICKER, NOTICES, NOTICE, SESSION, PCVR, BROWSER, APP }
 /** [declared] is whether the manifest says that the app is for VR. */
 private class App(val label: String, val component: String, val declared: Boolean, val icon: () -> Drawable) {
     val pkg get() = component.substringBefore('/')
@@ -172,7 +176,8 @@ class MainActivity : Activity(), SensorEventListener {
     private var hover: Tile? = null
     private var message = ""
     private var messageUntil = 0L
-    private var binding = -1 // index of the action being bound, or -1
+    private var making: LayoutMaker? = null // the button layout being made
+    private val binding get() = making != null
     private var setup: SetupStep? = null // the first-run setup step shown, or null when it is done
     private var root = Root.MISSING // main thread only
     private val prefs by lazy { getSharedPreferences("controls", Context.MODE_PRIVATE) }
@@ -187,6 +192,9 @@ class MainActivity : Activity(), SensorEventListener {
 
     private val lens by lazy { Slider(settings.getFloat("lens", Lens.DEFAULT)) }
     private var lensChanged = 0L // when the slider last moved, until that is saved
+    private var sliderDrawn = 0L
+    private var viewerBefore: Viewer? = null // to return to if a viewer from a link is not kept
+    private var trialUntil = 0L // when that happens, or 0
     private var gazeX = 0f // where the gaze meets the window, in panel pixels
 
     private val dwell = Dwell()
@@ -204,7 +212,7 @@ class MainActivity : Activity(), SensorEventListener {
         if (running) {
             onFrame(if (lastFrame == 0L) 0f else ((now - lastFrame) / 1e9f).coerceAtMost(0.1f))
             lastFrame = now
-            nextFrame()
+            if (running) nextFrame()
         }
     }
 
@@ -226,7 +234,6 @@ class MainActivity : Activity(), SensorEventListener {
             hatX = 0; hatY = 0; stickX = 0; stickY = 0
             letGo("")
             stickMoved(0f, 0f)
-            if (steering.moving) drop()
         }
     }
     private val io = Executors.newSingleThreadExecutor()
@@ -234,6 +241,7 @@ class MainActivity : Activity(), SensorEventListener {
     @Volatile private var previewRound = 0 // a new round abandons the previews still being read
     @Volatile private var helper: PrintWriter? = null
     @Volatile private var socket: Socket? = null
+    @Volatile private var reached = false // a helper took the connection, though it may not have answered yet
     @Volatile private var active = false
     @Volatile private var generation = 0
 
@@ -269,6 +277,7 @@ class MainActivity : Activity(), SensorEventListener {
         inputs.registerInputDeviceListener(inputChanges, null)
         registerReceiver(leaving, IntentFilter(Intent.ACTION_CLOSE_SYSTEM_DIALOGS).apply { addAction(Intent.ACTION_SCREEN_OFF) })
         loadBackdrop()
+        if (prefs.all.isNotEmpty() && !LayoutMaker.usable(prefs.all.values)) prefs.edit().clear().apply()
         if (!settings.getBoolean("setup", false)) setup = SetupStep.WELCOME
         startAmbient()
         loadApps()
@@ -277,14 +286,16 @@ class MainActivity : Activity(), SensorEventListener {
         // Answer these before putting the phone in the viewer. Storage is asked for once, for the file picker and downloads.
         // When only reading is allowed, Android adds saving without asking again.
         val asked = settings.getBoolean("askedStorage", false)
-        // Coming back from a VR app, or when the phone starts, it may be in the viewer. Opening an app window asks when it must.
-        if (booted || intent.getBooleanExtra(RETURNING, false)) return
+        // Coming back from a VR app, when the phone starts, or when Android had closed this, it may be in the viewer.
+        // Opening an app window asks when it must.
+        if (booted || savedInstanceState != null || intent.getBooleanExtra(RETURNING, false)) return
         if (if (canReadFiles()) canSaveFiles() else asked) askProjection()
         else requestPermissions(STORAGE, STORAGE_AT_START)
     }
 
+    private fun later(run: () -> Unit) = runOnUiThread { if (!isDestroyed) run() }
+
     private val alerts = object : AlertClient {
-        private fun later(run: () -> Unit) = runOnUiThread { if (!isDestroyed) run() }
         override fun servicesChanged() = later { overlayFailed = false; updateOverlay() }
         override fun popup(popup: Popup?) = later { showPopup(popup) }
         override fun launcherShown() = later { if (stopped) leave() }
@@ -316,7 +327,16 @@ class MainActivity : Activity(), SensorEventListener {
             intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1) == BatteryManager.BATTERY_STATUS_CHARGING)
     }
 
-    private fun leave() { away = true; updateOverlay() }
+    private fun leave() { setAway(true); updateOverlay() }
+
+    /** The helper must know: while VR is not in sight, new tasks belong on the phone's screen. */
+    private fun setAway(now: Boolean) {
+        if (away == now) return
+        away = now
+        tellSight()
+    }
+
+    private fun tellSight() = send(if (away) "V 0" else "V 1")
 
     /**
      * Puts the view above everything on the phone's screen, or back into the activity. Popups must not be hidden
@@ -576,11 +596,11 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** Runs [work] on the file thread, then [done] with its result on the main thread. */
     private fun <T> inBackground(failure: String, work: () -> T, done: (T) -> Unit) {
-        fun report(why: String?) = runOnUiThread { if (!isDestroyed) { toast("$failure: $why"); repaintDock() } }
+        fun report(why: String?) = later { toast("$failure: $why"); repaintDock() }
         files.execute {
             try {
                 val result = work()
-                runOnUiThread { if (!isDestroyed) done(result) }
+                later { done(result) }
             } catch (e: Exception) { report(e.message) } catch (e: OutOfMemoryError) { report("not enough memory") }
         }
     }
@@ -657,6 +677,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** Uses a viewer from now on, or the standard lens for null. */
     private fun useViewer(viewer: Viewer?) {
+        trialUntil = 0L
         val edit = settings.edit()
         if (viewer == null) edit.remove("viewer") else edit.putString("viewer", viewer.save())
         edit.apply()
@@ -664,6 +685,20 @@ class MainActivity : Activity(), SensorEventListener {
         val name = viewer?.name ?: "Standard"
         toast(if (viewer == null || renderer.fits(viewer)) "Viewer: $name" else "$name does not fit this screen: Standard is used")
         render()
+    }
+
+    /** Shows a viewer from a link. It can make the picture unusable, so it is only kept if the user says so in time. */
+    private fun tryViewer(viewer: Viewer) {
+        if (!renderer.fits(viewer)) return useViewer(viewer)
+        if (trialUntil == 0L) viewerBefore = renderer.viewer
+        trialUntil = SystemClock.uptimeMillis() + TRIAL_MILLIS
+        renderer.viewer = viewer
+        go(Page.VIEWER_TRIAL)
+    }
+
+    private fun endTrial(keep: Boolean) {
+        useViewer(if (keep) renderer.viewer else viewerBefore)
+        if (page == Page.VIEWER_TRIAL) open(Page.BROWSER)
     }
 
     /** Uses the viewer that a Cardboard app saved on the phone. */
@@ -836,14 +871,14 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** Closes the menus: shows the app windows if there are any, or else the offer to reopen earlier ones. */
     private fun home() {
-        binding = -1
+        making = null
         if (session.offered != null) loadApps() // some may be back, such as those on an SD card
         go(if (windows.isNotEmpty()) Page.APP else if (page != Page.SESSION && toReopen().isNotEmpty()) Page.SESSION else Page.HOME)
     }
 
     /** A dock button. App windows stay open behind the menus. */
     private fun open(next: Page) {
-        binding = -1
+        making = null
         if (next == Page.LIBRARY || next == Page.VR_APPS) { loadApps(); appPage = 0 }
         if (next == Page.LIBRARY) library.open()
         if (next == Page.NOTICES) refreshNotices()
@@ -854,7 +889,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun openBrowser(): Boolean {
         val surface = browserSurface ?: run { toast("The browser is not ready yet"); return false }
         return try {
-            browser?.resume() ?: run { browser = Browser(this, surface, { toast(it); repaintDock() }, { useViewer(it) }, { switchPointer() }) { closeBrowser() } }
+            browser?.resume() ?: run { browser = Browser(this, surface, { toast(it); repaintDock() }, { tryViewer(it) }, { switchPointer() }) { closeBrowser() } }
             browser?.showPointerOn(steering.pointer)
             true
         } catch (e: RuntimeException) { toast("Browser unavailable: ${e.message}"); false }
@@ -872,7 +907,40 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun showSetup(step: SetupStep) { setup = step; render() }
 
-    private fun startBinding() { prefs.edit().clear().apply(); binding = 0; keyboard = null; faceMenu(); render() }
+    /** Asks for a new button layout. The one from before is used again if this is not finished. */
+    private fun startBinding() {
+        releaseTouch()
+        drop()
+        steering.stop()
+        // A stick that is not bound yet moves no pointer, so its release would be missed.
+        cursor.stick(0f, 0f)
+        browserPointer.stick(0f, 0f)
+        lens.release()
+        making = LayoutMaker()
+        keyboard = null
+        faceMenu()
+        render()
+    }
+
+    /** A press while a layout is made. */
+    private fun bind(maker: LayoutMaker, token: String) {
+        when (maker.press(token)) {
+            Made.SAME -> {}
+            Made.USED -> {
+                toast("That button is already ${maker.layout[token]?.label}" +
+                    if (maker.optional) ". Press it again to go without ${maker.action.label}" else "")
+                repaintDock()
+            }
+            Made.NEXT -> render()
+            Made.DONE -> {
+                val edit = prefs.edit().clear()
+                maker.layout.forEach { (button, action) -> edit.putString(button, action.name) }
+                edit.apply()
+                making = null
+                if (setup != null) finishSetup(true) else render()
+            }
+        }
+    }
 
     /** Returns every setting to its default and starts setup again. Open apps and downloads are kept. */
     private fun resetSettings() {
@@ -883,6 +951,7 @@ class MainActivity : Activity(), SensorEventListener {
         settings.edit().clear().putBoolean("askedStorage", settings.getBoolean("askedStorage", false)).apply()
         lens.set(Lens.DEFAULT)
         renderer.viewer = null
+        trialUntil = 0L
         if (custom.hasImage) { custom.removeImage(); loadBackdrop() }
         if (custom.hasAudio) { custom.removeAudio(); startAmbient() }
         setup = SetupStep.WELCOME
@@ -890,8 +959,8 @@ class MainActivity : Activity(), SensorEventListener {
         checkRoot()
     }
 
-    /** Drops the partial layout, so the controller's next press asks for a new one. */
-    private fun cancelBinding() { prefs.edit().clear().apply(); binding = -1; render() }
+    /** Goes back to the layout from before. If there was none, the controller's next press asks for one again. */
+    private fun cancelBinding() { making = null; render() }
 
     /** Without a controller layout, gaze stays on: it may be the only way to select. */
     private fun finishSetup(layoutMade: Boolean) {
@@ -936,7 +1005,7 @@ class MainActivity : Activity(), SensorEventListener {
                 su.outputStream.close()
                 isRootId(su.inputStream.bufferedReader().readText())
             } catch (e: IOException) { false } // no su: not rooted, the helper can be started over adb
-            if (granted && helper == null) startHelper()
+            if (granted && helper == null && !reached) startHelper()
             runOnUiThread {
                 root = if (granted) Root.GRANTED else Root.MISSING
                 if (setup == SetupStep.ROOT && !isDestroyed) render()
@@ -980,9 +1049,9 @@ class MainActivity : Activity(), SensorEventListener {
         Tile(x, 640f, 300f, 80f, label, kind = Tile.Kind.BUTTON, run = run)
 
     private fun spec(): WindowSpec? {
-        if (binding >= 0) return WindowSpec("Controller setup", "Step ${binding + 1} of ${Action.values().size}",
+        making?.let { maker -> return WindowSpec("Controller setup", "Step ${maker.number} of ${Action.values().size}",
             listOf(button("Cancel") { cancelBinding() }), R.drawable.ic_controller,
-            "Press the button for ${Action.values()[binding].name.lowercase().replaceFirstChar { it.uppercase() }}")
+            "Press the button for ${maker.action.label}") }
         setup?.let { return setupSpec(it) }
         return when (page) {
             Page.LIBRARY -> library()
@@ -1018,6 +1087,10 @@ class MainActivity : Activity(), SensorEventListener {
             ), R.drawable.ic_reload, "Run setup again? This clears the controller layout, viewer,\n" +
                 "background, VR apps, favorites and recent apps.\nOpen apps and downloads are kept.")
             Page.VIEWER -> viewerSpec()
+            Page.VIEWER_TRIAL -> WindowSpec("Keep this viewer?", "Viewer", listOf(
+                button("Keep", 320f) { endTrial(true) },
+                button("Go back", 660f) { endTrial(false) },
+            ), R.drawable.ic_viewer, "${renderer.viewer?.name}\nWithout an answer the viewer from before\nreturns after ${TRIAL_MILLIS / 1000} seconds.")
             Page.BACKGROUND -> background()
             Page.PICKER -> picker()
             Page.NOTICES -> noticesSpec()
@@ -1135,7 +1208,7 @@ class MainActivity : Activity(), SensorEventListener {
         repaint()
         passKeys(appOpen)
         renderer.screen = when {
-            binding >= 0 -> Screen.NONE
+            binding -> Screen.NONE
             page == Page.APP -> Screen.APPS
             page == Page.BROWSER -> Screen.BROWSER
             else -> Screen.NONE
@@ -1262,7 +1335,7 @@ class MainActivity : Activity(), SensorEventListener {
             @Suppress("DEPRECATION")
             online = (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).activeNetworkInfo?.isConnected == true
         }
-        if (statusLine() != shownStatus) repaintDock()
+        if (statusLine() != shownStatus || now() != minute) repaintDock()
     }
 
     private fun statusLine(): StatusLine {
@@ -1298,12 +1371,12 @@ class MainActivity : Activity(), SensorEventListener {
         }
         lens.update(seconds)
         updateLens()
+        if (trialUntil != 0L && SystemClock.uptimeMillis() > trialUntil) endTrial(false)
         checkTracking()
         watchStatus()
         if (session.due(seconds)) session.flush(snapshot())
         if (session.reopening) reopenNext(session.update(seconds, helper != null, canOpenWindows))
         if (message.isNotEmpty() && SystemClock.uptimeMillis() > messageUntil) { message = ""; repaintDock() }
-        else if (now() != minute) repaintDock()
         // The user should not miss these, so they wait until VR is in sight and other messages are gone.
         if (message.isEmpty() && inSight) status.next()?.let { toast(it); repaintDock() }
         gaze()
@@ -1406,8 +1479,14 @@ class MainActivity : Activity(), SensorEventListener {
         if (lens.value != renderer.lens) {
             renderer.lens = lens.value
             lensChanged = time
-            lensTile()?.let { it.value = lens.value; repaintWindow() }
-        } else if (lensChanged != 0L && time - lensChanged > 500) saveLens()
+        }
+        if (lensChanged == 0L) return
+        if (time - sliderDrawn >= SLIDER_MILLIS) lensTile()?.takeIf { it.value != lens.value }?.let {
+            it.value = lens.value
+            sliderDrawn = time
+            repaintWindow()
+        }
+        if (time - lensChanged > 500) saveLens()
     }
 
     private fun saveLens() {
@@ -1447,7 +1526,7 @@ class MainActivity : Activity(), SensorEventListener {
         val last = clicked
         if (last != null && tile?.covers(last) != true) clicked = null
         // While a system prompt covers the menus the activity is paused, and gaze must not select behind it.
-        val canDwell = useGaze && clicked == null && (resumed || overlay != null || windows.isNotEmpty())
+        val canDwell = useGaze && clicked == null && !away && (resumed || overlay != null || windows.isNotEmpty())
         if (dwell.update(if (canDwell) target else null, SystemClock.uptimeMillis())) gazeClick()
         renderer.dwell = dwell.progress
     }
@@ -1513,8 +1592,8 @@ class MainActivity : Activity(), SensorEventListener {
     /** R2 touches at the pointer, and holding it while moving drags. A saved R2 binding takes priority. */
     private fun trigger(down: Boolean) {
         val token = DualSense.token(DualSense.Button.R2)
-        if (!down) releaseTouch(MotionEvent.ACTION_UP)
-        else if (binding >= 0 || prefs.contains(token)) press(token)
+        if (!down) { releaseTouch(MotionEvent.ACTION_UP); letGo(token) }
+        else if (hidden || binding || prefs.contains(token)) press(token)
         else if (appOpen || popup != null || page == Page.BROWSER && pointerShown) pointerDown()
         else press(token) // browser without a pointer: click where you look
     }
@@ -1545,7 +1624,9 @@ class MainActivity : Activity(), SensorEventListener {
     /** A button, D-pad or stick was released: its token without the value, or empty for all of them. */
     private fun letGo(name: String) {
         lens.release()
+        making?.release(name)
         if (steering.release(name)) releaseTouch(MotionEvent.ACTION_UP)
+        if (name.isEmpty() && steering.moving) drop()
     }
 
     /** Presses the menu button or app window under the pointer. */
@@ -1569,8 +1650,12 @@ class MainActivity : Activity(), SensorEventListener {
     /** L2 holds the window under the pointer, or the one you look at. A saved L2 binding takes priority. */
     private fun grip(down: Boolean) {
         val token = DualSense.token(DualSense.Button.L2)
-        if (!down) return drop()
-        if (binding >= 0 || prefs.contains(token) || !appOpen) return press(token)
+        if (!down) {
+            letGo(token)
+            if (!prefs.contains(token)) drop() // else it may have been a direction that moves the window
+            return
+        }
+        if (hidden || binding || prefs.contains(token) || !appOpen) return press(token)
         hold(target() ?: return)
     }
 
@@ -1677,7 +1762,7 @@ class MainActivity : Activity(), SensorEventListener {
             library.opened(app)
         } catch (e: RuntimeException) { // gone, or not open to other apps
             toast("${app.label} did not open: ${e.message}")
-            away = false
+            setAway(false)
             updateOverlay()
         }
         go(Page.LIBRARY)
@@ -1690,9 +1775,30 @@ class MainActivity : Activity(), SensorEventListener {
         if (resultCode != RESULT_OK || data == null) { waiting.forEach { it.second() }; toast("Screen permission denied"); return render() }
         try {
             val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            projection = manager.getMediaProjection(resultCode, data)
+            projection = manager.getMediaProjection(resultCode, data)?.also { watchProjection(it) }
         } catch (e: Exception) { waiting.forEach { it.second() }; toast("No screen access: ${e.message}"); return render() }
         waiting.forEach { it.first() }
+    }
+
+    /** Android ends screen access when another app starts to record or cast. The windows' displays end with it. */
+    private fun watchProjection(watched: MediaProjection) = watched.registerCallback(object : MediaProjection.Callback() {
+        override fun onStop() {
+            if (projection !== watched) return
+            projection = null
+            if (windows.isEmpty()) return
+            toast("Android ended screen access: app windows closed")
+            repaintDock()
+            windows.forEach { window -> window.id?.let { send("C $it") } }
+            loseWindows()
+        }
+    }, null)
+
+    /** Takes out all windows because their apps cannot be shown any more, and offers to open them again. */
+    private fun loseWindows() {
+        val before = snapshot()
+        windows.forEach { removeWindow(it) }
+        session.lost(before)
+        offerAgain()
     }
 
     private fun launch(app: App) {
@@ -1744,14 +1850,15 @@ class MainActivity : Activity(), SensorEventListener {
         if (windows.any { it.pkg == saved.pkg }) return session.opened(saved.pkg)
         if (windows.size >= MAX_WINDOWS) return session.closed(saved.pkg)
         openWindow(labelOf(saved.pkg), saved.pkg, saved.component, saved) { id -> send("L $id ${saved.component}") }
-        if (page == Page.HOME && setup == null && binding < 0) go(Page.APP) else repaintTitles() // the user may be in a menu by now
+        if (page == Page.HOME && setup == null && !binding) go(Page.APP) else repaintTitles() // the user may be in a menu by now
     }
 
     /** Shows the offer to reopen windows, unless the user is busy with something else. */
-    private fun offerAgain() { if (page == Page.HOME && setup == null && binding < 0) home() }
+    private fun offerAgain() { if (page == Page.HOME && setup == null && !binding) home() }
 
     /** Something opened in a new task: from an open app, a notification or a call. Without a window it would cover VR. */
     private fun adopt(task: String, pkg: String) {
+        if (away) return // the user is on the phone's own screen; the helper offers it again if it covers VR later
         if (windows.size >= MAX_WINDOWS) {
             toast("Close a window first: $MAX_WINDOWS are open")
             repaintDock()
@@ -1760,7 +1867,7 @@ class MainActivity : Activity(), SensorEventListener {
         withProjection({ send("W 0 $task") }) {
             openWindow(labelOf(pkg), pkg, "", failed = { send("W 0 $task") }) { id -> send("W $id $task") }
             releaseTouch()
-            if (!appOpen && setup == null && binding < 0) go(Page.APP) else repaintTitles() // it asked for attention
+            if (!appOpen && setup == null && !binding) go(Page.APP) else repaintTitles() // it asked for attention
         }
     }
 
@@ -1774,7 +1881,7 @@ class MainActivity : Activity(), SensorEventListener {
         val panel = AppPanel { surface ->
             runOnUiThread {
                 val existing = window.display
-                if (window !in windows) { surface.release(); if (existing == null) failed() } // closed before it was ready
+                if (isDestroyed || window !in windows) { surface.release(); if (existing == null) failed() } // closed before it was ready
                 else if (existing != null) existing.surface = surface
                 else try {
                     val created = createDisplay(window.panel, surface)
@@ -1833,19 +1940,20 @@ class MainActivity : Activity(), SensorEventListener {
         watchPopups()
         windows.lastOrNull()?.id?.let { send("F $it") }
         if (windows.isEmpty() && appOpen) { go(Page.HOME); offerAgain() } else repaintTitles()
+        if (windows.isEmpty() && away && stopped && overlay == null && active) release() // nothing needs VR now
     }
 
-    private fun send(line: String) { io.execute { helper?.println(line) } }
+    private fun send(line: String) { if (!io.isShutdown) io.execute { helper?.println(line) } }
 
     private fun press(token: String) {
-        if (binding >= 0) {
-            prefs.edit().putString(token, Action.values()[binding].name).apply()
-            binding = if (binding + 1 < Action.values().size) binding + 1 else -1
-            if (binding < 0 && setup != null) return finishSetup(true)
-            return render()
+        if (hidden) { // only the way back works, so that nothing unseen is pressed
+            val bound = prefs.getString(token, null)
+            if (if (bound != null) bound == Action.HOME.name else DualSense.defaultAction(token) == Action.HOME) send("M")
+            return
         }
+        making?.let { return bind(it, token) }
         // A stick moves a focused slider even if only other buttons are bound to Left and Right.
-        if (hover?.kind == Tile.Kind.SLIDER && !prefs.contains(token)) {
+        if (popup == null && hover?.kind == Tile.Kind.SLIDER && !prefs.contains(token)) {
             val sign = Sticks.sideways(token)
             if (sign != 0) return lens.press(sign)
         }
@@ -1854,7 +1962,9 @@ class MainActivity : Activity(), SensorEventListener {
         if (prefs.all.isEmpty() && !token.startsWith("ds:")) {
             if (setup == SetupStep.WELCOME || setup == SetupStep.ROOT) return // the root notice comes first
             if (setup != null) setup = SetupStep.LAYOUT
-            return startBinding()
+            startBinding()
+            making?.hold(token) // the same push must not count for the first action
+            return
         }
         // The phone's own buttons are out of reach in the viewer.
         if (!prefs.contains(token)) when (token) {
@@ -1958,12 +2068,13 @@ class MainActivity : Activity(), SensorEventListener {
         Page.VR_OPEN -> go(Page.LIBRARY)
         Page.LIBRARY -> if (keyboard != null) closeSearch() else if (library.back()) render() else home()
         Page.NOTICE -> open(Page.NOTICES)
+        Page.VIEWER_TRIAL -> endTrial(false)
         else -> home()
     }
 
     /** D-pad focus. Past the side of a grid it turns the page. */
     private fun move(action: Action) {
-        if (hover?.kind == Tile.Kind.SLIDER && (action == Action.LEFT || action == Action.RIGHT))
+        if (popup == null && hover?.kind == Tile.Kind.SLIDER && (action == Action.LEFT || action == Action.RIGHT))
             return lens.press(if (action == Action.LEFT) -1 else 1)
         val tiles = tiles()
         // The dock is treated as lying below the window.
@@ -1984,16 +2095,22 @@ class MainActivity : Activity(), SensorEventListener {
         Thread {
             var askedRoot = false
             var replaced = false
+            var silent = 0
             var connectedAt = 0L
             while (active && mine == generation) {
                 try {
                     val s = Socket("127.0.0.1", PORT)
                     socket = s
+                    reached = true
+                    s.getOutputStream().write("$GREETING\n".toByteArray())
                     val lines = s.getInputStream().bufferedReader()
-                    // Another build's helper does not understand this one's window commands.
-                    s.soTimeout = 3000
+                    s.soTimeout = HELPER_WAIT
                     val first = try { lines.readLine() } catch (e: SocketTimeoutException) { null }
                     s.soTimeout = 0
+                    // A slow helper is left alone. Ending it would leave Android's settings as it changed them.
+                    if (first == null && ++silent < SILENT_TRIES) { s.close(); Thread.sleep(1500); continue }
+                    silent = 0
+                    // Another build's helper does not understand this one's window commands.
                     if (first != "V " + buildId(packageCodePath, File(packageCodePath).lastModified())) {
                         s.close()
                         if (!replaced) {
@@ -2007,9 +2124,9 @@ class MainActivity : Activity(), SensorEventListener {
                     replaced = false
                     connectedAt = SystemClock.uptimeMillis()
                     helper = PrintWriter(s.getOutputStream(), true)
-                    runOnUiThread { render(); watchPopups() }
+                    later { if (away) tellSight(); render(); watchPopups() }
                     lines.forEachLine { line ->
-                        runOnUiThread {
+                        later {
                             if (line.startsWith("B ")) press(line.substring(2))
                             else if (line.startsWith("S ")) { toast(line.substring(2)); repaintDock() }
                             else if (line.startsWith("R ")) trigger(line.substring(2) != "0")
@@ -2019,16 +2136,17 @@ class MainActivity : Activity(), SensorEventListener {
                             else if (line.startsWith("Y ")) windows.firstOrNull { it.id == line.substring(2).toInt() }?.let { session.opened(it.pkg) }
                             else if (line.startsWith("J ")) controllerCount(line)?.let { controllers = it }
                             else if (line == "U" || line.startsWith("U ")) letGo(line.drop(2))
-                            else if (line == "E") { away = false; updateOverlay() } // the VR app did not open
-                            else if (line.startsWith("D ")) swiped(line.substring(2).toFloatOrNull() ?: 0f)
+                            else if (line == "E") { setAway(false); updateOverlay() } // the VR app did not open
+                            else if (line.startsWith("D ")) { if (!hidden) swiped(line.substring(2).toFloatOrNull() ?: 0f) }
                             else if (line.startsWith("P ")) line.split(" ").let {
                                 val name = it.getOrNull(3) // of a controller whose stick the user can bind instead
-                                if (name == null || binding < 0 && Sticks.drivesPointer(name, prefs.all.keys))
+                                if (name == null || !binding && Sticks.drivesPointer(name, prefs.all.keys))
                                     stickMoved(it[1].toFloat(), it[2].toFloat())
                             }
                         }
                     }
                 } catch (e: Exception) {
+                    reached = false
                     // Leaving VR closes the connection too, and must not start another helper.
                     if (!askedRoot && active && mine == generation) { askedRoot = true; runOnUiThread { checkRoot() } }
                 }
@@ -2036,9 +2154,9 @@ class MainActivity : Activity(), SensorEventListener {
                 helper = null
                 // One that ran for a while may be started again. One that keeps failing would ask for root each time.
                 if (wasConnected && SystemClock.uptimeMillis() - connectedAt > 60_000) askedRoot = false
-                if (wasConnected) runOnUiThread { render(); watchPopups() }
-                runOnUiThread {
-                    if (isDestroyed) return@runOnUiThread
+                if (wasConnected) later { render(); watchPopups() }
+                later {
+                    making?.release("")
                     if (mine == generation) controllers = null
                     lens.release()
                     touching = false
@@ -2048,11 +2166,8 @@ class MainActivity : Activity(), SensorEventListener {
                     cursor.stick(0f, 0f)
                     browserPointer.stick(0f, 0f)
                     if (wasConnected && windows.isNotEmpty()) { // nothing can control or close them now
-                        val before = snapshot()
                         status.note(PhoneStatus.Topic.HELPER, "Helper stopped: app windows closed")
-                        windows.forEach { removeWindow(it) }
-                        session.lost(before)
-                        offerAgain()
+                        loseWindows()
                     }
                 }
                 Thread.sleep(1500)
@@ -2064,7 +2179,7 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onStart() {
         super.onStart()
         stopped = false
-        away = false
+        setAway(false)
         view.onResume()
         if (!active) { // else it goes on, as a restart can move the front
             active = true
@@ -2086,7 +2201,7 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onResume() {
         super.onResume()
         resumed = true
-        away = false
+        setAway(false)
         updateOverlay()
         updateAmbient()
     }
@@ -2102,6 +2217,7 @@ class MainActivity : Activity(), SensorEventListener {
     override fun finish() {
         session.end()
         super.finish()
+        updateOverlay() // onPause does this too, but not if an app window has the focus
     }
 
     override fun onStop() {
@@ -2143,7 +2259,7 @@ class MainActivity : Activity(), SensorEventListener {
         ambient?.release()
         ambient = null
         windows.forEach { it.display?.release() }
-        projection?.stop()
+        projection.also { projection = null }?.stop()
         io.shutdown()
         trackingThread.quit()
         previewRound++
@@ -2156,11 +2272,11 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onBackPressed() {
         if (SystemClock.uptimeMillis() < backIgnored) return // meant for a popup that was already gone
         val step = setup
-        if (step != null && binding >= 0) cancelBinding()
+        if (step != null && binding) cancelBinding()
         else if (step?.previous() != null) showSetup(step.previous()!!)
-        else if (step != null || page == Page.HOME && binding < 0) @Suppress("DEPRECATION") super.onBackPressed()
+        else if (step != null || page == Page.HOME && !binding) @Suppress("DEPRECATION") super.onBackPressed()
         else if (page == Page.BROWSER) { if (browser?.back() != true) closeBrowser() }
-        else if (binding >= 0) home()
+        else if (binding) home()
         else if (appOpen && keyboard != null) toggleKeyboard()
         else if (appOpen) open(Page.LIBRARY)
         else back()
@@ -2272,7 +2388,7 @@ class MainActivity : Activity(), SensorEventListener {
         if (sx != stickX) { stickX = sx; turned(true, sx, "ax", dualSense) }
         if (sy != stickY) { stickY = sy; turned(false, sy, "ay", dualSense) }
         // Without the helper the right stick still drives the pointer in the menus and browser.
-        if (pad != null && !rightJoyCon && binding < 0) rightStick(pad, dualSense)?.let { (rightX, rightY) ->
+        if (pad != null && !rightJoyCon && !binding) rightStick(pad, dualSense)?.let { (rightX, rightY) ->
             stickMoved(event.getAxisValue(rightX), event.getAxisValue(rightY))
         }
         return true
@@ -2333,6 +2449,8 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** The view is on the phone's screen. */
     private val inSight get() = !stopped || overlay != null
+    /** The user went to the phone's own screen while app windows are open, so the helper still sends what is pressed. */
+    private val hidden get() = away && stopped
 
     /** Says when head tracking gets worse or better, and tries to bring back sensors that stopped. */
     private fun checkTracking() {

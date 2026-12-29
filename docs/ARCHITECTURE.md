@@ -34,12 +34,12 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `Lens.kt` | Lens correction math and the slider that adjusts it |
 | `Viewer.kt` | Viewer measurements, reading Google's formats, and the view and lens mesh for each eye |
 | `Browser.kt` | WebView, toolbar, keyboard and downloads list on a private virtual display |
-| `Bookmarks.kt` | Bookmarks and history lists, their limits and file format |
-| `Downloads.kt` | Saves browser files with Android's DownloadManager, and shows finished ones with Android's own views |
+| `Bookmarks.kt` | Bookmarks and history lists, their limits and file format, and which web addresses are this phone itself |
+| `Downloads.kt` | Saves browser files with Android's DownloadManager, and shows finished ones with Android's own views. Redirects of downloads with cookies are followed in the app first, as DownloadManager would send the cookies to every site on the way |
 | `DownloadInfo.kt` | Download file names and status text |
 | `Helper.kt` | Privileged process |
 | `DualSense.kt` | DualSense button and axis mapping, shared by both processes |
-| `Controls.kt` | The actions controllers can be bound to, reading of Joy-Cons and gamepads, and the directions as a pointer (`Steering`) |
+| `Controls.kt` | The actions controllers can be bound to, reading of Joy-Cons and gamepads, the directions as a pointer (`Steering`), and making a button layout (`LayoutMaker`) |
 | `Pointer.kt` | Stick-driven pointer in the browser |
 | `Pose.kt` | Sensor rotation to view matrix |
 | `Tracking.kt` | Sensor choice, fusion for phones without a rotation sensor, prediction, tracking quality, and restarting silent sensors |
@@ -83,7 +83,8 @@ Gaze, tap and controllers all end in the same `Tile` callbacks or in a touch at 
 Gaze moves the highlight only while gaze select is on, which first-run setup forces. A tap still selects what is
 under the center dot. After a gaze selection the gaze must leave that spot before it can select again.
 
-- The browser is the app's own window, so touches are dispatched to it directly.
+- The browser is the app's own window, so touches are dispatched to it directly. WebView opens drop-down lists and the text
+  selection toolbar in windows of their own, so each touch goes to the topmost window on the browser's display.
 - Other apps need the helper to inject keys and touches, using hidden Android APIs that differ by version
   (see the comments in `Helper.kt`).
 
@@ -144,6 +145,9 @@ process bring them into VR. The helper adds them to Android's settings while it 
 A popup or notification is one panel in front of the windows (`PopupLayout`). A popup has the highlight until it is gone; a
 notification only reacts to the pointer and the gaze.
 
+After the phone's Home the helper asks for no windows. Tasks opened meanwhile count as old ones, so they get a window only
+if they cover VR.
+
 ### Reopening windows
 
 `SessionKeeper` saves the windows in the `session` preferences one second after the last change. Exit VR empties them, so
@@ -175,7 +179,10 @@ another build.
 
 | Direction | Line | Meaning |
 | --- | --- | --- |
-| App to helper | `L <display> <component>` | Launch an app |
+| App to helper | `H` | First line. The helper closes a connection that starts with anything else, such as a request from a web page in the VR browser, which has the app's user ID too |
+| | `V <0 or 1>` | VR went out of sight, or came back. Meanwhile new tasks stay on the phone's screen |
+| | `M` | Bring VR to the front |
+| | `L <display> <component>` | Launch an app |
 | | `W <display> <task>` | Move a task to a display; display 0 closes the task instead |
 | | `F <display>` | Give a window the keys |
 | | `K <display> <keycode>` | Send a key |
@@ -199,13 +206,17 @@ another build.
 | | `D <x>` | Touchpad swipe, as a fraction of its width |
 | | `S <text>` | Status message or problem to show |
 
+The helper answers only after it has cleaned up the last session, so the app waits 10 seconds and replaces it only after
+three silent tries.
+
 This is separate from the planned OCL Protocol for PC streaming.
 
 ## Lifecycle
 
 While an app is open the activity may be paused or unfocused, so sensors, the helper connection and rendering
 stop only when the activity is stopped with no app open and no [overlay](#popups-and-notifications). Apps keep running behind the menus. Ambient sound
-plays only while the activity is resumed and no app window is shown.
+plays only while the activity is resumed and no app window is shown. If the last app window closes after the phone's Home,
+work stops too. The activity handles configuration changes itself, as being recreated would close all app windows.
 
 ## Tests
 

@@ -77,4 +77,16 @@ class BookmarksTest {
         assertEquals(MAX_HISTORY, read.history.size)
         assertTrue(Pages.decode("").history.isEmpty())
     }
+
+    @Test fun findsAddressesOfTheHelper() {
+        for (host in listOf("127.0.0.1", "127.9.8.7", "localhost", "LOCALHOST.", "a.localhost", "[::1]", "[0:0:0:0:0:0:0:1]", "0.0.0.0",
+            "[::]", "[::ffff:127.0.0.1]", "[::ffff:7f00:1]", "127.1", "2130706433", "0x7f.0.0.1", "0177.0.0.1", "a:b@127.0.0.1"))
+            for (address in listOf("http://$host:$PORT", "https://$host:$PORT/a?b", "ws://$host:0$PORT#c"))
+                assertTrue(address, isHelperAddress(address))
+        for (address in listOf("http://127.0.0.1/", "http://localhost:8080/", "http://128.0.0.1:$PORT/", "http://example.com:$PORT/",
+            "http://localhost.example.com:$PORT/", "http://[::2]:$PORT/", "http://[fe80::1]:$PORT/", "http://127.0.0.1.example:$PORT",
+            "http://example.com/http://127.0.0.1:$PORT/", "http://127.0.0.1@example.com:$PORT/", "", "http://", "http://[::1:$PORT",
+            "about:blank", "http://[::1::]:$PORT/", "http://[1:2]:$PORT/", "http://256.0.0.1.5:$PORT/", "http://127.0.0.256:$PORT/"))
+            assertFalse(address, isHelperAddress(address))
+    }
 }

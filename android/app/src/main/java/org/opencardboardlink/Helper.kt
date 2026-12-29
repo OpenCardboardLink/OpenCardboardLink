@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 const val PORT = 38917
+const val GREETING = "H" // the app's first line
 const val RETURNING = "returning" // in the intent that brings VR back after a VR app
 private const val PKG = "org.opencardboardlink"
 private const val POPUP_SETTING = "enabled_accessibility_services"
@@ -50,6 +51,7 @@ object Helper {
     private val launched = HashSet<String>() // packages the user opened, which closing force-stops
     private var tasksBefore = setOf<Int>()
     private val offered = HashSet<Int>() // new tasks the app was asked to make a window for
+    private var inSight = true // false while the user is on the phone's own screen, where new tasks belong then
     private val moves = ArrayList<Pair<String, Long>>() // recently moved activities and when
 
     @JvmStatic fun main(args: Array<String>) {
@@ -62,9 +64,12 @@ object Helper {
         while (true) {
             val client = server.accept()
             if (uidOf(client.port) != appUid) { client.close(); continue }
+            val lines = client.getInputStream().bufferedReader()
+            if (!greeted(client, lines)) { client.close(); continue }
             vrApp?.let { endVrApp(it) } // the app connects only while it is on the screen
             out = PrintWriter(client.getOutputStream(), true).apply { println("V $build") } // always the first line
             synchronized(controllers) { toldCount = -1 }
+            synchronized(windows) { inSight = true }
             val scanner = Thread { try { while (true) { scan(); Thread.sleep(2000) } } catch (e: InterruptedException) {} }
             scanner.start()
             val watcher = Thread { try { while (true) { Thread.sleep(300); watch() } } catch (e: InterruptedException) {} }
@@ -75,7 +80,7 @@ object Helper {
             val enabler = Thread { attempt("Turning on popups in VR") { enableAlerts() } }
             enabler.start()
             try {
-                client.getInputStream().bufferedReader().forEachLine { handle(it.split(" ")) }
+                lines.forEachLine { handle(it.split(" ")) }
             } catch (e: Exception) { println(e) }
             scanner.interrupt()
             watcher.interrupt()
@@ -89,6 +94,15 @@ object Helper {
             client.close()
         }
     }
+
+    /**
+     * Whether the client's first line is the app's greeting. Web pages in the VR browser have the app's user ID too and
+     * can send requests here, but those start with a line of HTTP.
+     */
+    private fun greeted(client: Socket, lines: BufferedReader): Boolean = try {
+        client.soTimeout = 3000
+        (lines.readLine() == GREETING).also { client.soTimeout = 0 }
+    } catch (e: IOException) { false }
 
     /** Takes the port, ending a helper that is still running, such as one from before an update. */
     private fun listen(): ServerSocket {
@@ -291,6 +305,8 @@ object Helper {
             "W" -> if (c[1] == "0") refuse(c[2].toInt()) else open(c[1].toInt()) { adopt(it, c[2].toInt()) }
             "O" -> attempt("Launch") { openVrApp(c[1], c[2].split(",").toSet(), c.drop(3).toSet()) }
             "C" -> attempt("Close") { close(c[1].toInt()) }
+            "V" -> attempt("Watching windows") { sight(c[1] == "1") }
+            "M" -> sh("am start -n $PKG/.MainActivity")
             "Q" -> attempt("Close") { synchronized(windows) { windows.values.toList().forEach { stop(it) }; forgetWindows() } }
         }
     }
@@ -396,7 +412,7 @@ object Helper {
         showVr()
     }
 
-    private fun showVr() { if (windows.isEmpty()) sh("am start -n $PKG/.MainActivity") }
+    private fun showVr() { if (windows.isEmpty() && inSight) sh("am start -n $PKG/.MainActivity") }
 
     /** Ends the window's task. The app itself is stopped only if the user opened it and no other window needs it. */
     private fun stop(window: AppWindow) {
@@ -542,7 +558,7 @@ object Helper {
                 // A start screen that opened the real one and closed: keep using its window.
                 val old = windows.values.firstOrNull { it.missing > 0 && it.pkg == pkg }
                 if (old != null) attempt("Moving a window") { out?.println("S " + adopt(old.display, task)) }
-                else { offered.add(task); out?.println("N $task $pkg") }
+                else if (inSight) { offered.add(task); out?.println("N $task $pkg") }
             }
             for (window in windows.values.filter { it.missing > 1 }) {
                 uncover(window)
@@ -551,6 +567,16 @@ object Helper {
                 showVr()
             }
         }
+    }
+
+    /** VR went out of sight, such as by the phone's Home, or came back. */
+    private fun sight(now: Boolean) = synchronized(windows) {
+        if (now == inSight) return@synchronized
+        inSight = now
+        if (Build.VERSION.SDK_INT >= 26 || Process.myUid() != 0) return@synchronized
+        // What was opened on the phone's own screen meanwhile stays there, unless it covers VR later.
+        if (now) tasksBefore = tasksBefore + runningTasks().map { it.id }
+        else offered.clear() // the app makes no windows for those now
     }
 
     /** Moves a task from the phone's screen to a display. */

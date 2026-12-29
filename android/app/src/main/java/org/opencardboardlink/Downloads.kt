@@ -28,10 +28,16 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.URL
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 private const val MAX_TEXT = 64 * 1024 // bytes of a text file that are shown
 private const val SKIP_MILLIS = 10_000
+private const val SITE_MILLIS = 10_000 // to wait for a site's answer
+private const val MAX_REDIRECTS = 5
 
 /** A finished download, read and ready for [DownloadView]. */
 sealed class OpenedFile {
@@ -55,6 +61,7 @@ class Downloads(
     private val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
+    private val starter = Executors.newSingleThreadExecutor() // so that a slow site does not hold up the list
     private var closed = false
 
     private val finished = object : BroadcastReceiver() {
@@ -77,20 +84,22 @@ class Downloads(
         else "Saved in Android/data/${context.packageName}/files/Download"
 
     fun start(url: String, name: String, mimeType: String?, userAgent: String?) {
-        val cookies = CookieManager.getInstance().getCookie(url)
-        work {
+        work(starter) {
+            val (address, cookies) = try { signedIn(url, userAgent) } catch (e: IOException) {
+                return@work post { onMessage("$name cannot be downloaded: ${e.message}") }
+            }
             val type = Environment.DIRECTORY_DOWNLOADS
             val shared = public
             @Suppress("DEPRECATION")
             val folder = if (shared) Environment.getExternalStoragePublicDirectory(type) else context.getExternalFilesDir(type)
             val pending = query().filter { !it.finished && !it.failed }.map { it.name }
             val free = uniqueFileName(name) { it in pending || File(folder, it).exists() }
-            val request = DownloadManager.Request(Uri.parse(url))
+            val request = DownloadManager.Request(Uri.parse(address))
                 .setTitle(free)
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             if (mimeType != null) request.setMimeType(mimeType)
             if (userAgent != null) request.addRequestHeader("User-Agent", userAgent)
-            if (cookies != null) request.addRequestHeader("Cookie", cookies) // for files behind a sign-in
+            if (cookies != null) request.addRequestHeader("Cookie", cookies)
             if (shared) {
                 @Suppress("DEPRECATION") request.allowScanningByMediaScanner()
                 request.setDestinationInExternalPublicDir(type, free)
@@ -99,6 +108,32 @@ class Downloads(
             post { onMessage("Downloading $free") }
             list()
         }
+    }
+
+    /**
+     * The address to download from and the cookies to send there, for files behind a sign-in. DownloadManager sends them
+     * to every site it is redirected to as well, so with cookies the redirects are followed here first.
+     */
+    private fun signedIn(url: String, userAgent: String?): Pair<String, String?> {
+        var at = URL(url)
+        if (isLoopback(at.host)) return url to null
+        for (hop in 0..MAX_REDIRECTS) {
+            val cookies = CookieManager.getInstance().getCookie(at.toString())
+            if (hop == 0 && cookies == null) return url to null
+            if (InetAddress.getAllByName(at.host).any { it.isLoopbackAddress || it.isAnyLocalAddress })
+                throw IOException("the site leads to an address that is not allowed")
+            val connection = at.openConnection() as HttpURLConnection
+            try {
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = SITE_MILLIS
+                connection.readTimeout = SITE_MILLIS
+                if (cookies != null) connection.setRequestProperty("Cookie", cookies)
+                if (userAgent != null) connection.setRequestProperty("User-Agent", userAgent)
+                if (connection.responseCode !in setOf(301, 302, 303, 307, 308)) return at.toString() to cookies
+                at = redirectTarget(at, connection.getHeaderField("Location"))
+            } finally { connection.disconnect() }
+        }
+        throw IOException("too many redirects")
     }
 
     /** Cancels a running download, or deletes a finished one and its file. */
@@ -157,6 +192,7 @@ class Downloads(
         closed = true
         context.unregisterReceiver(finished)
         worker.shutdown()
+        starter.shutdown() // what was started still finishes
     }
 
     private fun list() { val all = query(); post { onList(all) } }
@@ -179,9 +215,9 @@ class Downloads(
 
     private fun post(run: () -> Unit) { main.post { if (!closed) run() } }
 
-    private fun work(run: () -> Unit) {
+    private fun work(on: ExecutorService = worker, run: () -> Unit) {
         if (closed) return
-        worker.execute {
+        on.execute {
             // DownloadManager may be disabled, or storage unavailable.
             try { run() } catch (e: RuntimeException) { post { onMessage("Downloads unavailable: ${e.message}") } }
         }

@@ -18,6 +18,7 @@ import android.text.TextUtils
 import android.view.*
 import android.webkit.*
 import android.widget.*
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.Executors
@@ -34,6 +35,26 @@ private const val SAVE_DELAY_MILLIS = 1000L
 // no web page can press its buttons. The page itself keeps the start page in the WebView's back history.
 private const val START_PAGE = "<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width\">" +
     "<title>Start</title></head><body style=\"background:#1c1e23\"></body></html>"
+// The WebView opens nothing for dates and times outside an activity's own window. So while such a field has the focus it
+// is a text field, which takes what is typed in the format that the page expects.
+private const val TYPED_DATES = """(function() {
+    if (window.oclTypedDates) return;
+    window.oclTypedDates = true;
+    var formats = { date: 'YYYY-MM-DD', time: 'HH:MM', month: 'YYYY-MM', week: 'YYYY-W01', 'datetime-local': 'YYYY-MM-DDTHH:MM' };
+    function change(e) {
+        var field = e.target;
+        if (!field || field.tagName !== 'INPUT' || !formats.hasOwnProperty(field.type) || field.disabled || field.readOnly) return;
+        var type = field.type, hint = field.getAttribute('placeholder');
+        field.type = 'text';
+        field.placeholder = formats[type];
+        field.addEventListener('blur', function back() {
+            field.removeEventListener('blur', back);
+            field.type = type;
+            if (hint === null) field.removeAttribute('placeholder'); else field.placeholder = hint;
+        });
+    }
+    document.addEventListener('mousedown', change, true);
+})()"""
 private val SITES = listOf("DuckDuckGo" to "https://duckduckgo.com/", "Wikipedia" to "https://en.wikipedia.org/",
     "YouTube" to "https://m.youtube.com/", "GitHub" to "https://github.com/")
 private val DIM = Color.rgb(170, 174, 184)
@@ -63,6 +84,8 @@ class Browser(
     private var editing: StringBuilder? = null // the address being typed, or null
     private var shift = false
     private var downAt = 0L
+    private var touched: View? = null // the window a held touch began in
+    private var selection: ActionMode? = null // the toolbar for selected text
 
     private val downloads: Downloads
     private lateinit var offer: LinearLayout // asks before a file is downloaded or a viewer is used
@@ -94,6 +117,8 @@ class Browser(
 
     private lateinit var stage: FrameLayout // full-screen video, over everything
     private var leaveStage: WebChromeClient.CustomViewCallback? = null
+    /** Called when a page's video starts to fill the browser, and when it ends. */
+    var onFullScreen: (Boolean) -> Unit = {}
     private val fullScreen get() = stage.visibility == View.VISIBLE
 
     private class Row(val status: TextView, val open: Button, val button: Button)
@@ -103,7 +128,13 @@ class Browser(
         display = manager.createVirtualDisplay("vr-browser", BROWSER_WIDTH, BROWSER_HEIGHT, DPI, surface,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY)!!
         try {
-            presentation = Presentation(activity, display.display, android.R.style.Theme_Material_NoActionBar)
+            presentation = object : Presentation(activity, display.display, android.R.style.Theme_Material_NoActionBar) {
+                override fun onActionModeStarted(mode: ActionMode) { super.onActionModeStarted(mode); selection = mode }
+                override fun onActionModeFinished(mode: ActionMode) {
+                    super.onActionModeFinished(mode)
+                    if (selection === mode) selection = null
+                }
+            }
             // Web video needs this, and a dialog's window does not always get it from the app.
             presentation.window!!.addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
             // Taking focus would steal the controller's key events from the VR activity.
@@ -123,17 +154,81 @@ class Browser(
 
     /** A touch in display pixels. [action] is a MotionEvent action. */
     fun touch(action: Int, x: Float, y: Float) {
-        val now = SystemClock.uptimeMillis()
-        if (action == MotionEvent.ACTION_DOWN) downAt = now
-        val event = MotionEvent.obtain(downAt, now, action, x, y, 0)
-        event.source = InputDevice.SOURCE_TOUCHSCREEN
-        presentation.window?.decorView?.dispatchTouchEvent(event)
-        event.recycle()
+        if (action == MotionEvent.ACTION_DOWN) {
+            downAt = SystemClock.uptimeMillis()
+            touched = press(x, y)
+            return
+        }
+        val view = touched ?: return
+        if (action != MotionEvent.ACTION_MOVE) touched = null
+        if (view.isAttachedToWindow) dispatch(view, action, x, y)
     }
+
+    /** Gives a new touch to the window that Android would give it to, and returns that. */
+    private fun press(x: Float, y: Float): View {
+        val at = IntArray(2)
+        for (popup in popups()) {
+            val flags = flags(popup)
+            if (flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0) continue
+            if (modal(popup)) { dispatch(popup, MotionEvent.ACTION_DOWN, x, y); return popup }
+            popup.getLocationOnScreen(at)
+            val inside = x >= at[0] && y >= at[1] && x < at[0] + popup.width && y < at[1] + popup.height
+            if (inside) { if (dispatch(popup, MotionEvent.ACTION_DOWN, x, y)) return popup } // else its empty part was hit
+            else if (flags and WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH != 0) dispatch(popup, MotionEvent.ACTION_OUTSIDE, x, y)
+        }
+        return presentation.window!!.decorView.also { dispatch(it, MotionEvent.ACTION_DOWN, x, y) }
+    }
+
+    private fun dispatch(view: View, action: Int, x: Float, y: Float): Boolean {
+        val at = IntArray(2).also { view.getLocationOnScreen(it) }
+        val event = MotionEvent.obtain(downAt, SystemClock.uptimeMillis(), action, x - at[0], y - at[1], 0)
+        event.source = InputDevice.SOURCE_TOUCHSCREEN
+        try { return view.dispatchTouchEvent(event) } finally { event.recycle() }
+    }
+
+    /** All windows of this app, kept up to date by Android, or null if it does not tell. */
+    private val appWindows: List<*>? by lazy {
+        try {
+            val global = Class.forName("android.view.WindowManagerGlobal")
+            global.getDeclaredField("mViews").apply { isAccessible = true }.get(global.getMethod("getInstance").invoke(null)) as? List<*>
+        } catch (e: ReflectiveOperationException) { null }
+    }
+
+    /**
+     * What the WebView has opened in windows of their own on the browser's display, the topmost first: the choices of a
+     * drop-down list, handles and the toolbar for selected text. Touches have to be given to them one by one.
+     */
+    private fun popups(): List<View> {
+        val page = presentation.window?.decorView
+        return appWindows.orEmpty().filterIsInstance<View>().filter {
+            it !== page && it.display?.displayId == display.display.displayId && it.isShown && it.layoutParams is WindowManager.LayoutParams
+        }.asReversed()
+    }
+
+    private fun flags(popup: View) = (popup.layoutParams as WindowManager.LayoutParams).flags
+
+    /** Whether it takes all touches, also those beside it. */
+    private fun modal(popup: View) = flags(popup) and
+        (WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL) == 0
+
+    /** Cancels the topmost drop-down list or dialog, as Back does on a phone. False if there is none. */
+    private fun closePopup(): Boolean {
+        val popup = popups().firstOrNull { modal(it) } ?: return false
+        popup.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK))
+        popup.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK))
+        return true
+    }
+
+    private fun listIn(view: View): AbsListView? = view as? AbsListView
+        ?: (view as? ViewGroup)?.let { group -> (0 until group.childCount).firstNotNullOfOrNull { listIn(group.getChildAt(it)) } }
 
     fun showPointerOn(on: Boolean) { pointer.background = rounded(if (on) Color.rgb(70, 76, 92) else Color.TRANSPARENT, 20f) }
 
     fun scroll(screens: Float) {
+        popups().firstOrNull { modal(it) }?.let { popup ->
+            listIn(popup)?.let { it.smoothScrollBy((it.height * screens).toInt(), 200) }
+            return
+        }
         if (fullScreen) return
         if (fileOpen) return fileView.scroll(screens)
         val panel = if (downloadsOpen) downloadsPanel else if (startOpen) startPanel else null
@@ -142,11 +237,13 @@ class Browser(
     }
 
     /**
-     * Goes back one step: leaves full-screen video, hides the keyboard, the question, the opened file or
-     * the downloads list, then page history.
+     * Goes back one step: cancels a drop-down list or text selection, leaves full-screen video, hides the keyboard,
+     * the question, the opened file or the downloads list, then page history.
      * False when there is nothing left.
      */
     fun back(): Boolean {
+        if (closePopup()) return true
+        selection?.let { it.finish(); selection = null; return true }
         if (leaveFullScreen()) return true
         if (keyboard.visibility == View.VISIBLE) { showKeyboard(false); return true }
         if (offer.visibility == View.VISIBLE) { offer.visibility = View.GONE; return true }
@@ -173,6 +270,8 @@ class Browser(
     }
 
     fun destroy() {
+        closePopup() // a window left behind would leak
+        selection?.finish()
         leaveFullScreen()
         closeFile()
         main.removeCallbacks(refreshList)
@@ -256,6 +355,7 @@ class Browser(
         leaveStage = callback
         stage.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         stage.visibility = View.VISIBLE
+        onFullScreen(true)
         onMessage("Full screen: Back returns to the page") // so a page cannot pass itself off as something else
     }
 
@@ -263,6 +363,7 @@ class Browser(
     private fun leaveFullScreen(): Boolean {
         if (!fullScreen) return false
         stage.visibility = View.GONE
+        onFullScreen(false)
         stage.removeAllViews()
         val callback = leaveStage
         leaveStage = null
@@ -286,14 +387,21 @@ class Browser(
             }
             private fun refused(url: String) =
                 !(url.startsWith("http://") || url.startsWith("https://")) || // no intent: or other app links
-                    url.startsWith(START) // only we open the start page
+                    url.startsWith(START) || // only we open the start page
+                    isHelperAddress(url)
+            /** Called on a thread of the WebView, for everything a page loads but not for where that is redirected to. */
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                if (!isHelperAddress(request.url.toString())) null
+                else WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) { leaveFullScreen(); showPage(url) }
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                 if (url != null && !isStart(url) && !isReload && pages.visit(url)) saveSoon()
                 showPage(url)
+                view.evaluateJavascript(TYPED_DATES, null)
             }
             override fun onPageFinished(view: WebView, url: String?) {
                 showPage(view.url)
+                view.evaluateJavascript(TYPED_DATES, null)
                 if (measured) return
                 measured = true // the first page is our start page, so its answer can be trusted
                 view.evaluateJavascript("window.devicePixelRatio") { frame.zoom = pageZoom(it, DPI / 160f) }
@@ -493,6 +601,7 @@ class Browser(
                 letters.forEach { it.text = if (shift) it.text.toString().uppercase() else it.text.toString().lowercase() }
             }
             key("?", 1f) { type('?') }
+            key(":", 1f) { type(':') }
             key("Space", 4f) { type(' ') }
             key("Delete", 1.5f) { delete() }
             key("Go", 1.5f) { enter() }
@@ -521,7 +630,8 @@ class Browser(
     /** Pages can start downloads by themselves, so nothing is saved until the user agrees. */
     private fun offerDownload(url: String, userAgent: String?, disposition: String?, mimeType: String?, length: Long) {
         // Pages can also build files themselves (blob: and data:), which DownloadManager cannot fetch.
-        if (!URLUtil.isHttpUrl(url) && !URLUtil.isHttpsUrl(url)) return onMessage("This kind of download is not supported")
+        if (!URLUtil.isHttpUrl(url) && !URLUtil.isHttpsUrl(url) || isHelperAddress(url))
+            return onMessage("This kind of download is not supported")
         // These say nothing about the file, and would replace a good extension with .bin.
         val type = mimeType?.takeUnless { it.isBlank() || it in listOf("application/octet-stream", "binary/octet-stream",
             "application/force-download", "application/x-download") }

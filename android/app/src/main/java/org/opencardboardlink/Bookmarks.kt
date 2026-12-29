@@ -1,5 +1,7 @@
 package org.opencardboardlink
 
+import java.util.Locale
+
 /** The browser's bookmarks and history without Android dependencies, so they are unit tested. */
 
 const val MAX_BOOKMARKS = 60
@@ -18,6 +20,48 @@ fun siteOf(url: String): String? {
     val start = listOf("https://", "http://").firstOrNull { url.startsWith(it, ignoreCase = true) } ?: return null
     val site = url.substring(start.length).takeWhile { it !in "/?#\\" }
     return site.takeIf { it.isNotEmpty() && '@' !in it }
+}
+
+/** The host and port in a web address, read as browsers do. The port is null if it is not given. */
+private fun hostAndPort(url: String): Pair<String, Int?> {
+    val site = url.substringAfter("://", "").takeWhile { it !in "/?#\\" }.substringAfterLast('@')
+    val end = if (site.startsWith("[")) site.indexOf(']') + 1 else site.indexOf(':').let { if (it < 0) site.length else it }
+    return site.substring(0, end) to site.substring(end).removePrefix(":").toIntOrNull()
+}
+
+/** Whether a page wants to reach the [Helper]. It would refuse, but web pages have no business there. */
+fun isHelperAddress(url: String) = hostAndPort(url).let { (host, port) -> port == PORT && isLoopback(host) }
+
+/** Whether a host name or address, IPv6 in brackets or not, is this phone itself. Names are not looked up. */
+fun isLoopback(host: String): Boolean {
+    val name = host.lowercase(Locale.ROOT).removeSurrounding("[", "]").removeSuffix(".")
+    if (name == "localhost" || name.endsWith(".localhost")) return true
+    if (':' !in name) return isLoopback(ipv4(name) ?: return false)
+    // The last 32 bits may be written as an IPv4 address.
+    val tail = name.substringAfterLast(':')
+    val last = if ('.' in tail) ipv4(tail) ?: return false else null
+    val text = if (last == null) name.substringBefore('%')
+        else name.dropLast(tail.length) + (last shr 16).toString(16) + ":" + (last and 0xffff).toString(16)
+    val halves = text.split("::").map { half -> if (half.isEmpty()) listOf() else half.split(':').map { it.toIntOrNull(16) ?: return false } }
+    val groups = if (halves.size == 1) halves[0] else halves[0] + List(maxOf(0, 8 - halves[0].size - halves[1].size)) { 0 } + halves[1]
+    if (halves.size > 2 || groups.size != 8 || groups.take(5).any { it != 0 }) return false
+    val low = groups[6].toLong() shl 16 or groups[7].toLong()
+    return if (groups[5] == 0xffff) isLoopback(low) else groups[5] == 0 && low in 0..1 // ::ffff:127.0.0.1, or :: and ::1
+}
+
+/** Linux takes 0.0.0.0 for the phone itself too. */
+private fun isLoopback(ipv4: Long) = ipv4 shr 24 == 127L || ipv4 == 0L
+
+/** An IPv4 address in any form that browsers take: 127.0.0.1, 127.1, 0x7f000001, 017700000001. */
+private fun ipv4(text: String): Long? {
+    val parts = text.split('.').map { part ->
+        if (part.isEmpty() || !part.all { it.isLetterOrDigit() }) return null
+        val hex = part.startsWith("0x")
+        val digits = if (hex) part.drop(2).ifEmpty { "0" } else part
+        digits.toLongOrNull(if (hex) 16 else if (part.length > 1 && part[0] == '0') 8 else 10) ?: return null
+    }
+    if (parts.size > 4 || parts.dropLast(1).any { it > 255 } || parts.last() >= 1L shl 8 * (5 - parts.size)) return null
+    return parts.dropLast(1).foldIndexed(parts.last()) { i, sum, part -> sum + (part shl 24 - 8 * i) }
 }
 
 /** A title chosen by a web page as one short line, without characters that hide or reorder text. */

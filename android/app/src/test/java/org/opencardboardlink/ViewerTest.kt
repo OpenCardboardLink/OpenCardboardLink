@@ -98,6 +98,41 @@ class ViewerTest {
         assertNull(Viewer.fromParams(many + float(0x3d, 0.01f)))
     }
 
+    @Test fun refusesAViewerThatHidesThePicture() {
+        val v1 = Viewer.CARDBOARD_V1
+        fun load(viewer: Viewer) = Viewer.load(viewer.save())
+        for (side in 0..3) assertNull(load(v1.copy(fov = List(4) { if (it == side) 1f else 40f })))
+        // The two pictures would be too near or too far from each other to become one.
+        for (apart in listOf(0.03f, 0.1f)) assertNull(load(v1.copy(betweenLenses = apart)))
+        assertNull(load(v1.copy(screenToLens = 0.015f)))
+        assertNotNull(load(v1.copy(fov = List(4) { 20f })))
+        // These depend on the screen: a lens center at its edge, or a view that is only a few degrees wide.
+        for (viewer in listOf(v1.copy(trayToLens = 0.005f), v1.copy(trayToLens = 0.073f), v1.copy(screenToLens = 0.15f)))
+            assertNull("$viewer", ViewerOptics.of(viewer, screen, Lens.DEFAULT))
+    }
+
+    @Test fun everyAcceptedViewerKeepsAPicture() {
+        val random = java.util.Random(2)
+        fun between(from: Float, to: Float) = from + random.nextFloat() * (to - from)
+        var used = 0
+        repeat(3000) {
+            val viewer = Viewer("", between(0.02f, 0.15f), between(0.045f, 0.085f), Viewer.Alignment.values()[random.nextInt(3)],
+                between(0.005f, 0.07f), List(4) { between(1f, 90f).coerceAtLeast(19f) },
+                List(random.nextInt(9)) { if (random.nextBoolean()) between(-10f, 10f) else if (random.nextBoolean()) -10f else 10f })
+            for (strength in listOf(0.1f, 0.5f, 1f)) {
+                val optics = ViewerOptics.of(viewer, screen, strength) ?: continue
+                used++
+                val mesh = optics.mesh(0)
+                val drawn = (mesh.indices step 5).count { mesh[it + 3] in 0f..1f && mesh[it + 4] in 0f..1f }
+                assertTrue("$viewer $strength", drawn * 5 / mesh.size.toFloat() > 0.15f)
+            }
+        }
+        assertTrue(used > 100)
+        // Google's viewers fit phones of every size, wherever the slider is.
+        for (viewer in Viewer.PRESETS) for (size in listOf(ScreenSize(0.1f, 0.056f), screen, ScreenSize(0.16f, 0.074f)))
+            for (strength in listOf(0f, 0.5f, 1f)) assertNotNull("$viewer $size", ViewerOptics.of(viewer, size, strength))
+    }
+
     @Test fun skipsUnknownFieldsAndCleansNames() {
         val extra = bytes("7801" + "790000000000000000" + "7a03616263" + "7d00000000")
         near(Viewer.CARDBOARD_V1, Viewer.fromParams(extra + v1))
@@ -163,8 +198,8 @@ class ViewerTest {
 
     @Test fun lensCenterShowsTheAxis() {
         // The lens center is a quarter of the way in from the outer edge, at the middle of the height: on vertices.
-        val viewer = Viewer.CARDBOARD_V1.copy(betweenLenses = 0.0945f, alignment = Viewer.Alignment.CENTER)
-        val optics = optics(viewer)
+        val viewer = Viewer.CARDBOARD_V1.copy(betweenLenses = 0.0675f, alignment = Viewer.Alignment.CENTER)
+        val optics = ViewerOptics.of(viewer, ScreenSize(0.09f, 0.05f), Lens.DEFAULT)!!
         for (eye in 0..1) {
             val (x, y) = optics.lensCenter(eye)
             assertEquals(if (eye == 0) -0.5f else 0.5f, x, 1e-5f)
@@ -175,7 +210,7 @@ class ViewerTest {
             assertEquals(view.left / (view.left + view.right), u, 1e-5f)
             assertEquals(view.bottom / (view.bottom + view.top), v, 1e-5f)
         }
-        assertEquals(0.04725f, optics.eyeOffset, 1e-6f)
+        assertEquals(0.03375f, optics.eyeOffset, 1e-6f)
     }
 
     @Test fun strengthZeroIsPlain() {
@@ -208,13 +243,13 @@ class ViewerTest {
     }
 
     @Test fun refusesAViewerThatDoesNotFit() {
-        assertNull(ViewerOptics.of(Viewer.CARDBOARD_V1.copy(betweenLenses = 0.1f), ScreenSize(0.09f, 0.05f), 0.5f))
+        assertNull(ViewerOptics.of(Viewer.CARDBOARD_V1.copy(betweenLenses = 0.08f), ScreenSize(0.09f, 0.05f), 0.5f))
         assertNull(ViewerOptics.of(Viewer.CARDBOARD_V1.copy(trayToLens = 0.1f), screen, 0.5f))
         assertNull(ViewerOptics.of(Viewer.CARDBOARD_V1.copy(screenToLens = 0.015f), ScreenSize(0.22f, 0.13f), 0.5f))
         assertNull(ViewerOptics.of(Viewer.CARDBOARD_V1.copy(screenToLens = Float.NaN), screen, 0.5f))
         assertTrue(optics(Viewer.CARDBOARD_V1, Float.NaN).plain)
         // The widest view that may be drawn is 75 degrees to a side.
-        val wide = optics(Viewer.CARDBOARD_V1.copy(screenToLens = 0.02f, fov = List(4) { 90f }), 1f).view(0)
+        val wide = optics(Viewer.CARDBOARD_V1.copy(screenToLens = 0.025f, fov = List(4) { 90f }), 1f).view(0)
         assertEquals(3.732f, wide.left, 1e-3f)
     }
 }

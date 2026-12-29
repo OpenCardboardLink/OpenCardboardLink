@@ -108,10 +108,11 @@ they distort.
 - **Cardboard app** uses the viewer that a Cardboard app saved on the phone. On Android 10 and later those apps keep it
   private, so usually only an older file is found.
 - **A viewer's own link:** viewers with a QR code hold one. Opening a `google.com/cardboard/cfg?p=...` link in the VR
-  browser asks whether to use that viewer. Short links work if they lead to one. There is no QR scanner.
+  browser asks whether to use that viewer. Short links work if they lead to one. VR shows the viewer at once and
+  asks whether to keep it. Without an answer, the one from before returns after 10 seconds. There is no QR scanner.
 
 The lens correction slider still applies: 50% is the viewer's own distortion. If a viewer does not fit the screen,
-Standard is used and VR says so.
+Standard is used and VR says so. Viewers whose measurements would hide the picture are not accepted.
 
 ## Your own background
 
@@ -131,6 +132,10 @@ keyboard and close. Select the address bar to type an address or a DuckDuckGo se
 
 It opens only `http` and `https`, and has no tabs. Full-screen video fills the browser, and Back leaves it. Questions
 that a page asks in a pop-up are answered with Cancel.
+
+**Forms:** drop-down lists open over the page. Choose with the pointer or gaze, scroll with up and down, and Back cancels.
+Date and time fields are typed in the format shown, such as 2026-12-31. The browser does not open the helper's own address
+on this phone.
 
 **Bookmarks and history:** the star bookmarks the current page. The start page lists up to 60 bookmarks and the last 40
 pages you visited. Remove and Clear history ask for a second press. Both lists stay on the phone and are left out of
@@ -157,7 +162,8 @@ While VR is open it covers everything Android draws on the phone's screen, and s
 - **Short messages** (toasts) appear above the bottom bar.
 - **Calls, alarms and apps that open by themselves** get an app window on Android 6 and 7. On later versions they are shown as text and buttons.
 
-Home, recent apps and the power button bring back the phone's normal screen.
+Home, recent apps and the power button bring back the phone's normal screen. Apps and calls that open there stay there. If
+app windows are open and the helper runs, the controller's Home button returns to VR; its other buttons do nothing until then.
 
 The [helper](#helper) turns this on when VR opens and off when it closes. Without the helper, turn on both in Android's settings:
 
@@ -226,6 +232,7 @@ in the same places. It offers this too if the helper stops while VR is open.
 - The offer returns when you press Home, until you answer it, open an app or exit VR.
 - Apps open one after another. One that does not open within 30 seconds is skipped, and one that ends VR twice while
   reopening is no longer offered.
+- It also offers this if Android ends screen capture, such as when another app starts to record or cast.
 - It needs the helper, and up to Android 13 may ask for screen capture first.
 
 ## Start with phone
@@ -280,7 +287,8 @@ Without the helper, Android may keep the PS button for itself.
 ### Joy-Con and other gamepads
 
 Pair over Bluetooth, press a button, then follow the prompts to bind Up, Down, Left, Right, Select, Back,
-Home and Rotate. Canceling clears the layout. Redo it under Settings > Controller setup, which also overrides the DualSense defaults.
+Home and Rotate. A push that is not quite straight counts once. A button that is used already is not taken again; for
+Back, Home and Rotate, pressing it twice skips that action. Canceling keeps the layout you had. Redo it under Settings > Controller setup, which also overrides the DualSense defaults.
 To point and to move windows, see [App windows](#app-windows). A right stick that you did not bind moves the pointer at any
 time. A single Joy-Con has one stick, so use the pointer button there. Gamepads need the [helper](#helper) to control app
 windows. If some buttons do nothing while it runs, make the layout again. There is no motion input.
@@ -309,6 +317,9 @@ windows. If some buttons do nothing while it runs, make the layout again. There 
 - On Android 8 and later, **Open** on a notification opens the app itself, not the message.
 - Without the helper, a popup on the phone's screen takes the controller's buttons. Use gaze or tap for it.
 - If the helper is stopped by force, the two services stay on in Android's settings. They do nothing while VR is closed.
+- After the phone's Home, an app that has a VR window may open in that window and not on the phone's screen. Close its
+  window first. Without open app windows, no controller button returns to VR.
+- Date and time fields inside embedded frames of a page cannot be filled in.
 - Up to Android 13, if Android closes OpenCardboardLink while a VR app runs, opening an app window asks for screen capture again.
 - The menus, app search and favorites, reopening windows, start with phone, battery and heat warnings, file picker, browser, environment, sound, lens correction, viewer profiles and head tracking prediction have only been compiled and unit tested, not run on a device.
 - Head tracking is rotation only. Without a rotation sensor it combines the gyroscope and accelerometer and slowly drifts

@@ -64,6 +64,17 @@ class DownloadInfoTest {
         assertNull(text(byteArrayOf(80, 75, 3, 0, 5)))
     }
 
+    @Test fun redirectsStayOnTheWeb() {
+        val from = java.net.URL("https://a.example/files/1?x=y")
+        fun to(location: String?) = try { redirectTarget(from, location).toString() } catch (e: java.io.IOException) { null }
+        assertEquals("https://a.example/files/2", to("2"))
+        assertEquals("https://a.example/3", to("/3"))
+        assertEquals("https://cdn.example/4", to("//cdn.example/4"))
+        assertEquals("http://b.example/5", to("http://b.example/5"))
+        for (bad in listOf(null, "ftp://b.example/", "file:///sdcard/a", "javascript:1", "https:///a", "http://127.0.0.1/", "//localhost:80/",
+            "http://[::1]:38917/", "http://a@127.1/", "http://b.example\\@127.0.0.1/")) assertNull(bad, to(bad))
+    }
+
     @Test fun playTimesAreReadable() {
         assertEquals("0:00", playTime(-1))
         assertEquals("1:05", playTime(65_900))
