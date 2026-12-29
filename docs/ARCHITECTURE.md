@@ -22,6 +22,9 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `Workspace.kt` | Placement, layout and dragging of app windows, the pointer among them, and how the bottom bar follows the view |
 | `Tasks.kt` | Decides which Android tasks need a window |
 | `VrApps.kt` | Which manifests are for VR, which buttons leave a VR app, and when one has ended |
+| `Alerts.kt` | What popups and notifications show, when they come up, and their layout |
+| `Popups.kt` | Accessibility service: reads popups, and gives VR its window above everything |
+| `Notices.kt` | Notification listener |
 | `Files.kt` | File picker listing, safe file replacement, image sizing |
 | `Backdrop.kt` | Loads and imports the background image and sound |
 | `Setup.kt` | First-run setup steps, root check result and its message |
@@ -85,12 +88,34 @@ nothing moves by itself and new windows take the nearest free spot. **Bring here
 above the bar, and everything glides there (`Glide`).
 
 On Android 6 and 7 the helper puts one task on each display. Stock Android 6 opens every new task on the phone's
-own screen, over VR, whichever display started it. So while windows are open the helper checks the task list
+own screen, over VR, whichever display started it. So while VR is open the helper checks the task list
 about three times a second. It asks the app for a window for each new task, or for an older one that now covers
 VR. It then moves the task there and restarts it with the intent it was started with, because an activity keeps
 drawing on the display it was created on. A window whose task is gone is closed.
 
 On Android 8 and later the helper does not watch tasks, so new ones open wherever Android puts them.
+
+## Popups and notifications
+
+Android draws dialogs, toasts, notifications and calls on the phone's screen. Two Android services in the app's
+process bring them into VR. The helper adds them to Android's settings while it is connected and takes them out after
+(`enableAlerts`), unless the user had turned them on.
+
+- **The overlay:** while both services run, `MainActivity` moves its GL view out of the activity into a window of the type
+  `TYPE_ACCESSIBILITY_OVERLAY`. From Android 6 on, that type lies above the status bar, dialogs, toasts and other apps, and
+  Android still tells accessibility services which windows are under it. The window never takes the focus, so keys go
+  where they went before. The move costs the graphics context, which the renderer restores as after a lost one.
+- **Leaving:** Home, recent apps, screen off, opening a VR app and Exit VR put the view back into the activity. The activity can be
+  stopped while the overlay is up, because something else is in front under it. VR then goes on.
+- **Popups:** `PopupService` reads the windows on the phone's screen as text and buttons on a thread of its own. The status
+  and navigation bars, launchers and apps that have a VR window are left out. Pressing a button in VR clicks the real one.
+- **Toasts** arrive as accessibility events and appear above the bottom bar.
+- **Notifications** come from `NoticeService`. Whether one comes up is decided in `Alerts.comesUp`.
+- **Whole screens**, such as a call, an alarm or what a notification opens, are new tasks. On Android 6 and 7 the helper gives them a
+  window, also while no other is open. Elsewhere they are shown as text and buttons like a dialog.
+
+A popup or notification is one panel in front of the windows (`PopupLayout`). A popup has the highlight until it is gone; a
+notification only reacts to the pointer and the gaze.
 
 ## VR apps
 
@@ -130,6 +155,7 @@ another build.
 | | `P <x> <y>` | Right stick position |
 | | `N <task> <package>` | A task needs a window |
 | | `X <display>` | A window's app has closed |
+| | `E` | The VR app did not open |
 | | `U` | A button, D-pad or stick was released |
 | | `D <x>` | Touchpad swipe, as a fraction of its width |
 | | `S <text>` | Status message or problem to show |
@@ -139,11 +165,11 @@ This is separate from the planned OCL Protocol for PC streaming.
 ## Lifecycle
 
 While an app is open the activity may be paused or unfocused, so sensors, the helper connection and rendering
-stop only when the activity is stopped with no app open. Apps keep running behind the menus. Ambient sound
+stop only when the activity is stopped with no app open and no [overlay](#popups-and-notifications). Apps keep running behind the menus. Ambient sound
 plays only while the activity is resumed and no app window is shown.
 
 ## Tests
 
 JUnit tests in `android/app/src/test/` cover pose math, the pointer, DualSense and Joy-Con detection, lens correction,
-window layout, the bar that follows the view, the keyboard, the choice of tasks that need a window or a cover, download names and status, the VR app logic in `VrApps.kt`, the setup logic in `Setup.kt`, the
-file logic in `Files.kt` and the menu logic in `Ui.kt`. Rendering, the browser and the helper have no automated tests.
+window layout, the bar that follows the view, the keyboard, the choice of tasks that need a window or a cover, download names and status, the VR app logic in `VrApps.kt`, the popup and notification logic in `Alerts.kt`, the setup logic in `Setup.kt`, the
+file logic in `Files.kt` and the menu logic in `Ui.kt`. Rendering, the browser, the helper and the two Android services have no automated tests.

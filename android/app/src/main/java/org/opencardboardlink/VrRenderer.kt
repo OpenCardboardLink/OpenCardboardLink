@@ -64,6 +64,10 @@ class VrRenderer(
     @Volatile var dock: Bitmap? = null
     /** Shown instead of the dock, or null. */
     @Volatile var keyboard: Bitmap? = null
+    /** A popup or notification in front of everything, or null. */
+    @Volatile var popup: Bitmap? = null
+    @Volatile var popupYaw = 0f
+    @Volatile var popupY = 0f
     @Volatile var screen = Screen.NONE
     /** Where the bottom bar or keyboard is, and the menu or browser: yaw in radians, right is positive. */
     @Volatile var barYaw = 0f
@@ -96,6 +100,7 @@ class VrRenderer(
     private val windowSlot = Slot()
     private val dockSlot = Slot()
     private val keyboardSlot = Slot()
+    private val popupSlot = Slot()
     private val meshes = HashMap<Curved, Mesh>()
     // The image each eye is drawn into before lens correction. One is enough: the eyes are drawn in turn.
     private var eyeTexture = 0
@@ -159,7 +164,7 @@ class VrRenderer(
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         flat = link("", "sampler2D")
         external = link("#extension GL_OES_EGL_image_external : require\n", "samplerExternalOES")
-        for (slot in listOf(sky, windowSlot, dockSlot, keyboardSlot)) { slot.texture = 0; slot.source = null }
+        for (slot in listOf(sky, windowSlot, dockSlot, keyboardSlot, popupSlot)) { slot.texture = 0; slot.source = null }
         shownBackdrop = null
         eyeTexture = 0; eyeBuffer = 0; eyeWidth = 0; eyeHeight = 0; eyeFailed = false
         browserTexture = externalTexture()
@@ -304,6 +309,8 @@ class VrRenderer(
         dock?.let { upload(dockSlot, it) }
         val keys = keyboard
         keys?.let { upload(keyboardSlot, it) }
+        val card = popup
+        card?.let { upload(popupSlot, it) }
         val shown = screen
         val showWindow = shown == Screen.NONE && window != null
 
@@ -351,6 +358,8 @@ class VrRenderer(
             if (showWindow) draw(flat, curved(WINDOW_SHAPE), menu, windowSlot.texture)
             if (keys != null) draw(flat, curved(KEYBOARD_SHAPE), bar, keyboardSlot.texture)
             else if (dockSlot.texture != 0) draw(flat, curved(DOCK_SHAPE), bar, dockSlot.texture)
+
+            if (card != null) draw(flat, curved(POPUP_SHAPE), placed(vp, popupYaw, popupY), popupSlot.texture)
 
             pointer?.let { // white dot with a dark rim, turned to face the viewer
                 val model = FloatArray(16)

@@ -87,6 +87,20 @@ class UiPainter(private val context: Context) {
         return bitmap
     }
 
+    /** A popup or notification, which stands on the bottom edge of its panel. The rest is transparent. */
+    fun popup(title: String, layout: PopupLayout, hover: Tile?): Bitmap {
+        val bitmap = Bitmap.createBitmap(POPUP_WIDTH, POPUP_HEIGHT, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        box(canvas, 0f, layout.top, POPUP_WIDTH.toFloat(), POPUP_HEIGHT - layout.top, 40f, PANEL)
+        write(canvas, title, 36f, layout.top + 56f, 38f, Color.WHITE, Paint.Align.LEFT, bold = true, maxWidth = POPUP_WIDTH - 150f)
+        layout.lines.forEachIndexed { i, line ->
+            write(canvas, line, 36f, layout.top + POPUP_TITLE + 32f + i * POPUP_LINE, 34f, Color.WHITE, Paint.Align.LEFT,
+                maxWidth = POPUP_WIDTH - 72f)
+        }
+        for (tile in layout.tiles) draw(canvas, tile, tile === hover) { null }
+        return bitmap
+    }
+
     private fun toast(canvas: Canvas, message: String) {
         if (message.isEmpty()) return
         text.textSize = 30f
@@ -161,9 +175,19 @@ class UiPainter(private val context: Context) {
                 box(canvas, tile.x, tile.y, tile.w, tile.h, 14f, if (hover || tile.active) ACCENT else CARD)
                 write(canvas, tile.label, cx, cy + 13, if (tile.label.length == 1) 42f else 32f, Color.WHITE, Paint.Align.CENTER)
             }
+            Tile.Kind.ROW -> {
+                card(canvas, tile, hover)
+                val icon = appIcon(tile) // not kept here: rows come and go
+                icon?.let {
+                    it.setBounds((tile.x + 22).toInt(), (cy - 36).toInt(), (tile.x + 94).toInt(), (cy + 36).toInt())
+                    it.draw(canvas)
+                }
+                write(canvas, tile.label, tile.x + 118, tile.y + 52, 32f, Color.WHITE, Paint.Align.LEFT, bold = true, maxWidth = tile.w - 146)
+                write(canvas, tile.detail, tile.x + 118, tile.y + 96, 28f, MUTED, Paint.Align.LEFT, maxWidth = tile.w - 146)
+            }
             Tile.Kind.BUTTON -> {
                 box(canvas, tile.x, tile.y, tile.w, tile.h, tile.h / 2, if (hover) ACCENT else CARD)
-                write(canvas, tile.label, cx, cy + 11, 32f, Color.WHITE, Paint.Align.CENTER)
+                write(canvas, tile.label, cx, cy + 11, 32f, Color.WHITE, Paint.Align.CENTER, maxWidth = tile.w - 32)
             }
         }
         canvas.restore()
