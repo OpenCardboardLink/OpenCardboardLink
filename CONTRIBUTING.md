@@ -11,13 +11,12 @@ Fork and clone, then follow the [build steps](android/README.md#build-and-instal
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-There is no CI yet, so run this yourself before opening a pull request.
+GitHub runs the unit tests on every pull request.
 
 ## Good places to start
 
 - Run the app on your phone and report what breaks. Most of it is untested on hardware.
 - A media projection service, so apps can open on Android 14 and later.
-- A CI workflow that runs the command above.
 
 For anything large, open an issue first.
 

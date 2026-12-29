@@ -306,13 +306,14 @@ object Helper {
         out?.println("S " + problem.replace('\n', ' '))
     }
 
-    /** Fills a display. Reports what happened, and that the window is closed if that failed. */
+    /** Fills a display. Reports what happened, and that the window is open, or closed if that failed. */
     private fun open(display: Int, fill: (Int) -> String) {
         val status = synchronized(windows) {
             try { fill(display) } catch (e: Exception) { windows.remove(display); "Launch failed: ${e.cause ?: e}" }
         }
         out?.println("S $status")
-        if (!windows.containsKey(display)) { out?.println("X $display"); showVr() }
+        if (windows.containsKey(display)) out?.println("Y $display")
+        else { out?.println("X $display"); showVr() }
     }
 
     /**

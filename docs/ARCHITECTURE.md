@@ -21,6 +21,8 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `Keyboard.kt` | Keys and layout of the keyboard for app windows |
 | `Library.kt` | What the app grid shows: filter, search ranking, favorites, recent apps and pages |
 | `Workspace.kt` | Placement, layout and dragging of app windows, the pointer among them, and how the bottom bar follows the view |
+| `Session.kt` | Which windows to offer again after VR ended uncleanly, reopening them one at a time, and how to start with the phone |
+| `BootReceiver.kt` | Opens VR, or shows a notification, when the phone starts |
 | `Tasks.kt` | Decides which Android tasks need a window |
 | `VrApps.kt` | Which manifests are for VR, which buttons leave a VR app, and when one has ended |
 | `Alerts.kt` | What popups and notifications show, when they come up, and their layout |
@@ -133,6 +135,16 @@ process bring them into VR. The helper adds them to Android's settings while it 
 A popup or notification is one panel in front of the windows (`PopupLayout`). A popup has the highlight until it is gone; a
 notification only reacts to the pointer and the gaze.
 
+### Reopening windows
+
+`SessionKeeper` saves the windows in the `session` preferences one second after the last change. Exit VR empties them, so
+a session found at the start means that VR ended some other way. While an offer is unanswered nothing is saved, so a
+window that opens by itself does not replace it.
+
+Reopening waits for the helper, then for `canOpenWindows`, then opens one app at a time. The app being opened is saved
+first: if VR or the helper ends then, that counts against it, and after two such failures it is dropped. There is one
+saved window per package, because opening an app stops its other windows.
+
 ## VR apps
 
 An app that draws its own VR gets the phone's screen. `MainActivity` finds such apps by the categories of their
@@ -171,6 +183,7 @@ another build.
 | | `P <x> <y>` | Right stick position |
 | | `N <task> <package>` | A task needs a window |
 | | `X <display>` | A window's app has closed |
+| | `Y <display>` | A window's app has opened |
 | | `E` | The VR app did not open |
 | | `U` | A button, D-pad or stick was released |
 | | `D <x>` | Touchpad swipe, as a fraction of its width |
@@ -186,6 +199,6 @@ plays only while the activity is resumed and no app window is shown.
 
 ## Tests
 
-JUnit tests in `android/app/src/test/` cover pose math, head prediction, sensor fusion, tracking quality, the pointer, DualSense and Joy-Con detection, lens correction, viewer profiles, bookmarks, app search and favorites,
+JUnit tests in `android/app/src/test/` cover pose math, head prediction, sensor fusion, tracking quality, the pointer, DualSense and Joy-Con detection, lens correction, viewer profiles, bookmarks, app search and favorites, saving and reopening windows,
 window layout, the bar that follows the view, the keyboard, the choice of tasks that need a window or a cover, download names and status, the VR app logic in `VrApps.kt`, the popup and notification logic in `Alerts.kt`, the setup logic in `Setup.kt`, the
 file logic in `Files.kt` and the menu logic in `Ui.kt`. Rendering, the browser, the helper and the two Android services have no automated tests.

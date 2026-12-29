@@ -42,11 +42,10 @@ See the [Android client guide](android/README.md) for building, installing and c
 
 In rough order. [ROADMAP.md](ROADMAP.md) has the steps for the Android client:
 
-1. Session restore and best-effort startup
-2. Linux USB connection (Android Open Accessory) and a versioned protocol, OCL Protocol
-3. SteamVR virtual headset and PC video streaming
-4. Controller motion input, then Windows support
-5. Research: 6DoF, wireless streaming, OpenXR, Quest app compatibility
+1. Linux USB connection (Android Open Accessory) and a versioned protocol, OCL Protocol
+2. SteamVR virtual headset and PC video streaming
+3. Controller motion input, then Windows support
+4. Research: 6DoF, wireless streaming, OpenXR, Quest app compatibility
 
 ## Limits of an ordinary Android app
 

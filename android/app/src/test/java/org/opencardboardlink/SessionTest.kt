@@ -14,7 +14,7 @@ class SessionTest {
         if (session != null) stored = encodeSession(session)
         return SessionKeeper(stored) { stored = it; writes++ }
     }
-    private fun SessionKeeper.step(seconds: Float = 0.1f) = update(seconds, helper = true, projection = true)
+    private fun SessionKeeper.step(seconds: Float = 0.1f) = update(seconds, helper = true, canOpen = true)
     private fun Reopen.pkg() = (this as Reopen.Open).window.pkg
 
     @Test fun survivesSaving() {
@@ -85,6 +85,7 @@ class SessionTest {
         assertNull(stored)
         assertNull(keeper().offered)
         val empty = keeper(two)
+        empty.moveOn()
         empty.changed()
         empty.flush(Session(emptyList()))
         assertNull(stored)
@@ -95,6 +96,31 @@ class SessionTest {
         assertEquals(two, keeper().offered)
         keeper().discard()
         assertNull(keeper().offered)
+    }
+
+    @Test fun aWindowThatOpensByItselfDoesNotReplaceTheOffer() {
+        val call = Session(listOf(window("call")), "call")
+        val keeper = keeper(two)
+        keeper.changed()
+        assertFalse(keeper.due(5f))
+        keeper.flush(call)
+        keeper.lost(call)
+        assertEquals(two, keeper.offered)
+        assertEquals(two, keeper().offered)
+        keeper.moveOn() // the user opened an app
+        assertTrue(keeper.due(5f))
+        keeper.flush(call)
+        assertEquals(call, keeper().offered)
+    }
+
+    @Test fun keepsWaitingIfTheHelperStopsBeforeTheFirstWindow() {
+        val keeper = keeper(two)
+        keeper.reopen(two.windows)
+        assertSame(Reopen.Ask, keeper.update(1f, helper = true, canOpen = false))
+        keeper.lost(Session(listOf(window("call"))))
+        assertTrue(keeper.reopening)
+        assertSame(Reopen.Wait, keeper.update(1f, helper = false, canOpen = true))
+        assertEquals("a", keeper.step().pkg())
     }
 
     @Test fun removesASessionItCannotRead() {
@@ -124,20 +150,20 @@ class SessionTest {
     @Test fun waitsForTheHelperThenAsksOnceForCapture() {
         val keeper = keeper(two)
         keeper.reopen(two.windows)
-        assertSame(Reopen.Wait, keeper.update(30f, helper = false, projection = false))
-        assertSame(Reopen.Ask, keeper.update(1f, helper = true, projection = false))
-        assertSame(Reopen.Wait, keeper.update(500f, helper = true, projection = false))
+        assertSame(Reopen.Wait, keeper.update(30f, helper = false, canOpen = false))
+        assertSame(Reopen.Ask, keeper.update(1f, helper = true, canOpen = false))
+        assertSame(Reopen.Wait, keeper.update(500f, helper = true, canOpen = false))
         assertEquals("a", keeper.step().pkg())
     }
 
     @Test fun offersAgainWithoutHelperOrCapture() {
         val alone = keeper(two)
         alone.reopen(two.windows)
-        assertSame(Reopen.GiveUp, alone.update(61f, helper = false, projection = true))
+        assertSame(Reopen.GiveUp, alone.update(61f, helper = false, canOpen = true))
         assertEquals(two, alone.offered)
         val denied = keeper(two)
         denied.reopen(two.windows)
-        assertSame(Reopen.Ask, denied.update(1f, helper = true, projection = false))
+        assertSame(Reopen.Ask, denied.update(1f, helper = true, canOpen = false))
         denied.cancel()
         assertFalse(denied.reopening)
         assertEquals(two, denied.offered)
@@ -205,9 +231,9 @@ class SessionTest {
     }
 
     @Test fun saysWhatReopeningNeeds() {
-        assertTrue("an app was" in reopenNote(1, helper = true, projection = true))
-        assertTrue("helper" in reopenNote(3, helper = false, projection = false))
-        assertTrue("phone's screen" in reopenNote(3, helper = true, projection = false))
+        assertTrue("an app was" in reopenNote(1, helper = true, canOpen = true))
+        assertTrue("helper" in reopenNote(3, helper = false, canOpen = false))
+        assertTrue("screen access" in reopenNote(3, helper = true, canOpen = false))
     }
 
     @Test fun startsWithThePhoneOnlyWhenAskedAndAllowed() {

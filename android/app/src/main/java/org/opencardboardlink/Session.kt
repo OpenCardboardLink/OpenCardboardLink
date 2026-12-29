@@ -94,11 +94,11 @@ fun reopenable(session: Session, launchable: Map<String, List<String>>, open: Se
     }.take(room.coerceAtLeast(0))
 
 /** What the offer says below its title. */
-fun reopenNote(count: Int, helper: Boolean, projection: Boolean) =
+fun reopenNote(count: Int, helper: Boolean, canOpen: Boolean) =
     (if (count == 1) "VR ended while an app was open.\nOpen it again?"
         else "VR ended while $count apps were open.\nOpen them again?") + when {
         !helper -> "\nThis waits until the helper is connected."
-        !projection -> "\nAndroid may first ask on the phone's screen."
+        !canOpen -> "\nAndroid asks for screen access first."
         else -> ""
     }
 
@@ -110,7 +110,7 @@ fun Placement.putBack(saved: SavedWindow, front: Float) {
 /** What to do next while windows are reopened. */
 sealed class Reopen {
     object Wait : Reopen()
-    /** Ask Android for screen capture. Asked once. */
+    /** Get what is needed to open windows, such as screen capture. Asked once. */
     object Ask : Reopen()
     class Open(val window: SavedWindow) : Reopen()
     /** It took too long: close it, as it could still appear. */
@@ -120,9 +120,9 @@ sealed class Reopen {
     object GiveUp : Reopen()
 }
 
-/** Reopens windows one at a time: first the helper must be there, then screen capture, then each app in turn. */
+/** Reopens windows one at a time: first the helper must be there, then the right to open windows, then each app in turn. */
 private class Reopener(private val windows: List<SavedWindow>, private val front: String) {
-    private enum class State { HELPER, CAPTURE, NEXT, OPENING, SETTLING }
+    private enum class State { HELPER, RIGHT, NEXT, OPENING, SETTLING }
     private var state = State.HELPER
     private var time = 0f // in this state
     private var at = -1
@@ -130,16 +130,16 @@ private class Reopener(private val windows: List<SavedWindow>, private val front
 
     private fun enter(next: State) { state = next; time = 0f }
 
-    fun update(seconds: Float, helper: Boolean, projection: Boolean): Reopen {
+    fun update(seconds: Float, helper: Boolean, canOpen: Boolean): Reopen {
         time += seconds
         when (state) {
             State.HELPER -> {
                 if (!helper) return if (time > HELPER_SECONDS) Reopen.GiveUp else Reopen.Wait
-                enter(if (projection) State.NEXT else State.CAPTURE)
-                if (!projection) return Reopen.Ask
+                enter(if (canOpen) State.NEXT else State.RIGHT)
+                if (!canOpen) return Reopen.Ask
             }
             // Android always answers, but the user may have to take the phone out first.
-            State.CAPTURE -> if (projection) enter(State.NEXT)
+            State.RIGHT -> if (canOpen) enter(State.NEXT)
             State.OPENING -> if (time > OPEN_SECONDS) { enter(State.NEXT); return Reopen.Drop(windows[at]) }
             State.SETTLING -> if (time > SETTLE_SECONDS) { opened++; enter(State.NEXT) }
             State.NEXT -> {}
@@ -171,7 +171,7 @@ private class Reopener(private val windows: List<SavedWindow>, private val front
  * @param write saves the text, or removes it for null
  */
 class SessionKeeper(stored: String?, private val write: (String?) -> Unit) {
-    /** The windows to offer again, or null. */
+    /** The windows to offer again, or null. Until the user moves on, windows that open by themselves do not replace them. */
     var offered: Session? = null
         private set
     private var dirty = false
@@ -195,18 +195,20 @@ class SessionKeeper(stored: String?, private val write: (String?) -> Unit) {
 
     /** Call once per frame. Returns whether it is time to call [flush]. */
     fun due(seconds: Float): Boolean {
-        if (!dirty || ended || reopening) return false
+        if (!dirty || ended || reopening || offered != null) return false
         quiet += seconds
         return quiet >= SAVE_SECONDS
     }
 
-    /** Saves the windows if they changed. The user moved on from any offer by then. */
+    /** Saves the windows if they changed. */
     fun flush(now: Session) {
-        if (!dirty || ended || reopening) return // while reopening, what is saved has the windows still to come
+        if (!dirty || ended || reopening || offered != null) return // while reopening, what is saved has the windows still to come
         dirty = false
-        offered = null
         save(now.takeIf { it.windows.isNotEmpty() })
     }
+
+    /** The user opened an app instead of answering the offer. */
+    fun moveOn() { offered = null }
 
     /** VR was left in the normal way: there is nothing to offer next time. */
     fun end() { ended = true; discard() }
@@ -222,8 +224,9 @@ class SessionKeeper(stored: String?, private val write: (String?) -> Unit) {
     /** The helper stopped, which closed all windows. Call after they are removed, with how they were before that. */
     fun lost(before: Session) {
         val interrupted = reopened
-        if (ended || interrupted == null && before.windows.isEmpty()) return
-        offer(if (interrupted != null) interrupted.afterFailure() else before)
+        if (ended || offered != null) return
+        if (interrupted == null) { if (before.windows.isNotEmpty()) offer(before) }
+        else if (interrupted.trying.isNotEmpty()) offer(interrupted.afterFailure()) // else it still waits for the helper
     }
 
     /** Stops reopening for a reason that is no window's fault, such as denied screen capture. */
@@ -247,8 +250,8 @@ class SessionKeeper(stored: String?, private val write: (String?) -> Unit) {
     }
 
     /** Call once per frame while [reopening], and do what it returns. */
-    fun update(seconds: Float, helper: Boolean, projection: Boolean): Reopen {
-        val step = reopener?.update(seconds, helper, projection) ?: return Reopen.Wait
+    fun update(seconds: Float, helper: Boolean, canOpen: Boolean): Reopen {
+        val step = reopener?.update(seconds, helper, canOpen) ?: return Reopen.Wait
         when (step) {
             // Saved before it opens: if this ends VR, the next start knows which window it was.
             is Reopen.Open -> reopened = reopened?.copy(trying = step.window.pkg).also { save(it) }

@@ -2,6 +2,7 @@ package org.opencardboardlink
 
 import android.Manifest
 import android.app.Activity
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -32,6 +33,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.HandlerThread
+import android.provider.Settings
 import android.view.*
 import android.widget.FrameLayout
 import java.io.File
@@ -57,14 +59,15 @@ private const val STORAGE_AT_START = 2
 private const val STORAGE_FOR_PICKER = 3
 private const val STORAGE_FOR_VIEWER = 4
 
-private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, RESET, VIEWER, BACKGROUND, PICKER, NOTICES, NOTICE, PCVR, BROWSER, APP }
+private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, RESET, VIEWER, BACKGROUND, PICKER, NOTICES, NOTICE, SESSION, PCVR, BROWSER, APP }
 /** [declared] is whether the manifest says that the app is for VR. */
 private class App(val label: String, val component: String, val declared: Boolean, val icon: () -> Drawable) {
     val pkg get() = component.substringBefore('/')
 }
 /** Where the gaze rests on a web or app surface; a new one starts when the gaze moves away. */
 private class Spot(val x: Float, val y: Float)
-private class AppWindow(val label: String, val pkg: String, val panel: AppPanel,
+/** [component] is what started it, or empty if another app did. */
+private class AppWindow(val label: String, val pkg: String, val component: String, val panel: AppPanel,
                         onClose: (AppWindow) -> Unit, onKeyboard: (AppWindow) -> Unit) {
     var display: VirtualDisplay? = null
     val id get() = display?.display?.displayId
@@ -82,6 +85,8 @@ class MainActivity : Activity(), SensorEventListener {
     private val health = TrackingHealth()
     private var healthChecked = 0L
     private var projection: MediaProjection? = null
+    private var asking = false // Android's prompt for it is showing
+    private val canOpenWindows get() = projection != null
     private var browserSurface: Surface? = null
     private var browser: Browser? = null
     /** What waits for screen access, each with what to do if that is refused. */
@@ -154,6 +159,10 @@ class MainActivity : Activity(), SensorEventListener {
     private val vrChoices by lazy { getSharedPreferences("vrApps", Context.MODE_PRIVATE) } // by package, only where changed
     private val declaredVr = HashMap<String, Boolean>() // by package, as reading manifests is slow
     private val settings by lazy { getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    private val session by lazy {
+        val store = getSharedPreferences("session", Context.MODE_PRIVATE)
+        SessionKeeper(store.getString("windows", null)) { store.edit().putString("windows", it).apply() }
+    }
     private val painter by lazy { UiPainter(this) }
 
     private val lens by lazy { Slider(settings.getFloat("lens", Lens.DEFAULT)) }
@@ -200,6 +209,11 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val booted = intent.getBooleanExtra(BOOTED, false)
+        // Only a lock screen without PIN or pattern goes away by this.
+        @Suppress("DEPRECATION")
+        if (booted) window.addFlags(WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(BOOT_NOTICE)
         volumeControlStream = AudioManager.STREAM_MUSIC
         sensors = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         renderer = VrRenderer(tracker) { web ->
@@ -226,12 +240,13 @@ class MainActivity : Activity(), SensorEventListener {
         if (!settings.getBoolean("setup", false)) setup = SetupStep.WELCOME
         startAmbient()
         loadApps()
+        if (setup == null && toReopen().isNotEmpty()) page = Page.SESSION
         render()
         // Answer these before putting the phone in the viewer. Storage is asked for once, for the file picker and downloads.
         // When only reading is allowed, Android adds saving without asking again.
         val asked = settings.getBoolean("askedStorage", false)
-        // Coming back from a VR app the phone is in the viewer. Opening an app window asks when it must.
-        if (intent.getBooleanExtra(RETURNING, false)) return
+        // Coming back from a VR app, or when the phone starts, it may be in the viewer. Opening an app window asks when it must.
+        if (booted || intent.getBooleanExtra(RETURNING, false)) return
         if (if (canReadFiles()) canSaveFiles() else asked) askProjection()
         else requestPermissions(STORAGE, STORAGE_AT_START)
     }
@@ -491,6 +506,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun askProjection() {
         val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        asking = true
         startActivityForResult(manager.createScreenCaptureIntent(), 1) // needed for a public virtual display
     }
 
@@ -749,6 +765,7 @@ class MainActivity : Activity(), SensorEventListener {
         menuGlide = Glide(renderer.menuYaw, 0f, menuYaw, 0f)
         rowYaw = bar.yaw
         gather(ordered(), rowYaw)
+        session.changed()
     }
 
     private fun go(next: Page) {
@@ -768,10 +785,11 @@ class MainActivity : Activity(), SensorEventListener {
         render()
     }
 
-    /** Closes the menus: shows the app windows if there are any. */
+    /** Closes the menus: shows the app windows if there are any, or else the offer to reopen earlier ones. */
     private fun home() {
         binding = -1
-        go(if (windows.isEmpty()) Page.HOME else Page.APP)
+        if (session.offered != null) loadApps() // some may be back, such as those on an SD card
+        go(if (windows.isNotEmpty()) Page.APP else if (page != Page.SESSION && toReopen().isNotEmpty()) Page.SESSION else Page.HOME)
     }
 
     /** A dock button. App windows stay open behind the menus. */
@@ -922,6 +940,7 @@ class MainActivity : Activity(), SensorEventListener {
             Page.VR_OPEN -> confirmVr()
             Page.SETTINGS -> {
                 val gaze = settings.getBoolean("gaze", false)
+                val boot = settings.getBoolean("boot", false)
                 fun card(i: Int, label: String, icon: Int, active: Boolean = false, run: () -> Unit) =
                     card(i, 4, label, icon, active, 150f, 220f, run)
                 WindowSpec("Settings", "OpenCardboardLink " + packageManager.getPackageInfo(packageName, 0).versionName, listOf(
@@ -932,8 +951,10 @@ class MainActivity : Activity(), SensorEventListener {
                     card(2, "Background", R.drawable.ic_image) { go(Page.BACKGROUND) },
                     card(3, "Exit VR", R.drawable.ic_exit) { finish() },
                     Tile(220f, 392f, 840f, 140f, "Lens correction", kind = Tile.Kind.SLIDER) {}.also { it.value = lens.value },
-                    // Room for two buttons, each 540 wide.
-                    Tile(90f, 564f, 1100f, 76f, "Viewer: " + (renderer.viewer?.name ?: "Standard"), kind = Tile.Kind.BUTTON) { go(Page.VIEWER) },
+                    Tile(90f, 564f, 540f, 76f, "Viewer: " + (renderer.viewer?.name ?: "Standard"), kind = Tile.Kind.BUTTON) { go(Page.VIEWER) },
+                    Tile(650f, 564f, 540f, 76f, if (boot) "Start with phone: on" else "Start with phone: off", kind = Tile.Kind.BUTTON) {
+                        setBoot(!boot)
+                    },
                     Tile(90f, 666f, 260f, 76f, "Volume down", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_LOWER) },
                     Tile(370f, 666f, 260f, 76f, "Volume up", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_RAISE) },
                     Tile(650f, 666f, 260f, 76f, "Reset settings", kind = Tile.Kind.BUTTON) { go(Page.RESET) },
@@ -951,10 +972,25 @@ class MainActivity : Activity(), SensorEventListener {
             Page.PICKER -> picker()
             Page.NOTICES -> noticesSpec()
             Page.NOTICE -> reading?.let { noticeSpec(it) }
+            Page.SESSION -> toReopen().takeIf { it.isNotEmpty() }?.let { found ->
+                WindowSpec("Reopen apps", "", listOf(
+                    button("Open again", 320f) { reopen(found) },
+                    button("No", 660f) { session.discard(); go(Page.HOME) },
+                ), R.drawable.ic_reload, reopenNote(found.size, helper != null, canOpenWindows))
+            }
             Page.PCVR -> WindowSpec("PC VR", "Not available yet", listOf(button("Close") { home() }),
                 R.drawable.ic_pcvr, "Streaming from a PC is planned but not built yet.")
             else -> null
         }
+    }
+
+    private fun setBoot(on: Boolean) {
+        settings.edit().putBoolean("boot", on).apply()
+        if (bootStart(on, Build.VERSION.SDK_INT, Settings.canDrawOverlays(this)) == BootStart.NOTIFY)
+            toast("Android allows only a notification that starts VR")
+        val at = windowSpec?.tiles.orEmpty().indexOf(hover)
+        render()
+        windowSpec?.tiles?.getOrNull(at)?.let { focus(it) } // its label is new, so the highlight does not stay by itself
     }
 
     /** The app grid, with search, favorites and recent apps. */
@@ -1180,6 +1216,8 @@ class MainActivity : Activity(), SensorEventListener {
         lens.update(seconds)
         updateLens()
         checkTracking()
+        if (session.due(seconds)) session.flush(snapshot())
+        if (session.reopening) reopenNext(session.update(seconds, helper != null, canOpenWindows))
         if (message.isNotEmpty() && SystemClock.uptimeMillis() > messageUntil) { message = ""; repaintDock() }
         else if (now() != minute) repaintDock()
         gaze()
@@ -1424,7 +1462,11 @@ class MainActivity : Activity(), SensorEventListener {
     /** L2 holds the window under the pointer, or the one you look at. A saved L2 binding takes priority. */
     private fun grip(down: Boolean) {
         val token = DualSense.token(DualSense.Button.L2)
-        if (!down) { held = null; return }
+        if (!down) {
+            if (held != null) session.changed()
+            held = null
+            return
+        }
         if (binding >= 0 || prefs.contains(token) || !appOpen) return press(token)
         val window = target() ?: return
         releaseTouch()
@@ -1443,6 +1485,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun toFront(window: AppWindow) {
         if (windows.lastOrNull() === window) return
         windows = windows - window + window
+        session.changed()
         renderer.panels = windows.map { it.panel }
         window.id?.let { send("F $it") }
         if (appOpen && keyboard != null) checkFocus()
@@ -1455,6 +1498,7 @@ class MainActivity : Activity(), SensorEventListener {
         window.panel.rotate(!window.at.landscape)
         window.display?.resize(window.panel.width, window.panel.height, APP_DPI)
         arrange(ordered(), center = rowYaw)
+        session.changed()
     }
 
     private var opened = listOf<AppWindow>() // in the order they were opened, for the layout
@@ -1474,9 +1518,9 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** Runs [run] once this app may show others, which Android asks the user about. */
     private fun withProjection(failed: () -> Unit = {}, run: () -> Unit) {
-        if (projection != null) return run()
+        if (canOpenWindows) return run()
         pending.add(run to failed)
-        if (pending.size == 1) askProjection() // otherwise the prompt is showing
+        if (!asking) askProjection()
     }
 
     /** Asked when opening a VR app costs something. */
@@ -1499,6 +1543,7 @@ class MainActivity : Activity(), SensorEventListener {
             val buttons = prefs.all.filter { it.value == Action.HOME.name && !it.key.startsWith("ds:") }.keys
             send((listOf("O", app.component, homes.joinToString(",").ifEmpty { "-" }) + buttons).joinToString(" "))
             library.opened(app)
+            if (session.reopening) session.discard()
             windows.forEach { removeWindow(it) } // the helper has closed their apps
             leave() // the VR app must be seen
         } else try {
@@ -1516,6 +1561,7 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        asking = false
         val waiting = pending.toList()
         pending.clear()
         if (resultCode != RESULT_OK || data == null) { waiting.forEach { it.second() }; toast("Screen permission denied"); return render() }
@@ -1528,10 +1574,58 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun launch(app: App) {
         library.opened(app)
+        session.moveOn()
         rowYaw = menuYaw // the menu may have been opened facing another way
-        openWindow(app.label, app.component.substringBefore('/')) { id -> send("L $id ${app.component}") }
+        openWindow(app.label, app.pkg, app.component) { id -> send("L $id ${app.component}") }
         go(Page.APP)
     }
+
+    /** The app windows as they are now. */
+    private fun snapshot() = sessionOf(
+        opened.map { SavedWindow(it.pkg, it.component, it.at.landscape, it.at.moved, it.at.yaw, it.at.y) },
+        windows.lastOrNull()?.pkg ?: "")
+
+    /** The windows to offer again that can be opened now. */
+    private fun toReopen(): List<SavedWindow> {
+        val offered = session.offered ?: return emptyList()
+        return reopenable(offered, apps.filter { !opensInVr(it) }.groupBy({ it.pkg }, { it.component }),
+            windows.map { it.pkg }.toSet(), MAX_WINDOWS - windows.size)
+    }
+
+    private fun reopen(found: List<SavedWindow>) {
+        rowYaw = menuYaw
+        session.reopen(found)
+        toast(if (helper == null) "Waiting for the helper" else "Opening your apps")
+        go(Page.HOME)
+    }
+
+    private fun reopenNext(step: Reopen) {
+        when (step) {
+            is Reopen.Wait -> {}
+            is Reopen.Ask -> withProjection({ session.cancel(); offerAgain() }) {}
+            is Reopen.Open -> reopenWindow(step.window)
+            is Reopen.Drop -> windows.firstOrNull { it.pkg == step.window.pkg }?.let { window ->
+                window.id?.let { send("C $it") }
+                removeWindow(window)
+            }
+            is Reopen.Done -> {
+                windows.firstOrNull { it.pkg == step.front }?.let { toFront(it) }
+                toast(if (step.opened == 1) "1 app is open again" else "${step.opened} apps are open again")
+                repaintDock()
+            }
+            is Reopen.GiveUp -> { toast("The helper did not connect"); repaintDock(); offerAgain() }
+        }
+    }
+
+    private fun reopenWindow(saved: SavedWindow) {
+        if (windows.any { it.pkg == saved.pkg }) return session.opened(saved.pkg)
+        if (windows.size >= MAX_WINDOWS) return session.closed(saved.pkg)
+        openWindow(labelOf(saved.pkg), saved.pkg, saved.component, saved) { id -> send("L $id ${saved.component}") }
+        if (page == Page.HOME && setup == null && binding < 0) go(Page.APP) else repaintTitles() // the user may be in a menu by now
+    }
+
+    /** Shows the offer to reopen windows, unless the user is busy with something else. */
+    private fun offerAgain() { if (page == Page.HOME && setup == null && binding < 0) home() }
 
     /** Something opened in a new task: from an open app, a notification or a call. Without a window it would cover VR. */
     private fun adopt(task: String, pkg: String) {
@@ -1541,14 +1635,18 @@ class MainActivity : Activity(), SensorEventListener {
             return send("W 0 $task")
         }
         withProjection({ send("W 0 $task") }) {
-            openWindow(labelOf(pkg), pkg, failed = { send("W 0 $task") }) { id -> send("W $id $task") }
+            openWindow(labelOf(pkg), pkg, "", failed = { send("W 0 $task") }) { id -> send("W $id $task") }
             releaseTouch()
             if (!appOpen && setup == null && binding < 0) go(Page.APP) else repaintTitles() // it asked for attention
         }
     }
 
-    /** Adds a window next to the others. [fill] gets the display id once the display exists. */
-    private fun openWindow(label: String, pkg: String, failed: () -> Unit = {}, fill: (Int) -> Unit) {
+    /**
+     * Adds a window next to the others, or where it was [saved]. [component] is what starts its app, or empty if that
+     * runs already. [fill] gets the display id once the display exists.
+     */
+    private fun openWindow(label: String, pkg: String, component: String, saved: SavedWindow? = null, failed: () -> Unit = {},
+                           fill: (Int) -> Unit) {
         lateinit var window: AppWindow
         val panel = AppPanel { surface ->
             runOnUiThread {
@@ -1568,7 +1666,8 @@ class MainActivity : Activity(), SensorEventListener {
                 }
             }
         }
-        window = AppWindow(label, pkg, panel,
+        if (saved?.landscape == true) panel.rotate(true)
+        window = AppWindow(label, pkg, component, panel,
             onClose = { closing -> closing.id?.let { send("C $it") }; removeWindow(closing) },
             onKeyboard = { on -> // on another window's title it moves the keyboard there
                 val front = windows.lastOrNull() === on
@@ -1578,7 +1677,9 @@ class MainActivity : Activity(), SensorEventListener {
         windows = windows + window
         opened = opened + window
         renderer.panels = windows.map { it.panel }
-        arrange(ordered(), window.at, aim(Pose.forward(renderer.view)).first, rowYaw)
+        if (saved != null && session.placed) window.at.putBack(saved, rowYaw)
+        else arrange(ordered(), window.at, aim(Pose.forward(renderer.view)).first, rowYaw)
+        session.changed()
         watchPopups()
         view.queueEvent { renderer.attach(panel) }
     }
@@ -1590,13 +1691,15 @@ class MainActivity : Activity(), SensorEventListener {
         if (held === window) held = null
         windows = windows - window
         opened = opened - window
+        session.closed(window.pkg)
+        session.changed()
         renderer.panels = windows.map { it.panel }
         window.display?.release()
         view.queueEvent { renderer.detach(window.panel) }
         arrange(ordered(), center = rowYaw)
         watchPopups()
         windows.lastOrNull()?.id?.let { send("F $it") }
-        if (windows.isEmpty() && appOpen) go(Page.HOME) else repaintTitles()
+        if (windows.isEmpty() && appOpen) { go(Page.HOME); offerAgain() } else repaintTitles()
     }
 
     private fun send(line: String) { io.execute { helper?.println(line) } }
@@ -1772,6 +1875,7 @@ class MainActivity : Activity(), SensorEventListener {
                             else if (line.startsWith("G ")) grip(line.substring(2) != "0")
                             else if (line.startsWith("N ")) line.split(" ").let { adopt(it[1], it[2]) }
                             else if (line.startsWith("X ")) windows.firstOrNull { it.id == line.substring(2).toInt() }?.let { removeWindow(it) }
+                            else if (line.startsWith("Y ")) windows.firstOrNull { it.id == line.substring(2).toInt() }?.let { session.opened(it.pkg) }
                             else if (line == "U") lens.release()
                             else if (line == "E") { away = false; updateOverlay() } // the VR app did not open
                             else if (line.startsWith("D ")) swiped(line.substring(2).toFloatOrNull() ?: 0f)
@@ -1785,6 +1889,7 @@ class MainActivity : Activity(), SensorEventListener {
                 helper = null
                 if (wasConnected) runOnUiThread { render(); watchPopups() }
                 runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
                     lens.release()
                     touching = false
                     touched = null
@@ -1792,8 +1897,11 @@ class MainActivity : Activity(), SensorEventListener {
                     cursor.stick(0f, 0f)
                     browserPointer.stick(0f, 0f)
                     if (wasConnected && windows.isNotEmpty()) { // nothing can control or close them now
+                        val before = snapshot()
                         toast("Helper stopped: app windows closed")
                         windows.forEach { removeWindow(it) }
+                        session.lost(before)
+                        offerAgain()
                     }
                 }
                 Thread.sleep(1500)
@@ -1831,8 +1939,15 @@ class MainActivity : Activity(), SensorEventListener {
         super.onPause()
     }
 
+    /** Exit VR, or the phone's Back button. */
+    override fun finish() {
+        session.end()
+        super.finish()
+    }
+
     override fun onStop() {
         stopped = true
+        session.flush(snapshot()) // Android may end the app from now on
         // Under the overlay something else is in front, but the user still sees VR.
         if (overlay == null) {
             browser?.pause()
@@ -1854,6 +1969,7 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     override fun onDestroy() {
+        if (isFinishing) session.end() else if (session.reopening) session.cancel() else session.flush(snapshot())
         unregisterReceiver(leaving)
         lower()
         PopupService.current?.watch(null)

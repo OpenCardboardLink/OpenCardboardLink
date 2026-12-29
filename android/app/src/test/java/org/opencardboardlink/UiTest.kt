@@ -70,26 +70,23 @@ class UiTest {
     @Test fun dpadStopsAtAWideTileBelow() {
         val settings = listOf(75f, 365f, 655f, 945f).map { floatArrayOf(it, 150f, 260f, 220f) } +
             listOf(floatArrayOf(220f, 392f, 840f, 140f)) + // the slider
-            listOf(floatArrayOf(90f, 564f, 1100f, 76f)) + // the viewer
+            listOf(90f, 650f).map { floatArrayOf(it, 564f, 540f, 76f) } + // the viewer and start with phone
             listOf(90f, 370f, 650f, 930f).map { floatArrayOf(it, 666f, 260f, 76f) } +
             (0..7).map { floatArrayOf(236f + it * 129f, 878f, 125f, 176f) } // the dock
         for (card in 0..3) assertEquals(4, neighbor(settings, card, Action.DOWN))
         assertEquals(5, neighbor(settings, 4, Action.DOWN))
-        assertEquals(4, neighbor(settings, 5, Action.UP))
-        for (button in 6..9) assertEquals(5, neighbor(settings, button, Action.UP))
-        for (button in 10..17) assertTrue(neighbor(settings, button, Action.UP) in 6..9)
-        // Everything can be reached from the slider, also when two buttons share the viewer's row.
-        val split = settings.take(5) + listOf(floatArrayOf(90f, 564f, 540f, 76f), floatArrayOf(650f, 564f, 540f, 76f)) + settings.drop(6)
-        for (layout in listOf(settings, split)) {
-            val reached = mutableSetOf(4)
-            do {
-                val before = reached.size
-                for (at in reached.toList()) for (way in listOf(Action.LEFT, Action.RIGHT, Action.UP, Action.DOWN))
-                    // Left and right move the slider itself.
-                    if (at != 4 || way == Action.UP || way == Action.DOWN) reached += neighbor(layout, at, way)
-            } while (reached.size > before)
-            assertEquals(layout.indices.toSet(), reached)
-        }
+        for (button in 5..6) assertEquals(4, neighbor(settings, button, Action.UP))
+        for (button in 7..10) assertTrue(neighbor(settings, button, Action.UP) in 5..6)
+        for (button in 11..18) assertTrue(neighbor(settings, button, Action.UP) in 7..10)
+        // Everything can be reached from the slider.
+        val reached = mutableSetOf(4)
+        do {
+            val before = reached.size
+            for (at in reached.toList()) for (way in listOf(Action.LEFT, Action.RIGHT, Action.UP, Action.DOWN))
+                // Left and right move the slider itself.
+                if (at != 4 || way == Action.UP || way == Action.DOWN) reached += neighbor(settings, at, way)
+        } while (reached.size > before)
+        assertEquals(settings.indices.toSet(), reached)
     }
 
     @Test fun dwellActivatesOnceUntilTheGazeMoves() {

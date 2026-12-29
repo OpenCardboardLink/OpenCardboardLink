@@ -56,7 +56,7 @@ Recenter** and **Sound**.
 - Nothing needs the phone's own buttons. In menus, they change the volume, and holding volume up recenters. While app
   windows are shown they go to the app.
 - **Phone Back button:** leaves a menu page.
-- **Settings:** controller setup, gaze select, background, Exit VR, lens correction, [viewer](#viewer), volume, reset and [VR apps](#vr-apps).
+- **Settings:** controller setup, gaze select, background, Exit VR, lens correction, [viewer](#viewer), [start with phone](#start-with-phone), volume, reset and [VR apps](#vr-apps).
 - **Reset settings** asks first. It returns all settings to their defaults, clears the controller layout, your viewer, favorites, recent apps, your
   [VR apps](#vr-apps) choices and your background, then starts [setup](#first-run) again. Open apps, downloads and browser data are kept.
 
@@ -200,6 +200,28 @@ window in front (blue title). To type in another window, select it: the keyboard
 It sends key presses, so it types only the letters, digits and symbols of a US keyboard: no accents or emoji. An app that
 ignores hardware keyboards will ignore it. It needs the helper.
 
+### After a crash or restart
+
+If VR ends without **Exit VR** (a crash, a restart, or Android closing it), it offers to open the same app windows again,
+in the same places. It offers this too if the helper stops while VR is open.
+
+- Apps start fresh: the window returns, not what was open in it. A window that another app had opened returns at its app's
+  start screen, or not at all if the app has none.
+- The offer returns when you press Home, until you answer it, open an app or exit VR.
+- Apps open one after another. One that does not open within 30 seconds is skipped, and one that ends VR twice while
+  reopening is no longer offered.
+- It needs the helper, and may ask for screen capture first.
+
+## Start with phone
+
+**Settings > Start with phone** opens VR when the phone starts. It is off by default.
+
+- A PIN, pattern or password must still be entered on the phone.
+- After a force stop, open the app once by hand.
+- On Android 10 and later, allow **Display over other apps** for OpenCardboardLink in Android's settings. Otherwise you
+  only get a notification to tap. Android 13 and later may hide that until you allow notifications.
+- Some phone makers block apps from starting this way.
+
 ## Helper
 
 Opening and controlling other apps needs a privileged helper process.
@@ -270,13 +292,14 @@ There is no pointer and no motion input.
 - Without the helper, a popup on the phone's screen takes the controller's buttons. Use gaze or tap for it.
 - If the helper is stopped by force, the two services stay on in Android's settings. They do nothing while VR is closed.
 - If Android closes OpenCardboardLink while a VR app runs, opening an app window asks for screen capture again.
-- The menus, app search and favorites, file picker, browser, environment, sound, lens correction, viewer profiles and head tracking prediction have only been compiled and unit tested, not run on a device.
+- The menus, app search and favorites, reopening windows, start with phone, file picker, browser, environment, sound, lens correction, viewer profiles and head tracking prediction have only been compiled and unit tested, not run on a device.
 - Head tracking is rotation only. Without a rotation sensor it combines the gyroscope and accelerometer and slowly drifts
   sideways: recenter when needed. Without a gyroscope it is slow and shaky, and VR says so.
 - Viewer profiles rely on the screen size that the phone reports, which can be wrong. Color fringes are not corrected.
 - Opening apps does not work on Android 14 or later: the required screen capture service is not built.
 - App windows and their keyboard have not been confirmed to work on a device. Android may pause apps that are not in front, so a video can stop.
 - A window that opens separately restarts, so it can lose what it had loaded. Files shared to it may not open.
+- After a crash, apps that you choose not to reopen may still run on the phone's own screen.
 - On Android 8 and later, an app that closes itself leaves an empty window, and separate windows are not caught.
 - Moving windows needs L2 on a DualSense; other controllers cannot do it yet.
 - On Android 6 and 7, with three or more windows, typing or pressing buttons in a later one hides and pauses some of the
