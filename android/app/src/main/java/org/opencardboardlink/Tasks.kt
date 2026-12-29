@@ -1,10 +1,24 @@
 package org.opencardboardlink
 
+/** What the helper lays over a window so that it does not get the keys. The names are those of activities. */
+enum class Cover(val activity: String) {
+    CLEAR("org.opencardboardlink.ClearCover"), OPAQUE("org.opencardboardlink.OpaqueCover")
+}
+
 /** Decides which Android tasks need a VR window. No Android dependencies, so it is unit tested. */
 object Tasks {
     /** The app whose window has the keyboard focus, from `dumpsys window windows`, or null. */
     fun focusedPackage(dump: String): String? =
         Regex("mCurrentFocus=Window\\{\\S+ (?:\\S+ )*?([\\w.]+)/").find(dump)?.groupValues?.get(1)
+
+    /**
+     * The covers needed, by display, for keys to reach [target]. Before Android 8 they go to the lowest display with
+     * a window that takes keys. Android also passes over a display whose windows are all below the focused app, but
+     * there is only one focused app. So one invisible cover can be used, and any other must hide its window.
+     */
+    fun covers(displays: Collection<Int>, target: Int): Map<Int, Cover> =
+        displays.filter { it < target }.sorted()
+            .mapIndexed { i, display -> display to if (i == 0) Cover.CLEAR else Cover.OPAQUE }.toMap()
 
     private const val HOME_STACK = 0 // the launcher and the recent apps screen
 

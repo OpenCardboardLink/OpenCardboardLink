@@ -411,7 +411,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun setupSpec(step: SetupStep) = when (step) {
         SetupStep.WELCOME -> WindowSpec("Welcome", "Setup", listOf(button("Start") { showSetup(SetupStep.ROOT) }),
             R.drawable.ic_gaze, "Accept the prompts on the phone, then put it in the viewer.\n" +
-                "Look at a button until the ring fills to select it.\nHold volume up to center the view.")
+                "Look at a button until the ring fills to select it.\nSelect Recenter below to center the view.")
         SetupStep.ROOT -> {
             val next = { showSetup(SetupStep.CONTROLLER) }
             WindowSpec("App access", "Setup", if (root == Root.MISSING)
@@ -497,7 +497,9 @@ class MainActivity : Activity(), SensorEventListener {
                     },
                     card(2, 4, "Background", R.drawable.ic_image) { go(Page.BACKGROUND) },
                     card(3, 4, "Exit VR", R.drawable.ic_exit) { finish() },
-                    Tile(220f, 560f, 840f, 140f, "Lens correction", kind = Tile.Kind.SLIDER) {}.also { it.value = lens.value },
+                    Tile(220f, 535f, 840f, 140f, "Lens correction", kind = Tile.Kind.SLIDER) {}.also { it.value = lens.value },
+                    Tile(320f, 692f, 300f, 76f, "Volume down", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_LOWER) },
+                    Tile(660f, 692f, 300f, 76f, "Volume up", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_RAISE) },
                 ))
             }
             Page.BACKGROUND -> background()
@@ -1001,6 +1003,12 @@ class MainActivity : Activity(), SensorEventListener {
             if (setup == SetupStep.WELCOME || setup == SetupStep.ROOT) return // the root notice comes first
             if (setup != null) setup = SetupStep.LAYOUT
             return startBinding()
+        }
+        // The phone's own buttons are out of reach in the viewer.
+        if (!prefs.contains(token)) when (token) {
+            DualSense.token(DualSense.Button.R3) -> return renderer.recenter()
+            DualSense.token(DualSense.Button.L1) -> return changeVolume(AudioManager.ADJUST_LOWER)
+            DualSense.token(DualSense.Button.R1) -> return changeVolume(AudioManager.ADJUST_RAISE)
         }
         if (appOpen && token == DualSense.token(DualSense.Button.SQUARE) && !prefs.contains(token)) return toggleKeyboard()
         val action = prefs.getString(token, null)?.let { Action.valueOf(it) } ?: preset

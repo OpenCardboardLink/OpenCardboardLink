@@ -16,5 +16,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Started by the helper on app windows that must not get keys. -->
+        <activity android:name=".ClearCover" android:exported="false" android:allowEmbedded="true"
+            android:taskAffinity="org.opencardboardlink.cover" android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name=".OpaqueCover" android:exported="false" android:allowEmbedded="true"
+            android:taskAffinity="org.opencardboardlink.cover" android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Black.NoTitleBar" />
     </application>
 </manifest>

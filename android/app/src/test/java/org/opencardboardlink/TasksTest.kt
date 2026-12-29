@@ -38,4 +38,13 @@ class TasksTest {
         assertNull(focused("mCurrentFocus=null"))
         assertNull(focused("mCurrentFocus=Window{41f0a2c u0 PopupWindow:3f2}"))
     }
+
+    @Test fun windowsOnLowerDisplaysAreCoveredAndOnlyOneCoverIsClear() {
+        assertEquals(emptyMap<Int, Cover>(), Tasks.covers(listOf(9, 4, 7), target = 4))
+        assertEquals(mapOf(4 to Cover.CLEAR), Tasks.covers(listOf(9, 4, 7), target = 7))
+        assertEquals(mapOf(4 to Cover.CLEAR, 7 to Cover.OPAQUE), Tasks.covers(listOf(9, 4, 7), target = 9))
+    }
+
+    @Test fun coverNamesAreThoseOfTheActivities() =
+        assertEquals(listOf(ClearCover::class.java.name, OpaqueCover::class.java.name), Cover.values().map { it.activity })
 }

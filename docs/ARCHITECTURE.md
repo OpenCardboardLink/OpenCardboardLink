@@ -17,6 +17,7 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `VrRenderer.kt` | Stereo OpenGL ES scene: environment, curved panels, pointer, reticle |
 | `UiPainter.kt` | Draws the menu, bottom bar and window titles into bitmaps |
 | `Ui.kt` | Panel geometry and hit testing, D-pad navigation, dwell timer, address parsing |
+| `Covers.kt` | Invisible and opaque activities that keep keys away from a window |
 | `Keyboard.kt` | Keys and layout of the keyboard for app windows |
 | `Workspace.kt` | Placement, layout and dragging of app windows, and the pointer among them |
 | `Tasks.kt` | Decides which Android tasks need a window |
@@ -63,8 +64,12 @@ Android 6 shows its own keyboard only on the phone's screen, so app windows have
 turns each character into key events for the window's display.
 
 Before Android 10 there is one focused window for all displays. Android looks for it on the phone's screen first, then on
-the other displays from the oldest. So the VR window refuses focus while apps are shown, and of several app windows
-the first one opened gets the keys. Touches carry a display and do not depend on this.
+the other displays from the oldest. So the VR window refuses focus while apps are shown. Touches carry a display and do not depend on this.
+
+To send keys to a window that was not opened first, the helper covers the ones before it (Android 6 and 7). Android
+skips a display if the focused app lies above all its windows, so the first window gets an invisible cover that is
+made the focused app. There is only one focused app, so further windows get an opaque cover, which hides and pauses
+the app under it. The helper checks the covers before each key and removes those that are not needed.
 
 Sensor events arrive on their own thread, so drawing the menus does not hold up head tracking.
 
@@ -95,7 +100,7 @@ another build.
 | | `F <display>` | Give a window the keys |
 | | `K <display> <keycode>` | Send a key |
 | | `I <display> <character>` | Type a character, given as its ASCII code |
-| | `A <display>` | Warn if keys would not reach a window |
+| | `A <display>` | Point the keys at a window, and warn if that fails |
 | | `T <display> <action> <x> <y>` | Touch |
 | | `C <display>` | Close a window |
 | | `Q` | Close all windows, on leaving VR |
@@ -121,5 +126,5 @@ plays only while the activity is resumed and no app window is shown.
 ## Tests
 
 JUnit tests in `android/app/src/test/` cover pose math, the pointer, DualSense and Joy-Con detection, lens correction,
-window layout, the keyboard, the choice of tasks that need a window, download names and status, the setup logic in `Setup.kt`, the
+window layout, the keyboard, the choice of tasks that need a window or a cover, download names and status, the setup logic in `Setup.kt`, the
 file logic in `Files.kt` and the menu logic in `Ui.kt`. Rendering, the browser and the helper have no automated tests.
