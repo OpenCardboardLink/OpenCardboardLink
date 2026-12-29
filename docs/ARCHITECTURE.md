@@ -19,7 +19,7 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `Ui.kt` | Panel geometry and hit testing, D-pad navigation, dwell timer, address parsing |
 | `Covers.kt` | Invisible and opaque activities that keep keys away from a window |
 | `Keyboard.kt` | Keys and layout of the keyboard for app windows |
-| `Workspace.kt` | Placement, layout and dragging of app windows, and the pointer among them |
+| `Workspace.kt` | Placement, layout and dragging of app windows, the pointer among them, and how the bottom bar follows the view |
 | `Tasks.kt` | Decides which Android tasks need a window |
 | `Files.kt` | File picker listing, safe file replacement, image sizing |
 | `Backdrop.kt` | Loads and imports the background image and sound |
@@ -38,8 +38,11 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 
 The world has +x right, +y up and -z forward. The environment is an equirectangular image on a sphere that
 turns with the head and has no eye offset. A background the user picks is converted to that form and copied to
-private storage on a separate file thread. Menus, the browser and apps are on cylinders around the viewer
-(`Curved`), so a gaze ray or a pointer position converts directly to panel coordinates.
+private storage on a separate file thread. Menus, the browser and apps are on parts of vertical cylinders
+(`Curved`). The menu, browser and landscape windows curve more than a circle around the viewer (`WIDE_BEND`). The viewer is inside every cylinder, so a gaze ray or a pointer position converts directly to panel coordinates.
+
+The bottom bar and the menu each have a yaw of their own. The bar (`Follower`) rests until the view passes its side,
+then glides until it is centered. The menu and browser stay where they are, but one that would open out of view opens above the bar.
 
 Menus are redrawn on the main thread only when something changes, and the GL thread uploads the new bitmap.
 Each app window and the browser draw into their own `SurfaceTexture` through their own virtual display.
@@ -77,7 +80,8 @@ Sensor events arrive on their own thread, so drawing the menus does not hold up 
 
 Each open app is a window with its own virtual display, up to six. All stand on one cylinder around the viewer,
 so a window's position is a yaw and a height. They form a centered row until the user drags one; after that,
-nothing moves by itself and new windows take the nearest free spot.
+nothing moves by itself and new windows take the nearest free spot. **Bring here** makes a row again,
+above the bar, and everything glides there (`Glide`).
 
 On Android 6 and 7 the helper puts one task on each display. Stock Android 6 opens every new task on the phone's
 own screen, over VR, whichever display started it. So while windows are open the helper checks the task list
@@ -126,5 +130,5 @@ plays only while the activity is resumed and no app window is shown.
 ## Tests
 
 JUnit tests in `android/app/src/test/` cover pose math, the pointer, DualSense and Joy-Con detection, lens correction,
-window layout, the keyboard, the choice of tasks that need a window or a cover, download names and status, the setup logic in `Setup.kt`, the
+window layout, the bar that follows the view, the keyboard, the choice of tasks that need a window or a cover, download names and status, the setup logic in `Setup.kt`, the
 file logic in `Files.kt` and the menu logic in `Ui.kt`. Rendering, the browser and the helper have no automated tests.

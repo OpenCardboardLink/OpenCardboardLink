@@ -15,6 +15,32 @@ class UiTest {
         }
     }
 
+    @Test fun aTurnedPanelIsHitWhereItIsDrawn() {
+        for (turned in listOf(1f, -2f, 3.1f)) { // the last one reaches past straight behind
+            val p = panel.point(0.9f, 0.2f, turned)
+            val hit = panel.hit(p[0], p[1], p[2], turned)!!
+            assertEquals(0.9f, hit.first, 1e-4f)
+            assertEquals(0.2f, hit.second, 1e-4f)
+        }
+        assertNull(panel.hit(0f, 0f, -1f, 1f))
+    }
+
+    @Test fun aBentPanelIsHitWhereItIsDrawnAndItsSidesComeCloser() {
+        val bent = Curved(2.5f, 2.56f, 0.1f, 1.6f, WIDE_BEND)
+        for ((u, v) in listOf(0.5f to 0.5f, 0f to 0.1f, 0.3f to 1f, 0.98f to 0.4f)) for (turned in listOf(0f, -2.9f)) {
+            val p = bent.point(u, v, turned)
+            val (hitU, hitV) = bent.locate(wrap(kotlin.math.atan2(p[0], -p[2]) - turned), p[1] / kotlin.math.hypot(p[0], p[2]))
+            assertEquals(u, hitU, 1e-4f)
+            assertEquals(v, hitV, 1e-4f)
+        }
+        assertEquals(2.5f, bent.distance(0f), 1e-4f)
+        assertTrue(bent.distance(bent.arc / 2) < 2.3f)
+        assertEquals("it looks about as wide as before", 2.56f / 2.5f, bent.arc, 0.02f)
+        assertNull(bent.hit(0f, 0f, 1f))
+        val edge = bent.point(1f, 0.5f)
+        assertEquals(bent.arc / 2, kotlin.math.atan2(edge[0], -edge[2]), 1e-4f)
+    }
+
     @Test fun raysOutsideThePanelMiss() {
         assertNull(panel.hit(0f, 0f, 1f)) // behind
         assertNull(panel.hit(0f, 1f, -1f)) // above
@@ -44,11 +70,11 @@ class UiTest {
     @Test fun dpadStopsAtAWideTileBelow() {
         val settings = listOf(220f, 510f, 800f).map { floatArrayOf(it, 250f, 260f, 260f) } +
             listOf(floatArrayOf(220f, 560f, 840f, 140f)) + // the slider
-            (0..5).map { floatArrayOf(250f + it * 168f, 878f, 150f, 176f) } // the dock
+            (0..6).map { floatArrayOf(236f + it * 146f, 878f, 140f, 176f) } // the dock
         for (card in 0..2) assertEquals(3, neighbor(settings, card, Action.DOWN))
-        for (button in 4..9) assertEquals(3, neighbor(settings, button, Action.UP))
+        for (button in 4..10) assertEquals(3, neighbor(settings, button, Action.UP))
         assertEquals(1, neighbor(settings, 3, Action.UP))
-        assertTrue(neighbor(settings, 3, Action.DOWN) in 4..9)
+        assertTrue(neighbor(settings, 3, Action.DOWN) in 4..10)
     }
 
     @Test fun dwellActivatesOnceUntilTheGazeMoves() {

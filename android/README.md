@@ -33,11 +33,17 @@ Android 14 and later block apps that target this old an API from ordinary instal
 3. After a layout is made, gaze select goes back to your setting (off by default). If you choose gaze or skip the
    layout, gaze select stays on.
 
-Setup runs until you finish it once. Clear the app's data to see it again.
+Setup runs until you finish it once. To run it again, use **Settings > Reset settings**.
 
 ## Menus
 
-The bar below you has **Apps, Browser, PC VR** (not built yet), **Settings, Recenter** and **Sound**.
+The bar below you has **Apps, Browser, PC VR** (not built yet), **Settings, Bring here,
+Recenter** and **Sound**.
+
+- **The bar follows you:** turn past its side and it glides back in front of you. It rests while you look at or above
+  it, so you can aim at its buttons, and it stays below eye level. The keyboard for app windows does the same.
+- **Bring here** glides the menu or browser and all app windows to above the bar. App windows line up in one row again,
+  also those you dragged.
 
 - **Select:** use a controller, or look at something and tap the screen.
 - With gaze select off, looking at something does not highlight it. Only the controller moves the highlight.
@@ -50,7 +56,9 @@ The bar below you has **Apps, Browser, PC VR** (not built yet), **Settings, Rece
 - Nothing needs the phone's own buttons. In menus, they change the volume, and holding volume up recenters. While app
   windows are shown they go to the app.
 - **Phone Back button:** leaves a menu page.
-- **Settings:** controller setup, gaze select, background, Exit VR and lens correction.
+- **Settings:** controller setup, gaze select, background, Exit VR, lens correction, volume and reset.
+- **Reset settings** asks first. It returns all settings to their defaults, clears the controller layout and your
+  background, then starts [setup](#first-run) again. Open apps, downloads and browser data are kept.
 
 ### Lens correction
 
@@ -101,6 +109,7 @@ Open an app, press Home, and open another: they stand side by side, up to six.
   or, with no pointer, the one you look at.
 - **Buttons** act on that same window. The one with the blue title is in front.
 - **Type:** press Square, or select the keyboard button in the title. See [Keyboard](#keyboard).
+- **Bring back:** select **Bring here** on the bar to line up all windows in front of you.
 - **Close:** point or look at the X in the title and select it. Exit VR closes all apps.
 - **Home** switches between the windows and the app menu. Choosing an app that is already open brings it forward.
 - **New windows** (Android 6 and 7): when an app opens something separately, such as a link in another app, it gets
@@ -175,7 +184,7 @@ There is no pointer and no motion input.
 | The keyboard types nowhere, or in another app | Select the text field first. Read the message above the keyboard. If it names another app, close that one |
 | "Screen permission denied" | Open an app again and accept the prompt |
 | "Allow storage in Android's settings" | Android settings > Apps > OpenCardboardLink > Permissions |
-| Menus face the wrong way | Look ahead and recenter |
+| Menus face the wrong way | Look ahead and recenter, or select **Bring here** |
 
 ## Known limits
 

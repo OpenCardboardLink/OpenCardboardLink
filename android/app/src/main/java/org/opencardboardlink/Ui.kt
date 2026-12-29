@@ -6,24 +6,43 @@ import kotlin.math.*
 /** Menu logic without Android dependencies, so it is unit tested. */
 
 /**
- * A panel curved around the viewer: part of a vertical cylinder centered ahead (-z).
- * Panel coordinates u, v are fractions from the top left.
+ * A panel curved toward the viewer: part of a vertical cylinder whose middle is [radius] ahead (-z). With a [bend]
+ * (the cylinder's own radius) smaller than that, it curves more than a circle around the viewer and its sides come closer.
+ * Panel coordinates u, v are fractions from the top left. "Turned" is how far the panel has been moved around the
+ * viewer, in radians to the right. The bend must be more than half the radius, so the viewer is inside the cylinder.
  */
-class Curved(val radius: Float, val width: Float, val centerY: Float, val height: Float) {
-    val arc = width / radius // radians
+class Curved(val radius: Float, val width: Float, val centerY: Float, val height: Float, private val bend: Float = radius) {
+    private val axis = radius - bend // from the viewer to the middle of the cylinder
+    private val span = width / bend // radians around that middle
+    /** Width as the viewer sees it, in radians. */
+    val arc = if (axis == 0f) span else 2 * atan2(bend * sin(span / 2), axis + bend * cos(span / 2))
 
-    fun point(u: Float, v: Float, r: Float = radius): FloatArray {
-        val yaw = (u - 0.5f) * arc
-        return floatArrayOf(r * sin(yaw), (centerY + (0.5f - v) * height) * r / radius, -r * cos(yaw))
+    fun point(u: Float, v: Float, turned: Float = 0f): FloatArray {
+        val angle = (u - 0.5f) * span
+        val right = bend * sin(angle)
+        val ahead = axis + bend * cos(angle)
+        return floatArrayOf(right * cos(turned) + ahead * sin(turned), centerY + (0.5f - v) * height,
+            right * sin(turned) - ahead * cos(turned))
+    }
+
+    /** Horizontal distance from the viewer to the cylinder, [yaw] radians to the right of the panel's middle. */
+    fun distance(yaw: Float): Float {
+        val side = axis * sin(yaw)
+        return axis * cos(yaw) + sqrt(bend * bend - side * side)
+    }
+
+    /** Where a ray meets the panel or its extension past the edges, as (u, v). [slope] is its height per meter ahead. */
+    fun locate(yaw: Float, slope: Float, raised: Float = 0f): Pair<Float, Float> {
+        val away = distance(yaw)
+        return 0.5f + atan2(away * sin(yaw), away * cos(yaw) - axis) / span to
+            0.5f - (slope * away - centerY - raised) / height
     }
 
     /** Where a ray from the viewer in direction (x, y, z) meets the panel, as (u, v), or null. */
-    fun hit(x: Float, y: Float, z: Float): Pair<Float, Float>? {
+    fun hit(x: Float, y: Float, z: Float, turned: Float = 0f): Pair<Float, Float>? {
         val flat = hypot(x, z)
         if (flat < 1e-6f) return null
-        val u = 0.5f + atan2(x, -z) / arc
-        val v = 0.5f - (y * radius / flat - centerY) / height
-        return if (u in 0f..1f && v in 0f..1f) u to v else null
+        return locate(wrap(atan2(x, -z) - turned), y / flat).takeIf { it.first in 0f..1f && it.second in 0f..1f }
     }
 }
 

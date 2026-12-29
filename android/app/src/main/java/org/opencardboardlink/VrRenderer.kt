@@ -25,7 +25,7 @@ private const val RETICLE_DISTANCE = 2.3f
 const val BROWSER_WIDTH = 1280
 const val BROWSER_HEIGHT = 800
 
-val WINDOW_SHAPE = Curved(2.5f, 2.56f, 0.12f, 2.56f * WINDOW_HEIGHT / PANEL_WIDTH)
+val WINDOW_SHAPE = Curved(2.5f, 2.56f, 0.12f, 2.56f * WINDOW_HEIGHT / PANEL_WIDTH, WIDE_BEND)
 val DOCK_SHAPE = Curved(2.4f, 2.1f, -0.95f, 2.1f * DOCK_HEIGHT / PANEL_WIDTH)
 
 enum class Screen { NONE, APPS, BROWSER }
@@ -65,6 +65,9 @@ class VrRenderer(
     /** Shown instead of the dock, or null. */
     @Volatile var keyboard: Bitmap? = null
     @Volatile var screen = Screen.NONE
+    /** Where the bottom bar or keyboard is, and the menu or browser: yaw in radians, right is positive. */
+    @Volatile var barYaw = 0f
+    @Volatile var menuYaw = 0f
     /** Pointer position in the world, or null when hidden. Replaced, never mutated. */
     @Volatile var pointer: FloatArray? = null
     @Volatile var dwell = 0f
@@ -340,12 +343,14 @@ class VrRenderer(
                 val at = panel.placement
                 if (panel.frames != null) draw(external, curved(at.shape), placed(vp, at.yaw, at.y), panel.texture, EXTERNAL)
                 if (panel.titleSlot.texture != 0)
-                    draw(flat, curved(TITLE_SHAPE), placed(vp, at.yaw, at.titleY), panel.titleSlot.texture)
+                    draw(flat, curved(at.titleShape), placed(vp, at.yaw, at.titleY), panel.titleSlot.texture)
             }
-            if (shown == Screen.BROWSER) draw(external, curved(WINDOW_SHAPE), vp, browserTexture, EXTERNAL)
-            if (showWindow) draw(flat, curved(WINDOW_SHAPE), vp, windowSlot.texture)
-            if (keys != null) draw(flat, curved(KEYBOARD_SHAPE), vp, keyboardSlot.texture)
-            else if (dockSlot.texture != 0) draw(flat, curved(DOCK_SHAPE), vp, dockSlot.texture)
+            val menu = placed(vp, menuYaw, 0f)
+            val bar = placed(vp, barYaw, 0f)
+            if (shown == Screen.BROWSER) draw(external, curved(WINDOW_SHAPE), menu, browserTexture, EXTERNAL)
+            if (showWindow) draw(flat, curved(WINDOW_SHAPE), menu, windowSlot.texture)
+            if (keys != null) draw(flat, curved(KEYBOARD_SHAPE), bar, keyboardSlot.texture)
+            else if (dockSlot.texture != 0) draw(flat, curved(DOCK_SHAPE), bar, dockSlot.texture)
 
             pointer?.let { // white dot with a dark rim, turned to face the viewer
                 val model = FloatArray(16)
