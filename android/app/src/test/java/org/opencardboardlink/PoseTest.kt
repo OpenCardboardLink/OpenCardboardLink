@@ -11,4 +11,10 @@ class PoseTest {
         val f = Pose.forward(Pose.viewFromSensor(upright))
         assertArrayEquals(floatArrayOf(0f, 0f, -1f), f, 1e-5f)
     }
+
+    @Test fun writesOverAnOldMatrix() {
+        val old = FloatArray(16) { 9f }
+        assertSame(old, Pose.viewFromSensor(upright, old))
+        assertArrayEquals(Pose.viewFromSensor(upright), old, 0f)
+    }
 }
