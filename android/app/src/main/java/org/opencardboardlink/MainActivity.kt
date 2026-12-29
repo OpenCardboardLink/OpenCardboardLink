@@ -49,6 +49,7 @@ private const val TOAST_MILLIS = 5000L
 private const val TILES_PER_PAGE = 15
 private const val ROWS_PER_PAGE = 4
 private const val NOTICE_MILLIS = 10_000L
+private const val HEALTH_NANOS = 250_000_000L // between checks of head tracking
 // One prompt covers both.
 private val STORAGE = arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
 private const val STORAGE_AT_START = 2
@@ -75,6 +76,9 @@ class MainActivity : Activity(), SensorEventListener {
     private lateinit var view: GLSurfaceView
     private lateinit var renderer: VrRenderer
     private lateinit var sensors: SensorManager
+    private val tracker = Tracker()
+    private val health = TrackingHealth()
+    private var healthChecked = 0L
     private var projection: MediaProjection? = null
     private var browserSurface: Surface? = null
     private var browser: Browser? = null
@@ -169,6 +173,13 @@ class MainActivity : Activity(), SensorEventListener {
     // Drawing the menus takes long enough to hold up head tracking, so that has a thread of its own.
     private val trackingThread = HandlerThread("head-tracking", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
     private val tracking by lazy { trackingThread.start(); Handler(trackingThread.looper) }
+    private val displays by lazy { getSystemService(Context.DISPLAY_SERVICE) as DisplayManager }
+    // Turning from one landscape to the other tells the activity nothing.
+    private val displayChanges = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(id: Int) {}
+        override fun onDisplayRemoved(id: Int) {}
+        override fun onDisplayChanged(id: Int) { if (id == Display.DEFAULT_DISPLAY) readDisplay() }
+    }
     private val io = Executors.newSingleThreadExecutor()
     private val files = Executors.newSingleThreadExecutor() // listing, reading and copying the user's files
     @Volatile private var previewRound = 0 // a new round abandons the previews still being read
@@ -182,7 +193,7 @@ class MainActivity : Activity(), SensorEventListener {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         volumeControlStream = AudioManager.STREAM_MUSIC
         sensors = getSystemService(Context.SENSOR_SERVICE) as SensorManager
-        renderer = VrRenderer { web ->
+        renderer = VrRenderer(tracker) { web ->
             runOnUiThread {
                 browserSurface = web
                 browser?.setSurface(web)
@@ -1052,6 +1063,7 @@ class MainActivity : Activity(), SensorEventListener {
         }
         lens.update(seconds)
         updateLens()
+        checkTracking()
         if (message.isNotEmpty() && SystemClock.uptimeMillis() > messageUntil) { message = ""; repaintDock() }
         else if (now() != minute) repaintDock()
         gaze()
@@ -1671,11 +1683,9 @@ class MainActivity : Activity(), SensorEventListener {
         stopped = false
         away = false
         view.onResume()
-        if (!active) { active = true; connect() }
-        val sensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
-            ?: sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-        if (sensor == null) toast("No motion sensor")
-        else sensors.registerListener(this, sensor, SensorManager.SENSOR_DELAY_FASTEST, tracking)
+        if (!active) { active = true; connect(); startTracking() } // else it goes on, as a restart can move the front
+        health.hold(SystemClock.elapsedRealtimeNanos())
+        readDisplay()
         if (page == Page.BROWSER) browser?.resume()
         if (!running) { running = true; lastFrame = 0L; nextFrame() }
         updateOverlay()
@@ -1715,6 +1725,7 @@ class MainActivity : Activity(), SensorEventListener {
         Choreographer.getInstance().removeFrameCallback(frame)
         io.execute { socket?.close() }
         sensors.unregisterListener(this)
+        displays.unregisterDisplayListener(displayChanges)
         view.onPause()
     }
 
@@ -1877,17 +1888,58 @@ class MainActivity : Activity(), SensorEventListener {
         return true
     }
 
-    override fun onSensorChanged(event: SensorEvent) {
-        val device = FloatArray(9)
-        val screen = FloatArray(9)
-        SensorManager.getRotationMatrixFromVector(device, event.values)
-        @Suppress("DEPRECATION")
-        val flipped = windowManager.defaultDisplay.rotation == Surface.ROTATION_270
-        SensorManager.remapCoordinateSystem(device,
-            if (flipped) SensorManager.AXIS_MINUS_Y else SensorManager.AXIS_Y,
-            if (flipped) SensorManager.AXIS_X else SensorManager.AXIS_MINUS_X, screen)
-        renderer.head = Pose.viewFromSensor(screen)
+    /** Starts the best sensors this phone has, or starts them again. */
+    private fun startTracking() {
+        sensors.unregisterListener(this)
+        fun has(type: Int) = sensors.getDefaultSensor(type) != null
+        val source = TrackingSource.choose(has(Sensor.TYPE_GAME_ROTATION_VECTOR), has(Sensor.TYPE_ROTATION_VECTOR),
+            has(Sensor.TYPE_GYROSCOPE), has(Sensor.TYPE_ACCELEROMETER), has(Sensor.TYPE_MAGNETIC_FIELD))
+        tracker.start(source)
+        health.start(source, SystemClock.elapsedRealtimeNanos())
+        val types = when (source) { // with a rotation sensor the gyroscope is only for prediction, and may be missing
+            TrackingSource.GAME_ROTATION -> listOf(Sensor.TYPE_GAME_ROTATION_VECTOR, Sensor.TYPE_GYROSCOPE)
+            TrackingSource.ROTATION -> listOf(Sensor.TYPE_ROTATION_VECTOR, Sensor.TYPE_GYROSCOPE)
+            TrackingSource.GYRO_GRAVITY -> listOf(Sensor.TYPE_GYROSCOPE, Sensor.TYPE_ACCELEROMETER)
+            TrackingSource.GRAVITY_MAGNET -> listOf(Sensor.TYPE_ACCELEROMETER, Sensor.TYPE_MAGNETIC_FIELD)
+            TrackingSource.NONE -> emptyList()
+        }
+        for (type in types) sensors.getDefaultSensor(type)?.let {
+            sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST, tracking)
+        }
+        displays.unregisterDisplayListener(displayChanges)
+        displays.registerDisplayListener(displayChanges, null)
     }
 
-    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    /** Which way up the screen is, and how far ahead to predict for it. */
+    private fun readDisplay() {
+        @Suppress("DEPRECATION")
+        val display = windowManager.defaultDisplay
+        tracker.turn = display.rotation
+        renderer.lead = Tracker.displayLead(display.refreshRate)
+    }
+
+    /** Says when head tracking gets worse or better. */
+    private fun checkTracking() {
+        val time = SystemClock.elapsedRealtimeNanos()
+        if (time - healthChecked < HEALTH_NANOS) return
+        healthChecked = time
+        // Newer Android versions may send an app in the background no samples.
+        if (stopped && overlay == null) health.hold(time)
+        else if (health.update(time, tracker.lastArrival)) { toast(health.message()); repaintDock() }
+    }
+
+    // Both of these run on the tracking thread.
+    override fun onSensorChanged(event: SensorEvent) {
+        val arrival = SystemClock.elapsedRealtimeNanos()
+        when (event.sensor.type) {
+            Sensor.TYPE_GYROSCOPE -> tracker.gyro(event.values, event.timestamp, arrival)
+            Sensor.TYPE_ACCELEROMETER -> tracker.gravity(event.values, event.timestamp, arrival)
+            Sensor.TYPE_MAGNETIC_FIELD -> tracker.magnet(event.values, event.timestamp, arrival)
+            else -> tracker.rotation(event.values, event.timestamp, arrival)
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) {
+        if (sensor.type == Sensor.TYPE_GAME_ROTATION_VECTOR || sensor.type == Sensor.TYPE_ROTATION_VECTOR) health.accuracy(accuracy)
+    }
 }

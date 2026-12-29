@@ -373,6 +373,15 @@ class TrackingTest {
         assertEquals(TrackingState.LOST, h.state)
     }
 
+    @Test fun samplesMissedOutOfSightDoNotCount() {
+        val h = TrackingHealth()
+        h.start(TrackingSource.GAME_ROTATION, start)
+        assertFalse(h.update(start + s, start + s))
+        h.hold(start + 60 * s)
+        assertFalse(h.update(start + 60 * s + 400 * ms, start + s))
+        assertTrue(h.update(start + 60 * s + 501 * ms, start + s))
+    }
+
     @Test fun poorOnlyWhenItLasts() {
         val h = TrackingHealth()
         fun at(seconds: Int) = h.update(start + seconds * s, start + seconds * s)

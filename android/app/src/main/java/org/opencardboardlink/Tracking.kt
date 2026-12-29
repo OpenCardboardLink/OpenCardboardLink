@@ -334,6 +334,9 @@ class TrackingHealth {
         rated = false
     }
 
+    /** While VR is out of sight, and when it comes back: missing samples do not count until now. */
+    fun hold(now: Long) { started = now }
+
     /** The accuracy of the rotation sensor, as in SensorManager.SENSOR_STATUS_*. From any thread. */
     fun accuracy(status: Int) {
         if (status > 0) rated = true

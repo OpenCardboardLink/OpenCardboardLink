@@ -238,6 +238,8 @@ There is no pointer and no motion input.
 - If the helper is stopped by force, the two services stay on in Android's settings. They do nothing while VR is closed.
 - If Android closes OpenCardboardLink while a VR app runs, opening an app window asks for screen capture again.
 - The menus, file picker, browser, environment, sound and lens correction have only been compiled and unit tested, not run on a device.
+- Head tracking is rotation only. Without a rotation sensor it combines the gyroscope and accelerometer and slowly drifts
+  sideways: recenter when needed. Without a gyroscope it is slow and shaky, and VR says so.
 - No viewer profiles. Lens correction assumes each lens is centered on its half of the screen, and does not correct
   color fringes.
 - Opening apps does not work on Android 14 or later: the required screen capture service is not built.

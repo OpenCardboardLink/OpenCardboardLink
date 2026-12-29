@@ -37,6 +37,7 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `Controls.kt` | The actions controllers can be bound to, and Joy-Con stick detection |
 | `Pointer.kt` | Stick-driven pointer in the browser |
 | `Pose.kt` | Sensor rotation to view matrix |
+| `Tracking.kt` | Sensor choice, fusion for phones without a rotation sensor, prediction, and tracking quality |
 
 ## Rendering
 
@@ -78,7 +79,11 @@ skips a display if the focused app lies above all its windows, so the first wind
 made the focused app. There is only one focused app, so further windows get an opaque cover, which hides and pauses
 the app under it. The helper checks the covers before each key and removes those that are not needed.
 
-Sensor events arrive on their own thread, so drawing the menus does not hold up head tracking.
+Sensor events arrive on their own thread, so drawing the menus does not hold up head tracking. The renderer asks
+`Tracker` for the head's rotation just before it draws. The gyroscope predicts it to when the frame should be seen: two
+display frames ahead, and at most 50 ms from the last sample. That delay is an estimate, not measured. A nearly still head
+is not predicted. Phones without a rotation sensor use the gyroscope and accelerometer, where left and right drift slowly,
+or the accelerometer and magnetometer, which is slow and shaky. `TrackingHealth` decides when to say that tracking is lost or poor.
 
 ## App windows
 
@@ -170,6 +175,6 @@ plays only while the activity is resumed and no app window is shown.
 
 ## Tests
 
-JUnit tests in `android/app/src/test/` cover pose math, the pointer, DualSense and Joy-Con detection, lens correction,
+JUnit tests in `android/app/src/test/` cover pose math, head prediction, sensor fusion, tracking quality, the pointer, DualSense and Joy-Con detection, lens correction,
 window layout, the bar that follows the view, the keyboard, the choice of tasks that need a window or a cover, download names and status, the VR app logic in `VrApps.kt`, the popup and notification logic in `Alerts.kt`, the setup logic in `Setup.kt`, the
 file logic in `Files.kt` and the menu logic in `Ui.kt`. Rendering, the browser, the helper and the two Android services have no automated tests.

@@ -6,6 +6,7 @@ import android.opengl.GLES20.*
 import android.opengl.GLSurfaceView
 import android.opengl.GLUtils
 import android.opengl.Matrix
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import java.nio.ByteBuffer
@@ -50,11 +51,12 @@ class AppPanel(val ready: (Surface) -> Unit) {
 internal class Slot(var texture: Int = 0, var source: Bitmap? = null)
 
 class VrRenderer(
+    private val tracker: Tracker,
     /** Called on the GL thread with the surface the browser's display draws into. */
     private val browserReady: (Surface) -> Unit,
 ) : GLSurfaceView.Renderer {
-    /** Latest head view matrix. Replaced (never mutated) by the sensor thread. */
-    @Volatile var head: FloatArray? = null
+    /** Nanoseconds from drawing a frame until it is seen, which the head's rotation is predicted for. */
+    @Volatile var lead = Tracker.displayLead(60f)
     /** The view matrix last drawn, recenter included. Replaced, never mutated. */
     @Volatile var view = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
         private set
@@ -290,14 +292,6 @@ class VrRenderer(
     override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) { width = w; height = h }
 
     override fun onDrawFrame(gl: GL10?) {
-        val sample = head
-        val current = sample?.copyOf() ?: FloatArray(16).also { Matrix.setIdentityM(it, 0) }
-        if (sample != null && recenterRequested) {
-            yawOffset = Pose.yawDegrees(sample)
-            recenterRequested = false
-        }
-        Matrix.rotateM(current, 0, -yawOffset, 0f, 1f, 0f)
-        view = current
         val open = panels
         for (panel in open) {
             panel.frames?.updateTexImage()
@@ -325,6 +319,17 @@ class VrRenderer(
         val (halfWidth, halfHeight) = Lens.halfView(strength, aspect)
         val projection = FloatArray(16)
         Matrix.frustumM(projection, 0, -halfWidth * 0.1f, halfWidth * 0.1f, -halfHeight * 0.1f, halfHeight * 0.1f, 0.1f, 50f)
+
+        // As late as possible: the uploads above take time, and clearing may wait for the screen.
+        val current = FloatArray(16)
+        if (!tracker.view(SystemClock.elapsedRealtimeNanos() + lead, current)) Matrix.setIdentityM(current, 0)
+        else if (recenterRequested) {
+            yawOffset = Pose.yawDegrees(current)
+            recenterRequested = false
+        }
+        Matrix.rotateM(current, 0, -yawOffset, 0f, 1f, 0f)
+        view = current
+
         // The environment is infinitely far away: it turns with the head, the same for both eyes.
         val distant = FloatArray(16)
         Matrix.multiplyMM(distant, 0, projection, 0, current, 0)
