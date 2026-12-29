@@ -21,7 +21,7 @@ The sections below describe direction and rules. This one describes what exists.
 - Kotlin and OpenGL ES 2.0, with no libraries beyond the Kotlin standard library. minSdk 23, targetSdk 23, compileSdk 35.
 - Stereo VR home with a 360 environment and ambient sound, curved menus, icon bar that follows the view, app grid, optional gaze selection (off by default).
 - User-chosen background: JPG image and MP3 sound, picked from storage inside VR.
-- WebView browser with downloads on a private virtual display.
+- WebView browser with bookmarks, history, full-screen video and downloads on a private virtual display.
 - 2D apps in up to six draggable windows, each on its own virtual display, controlled through a privileged helper (root, or ADB on Android 8+).
 - VR apps (detected from the manifest, or chosen in Settings) open full screen; the helper returns on PS or Home.
 - VR keyboard for app windows, which sends ASCII key events through the helper.
@@ -30,14 +30,15 @@ The sections below describe direction and rules. This one describes what exists.
 - First-run setup in VR: root check, controller question, controller layout. It runs with gaze on, and again after
   Settings > Reset settings.
 - DualSense and Joy-Con input, 3DoF tracking with gyroscope prediction, recentering.
-- Lens correction with one strength setting (`Lens.kt`), on by default.
+- Lens correction with one strength setting (`Lens.kt`), on by default. Viewer profiles (`Viewer.kt`): Cardboard v1 and v2,
+  a Cardboard app's saved file, or a viewer link.
 
-**Not built:** PC server, SteamVR driver, USB transport, OCL Protocol, viewer profiles, session
+**Not built:** PC server, SteamVR driver, USB transport, OCL Protocol, session
 restore, startup integration, media projection service (needed to open apps on Android 14+), CI.
 
 **Verified on hardware:** only showing an app and pointer taps with a DualSense on a rooted Galaxy Note 4
 (Android 6.0.1), before the current menus. The current menus, app windows, VR apps, popups and notifications, setup, file picker, gaze, browser,
-environment, sound and lens correction have not been run on any device.
+environment, sound, lens correction, viewer profiles and head tracking prediction have not been run on any device.
 
 **Build and test**, from `android/`:
 
@@ -52,7 +53,7 @@ environment, sound and lens correction have not been run on any device.
 - targetSdk stays 23 (requested by the maintainer). Android 15+ refuses ordinary installation of such apps.
 - Gaze navigation is unimportant (maintainer's call). The existing gaze selection is not a requirement for new features.
 - Menus are drawn with Canvas into textures; Android views are used only inside the browser.
-- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Setup.kt`, `Files.kt`, `Lens.kt`,
+- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Setup.kt`, `Files.kt`, `Lens.kt`, `Viewer.kt`, `Bookmarks.kt`,
   `Workspace.kt`, `Keyboard.kt`, `Tasks.kt`, `Pointer.kt`, `Tracking.kt`, `DualSense.kt`, `DownloadInfo.kt`, `VrApps.kt`, `Alerts.kt`) with tests.
 - Bundled assets `bg.jpg` and `bg.mp3` are CC0. Only add assets that may be redistributed.
 

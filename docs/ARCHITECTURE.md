@@ -29,8 +29,10 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `Backdrop.kt` | Loads and imports the background image and sound |
 | `Setup.kt` | First-run setup steps, root check result and its message |
 | `Lens.kt` | Lens correction math and the slider that adjusts it |
+| `Viewer.kt` | Viewer measurements, reading Google's formats, and the view and lens mesh for each eye |
 | `Browser.kt` | WebView, toolbar, keyboard and downloads list on a private virtual display |
-| `Downloads.kt` | Saves browser files with Android's DownloadManager |
+| `Bookmarks.kt` | Bookmarks and history lists, their limits and file format |
+| `Downloads.kt` | Saves browser files with Android's DownloadManager, and shows finished ones with Android's own views |
 | `DownloadInfo.kt` | Download file names and status text |
 | `Helper.kt` | Privileged process |
 | `DualSense.kt` | DualSense button and axis mapping, shared by both processes |
@@ -56,6 +58,11 @@ With lens correction on, each eye is drawn into an off-screen image with a wider
 screen through a 32 by 32 mesh (`Lens.mesh`) that squeezes the edges. The middle keeps its size, and the corners the
 image does not reach are black. The strength scales the Cardboard v1 coefficients, which are the default (50%). At 0,
 or if the GPU cannot draw into the image, the eyes are drawn straight to the screen.
+
+With a viewer chosen, `ViewerOptics` gives each eye its own off-center projection and mesh from the viewer's measurements
+and the screen's size in meters, following the Cardboard SDK. The eyes are then as far apart as the lenses. Without one,
+or if it does not fit the screen, `Lens` is used for both eyes. The browser does not open links that describe a viewer
+(`Viewer.fromLink`): it asks whether to use it.
 
 ## Input
 
@@ -175,6 +182,6 @@ plays only while the activity is resumed and no app window is shown.
 
 ## Tests
 
-JUnit tests in `android/app/src/test/` cover pose math, head prediction, sensor fusion, tracking quality, the pointer, DualSense and Joy-Con detection, lens correction,
+JUnit tests in `android/app/src/test/` cover pose math, head prediction, sensor fusion, tracking quality, the pointer, DualSense and Joy-Con detection, lens correction, viewer profiles, bookmarks,
 window layout, the bar that follows the view, the keyboard, the choice of tasks that need a window or a cover, download names and status, the VR app logic in `VrApps.kt`, the popup and notification logic in `Alerts.kt`, the setup logic in `Setup.kt`, the
 file logic in `Files.kt` and the menu logic in `Ui.kt`. Rendering, the browser, the helper and the two Android services have no automated tests.

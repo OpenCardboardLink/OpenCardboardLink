@@ -20,10 +20,10 @@ Status is **done**, **working**, **paused** (waits for another change to the sam
 | --- | --- | --- | --- |
 | 0 | [Popups and notifications in VR](#0-popups-and-notifications-in-vr) | done, in review | |
 | 1 | [Automatic tests](#1-automatic-tests) | done | |
-| 2 | [Browser](#2-browser) | built and tested, docs paused | 0 |
-| 3 | [Viewer profiles](#3-viewer-profiles) | connecting | 0 |
+| 2 | [Browser](#2-browser) | done | |
+| 3 | [Viewer profiles](#3-viewer-profiles) | done | 0 |
 | 4 | [Head tracking](#4-head-tracking) | done | 0 |
-| 5 | [App library](#5-app-library) | logic done, waits for its turn | 0 |
+| 5 | [App library](#5-app-library) | connecting | 0 |
 | 6 | [Session restore and startup](#6-session-restore-and-startup) | logic done, waits for its turn | 0, 5 |
 | 7 | [Status and comfort](#7-status-and-comfort) | logic done, waits for its turn | 4, 6 |
 | 8 | [Controllers other than DualSense](#8-controllers-other-than-dualsense) | logic done, waits for its turn | 7 |
@@ -103,7 +103,7 @@ Several agents work on this. These rules keep their changes from colliding.
 
 | Files | Owner now | After that |
 | --- | --- | --- |
-| `MainActivity.kt`, `VrRenderer.kt`, `Ui.kt`, `UiPainter.kt` | 3 | 5, 6, 7, 8, 9 in turn |
+| `MainActivity.kt`, `VrRenderer.kt`, `Ui.kt`, `UiPainter.kt` | 5 | 6, 7, 8, 9 in turn |
 | `Helper.kt`, `Tasks.kt`, `Covers.kt`, `AndroidManifest.xml` | nobody | 6, 7, 8, 9 in turn |
 | `Browser.kt`, `Downloads.kt`, `DownloadInfo.kt`, new `Bookmarks.kt` | 2 | |
 | `Lens.kt`, new `Viewer.kt` | 3 | |

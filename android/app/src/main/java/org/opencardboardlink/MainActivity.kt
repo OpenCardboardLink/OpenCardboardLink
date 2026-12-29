@@ -20,6 +20,7 @@ import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.BatteryManager
 import android.os.SystemClock
+import android.util.DisplayMetrics
 import android.hardware.*
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -54,8 +55,9 @@ private const val HEALTH_NANOS = 250_000_000L // between checks of head tracking
 private val STORAGE = arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
 private const val STORAGE_AT_START = 2
 private const val STORAGE_FOR_PICKER = 3
+private const val STORAGE_FOR_VIEWER = 4
 
-private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, RESET, BACKGROUND, PICKER, NOTICES, NOTICE, PCVR, BROWSER, APP }
+private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, RESET, VIEWER, BACKGROUND, PICKER, NOTICES, NOTICE, PCVR, BROWSER, APP }
 /** [declared] is whether the manifest says that the app is for VR. */
 private class App(val label: String, val component: String, val declared: Boolean, val icon: () -> Drawable) {
     val pkg get() = component.substringBefore('/')
@@ -200,6 +202,7 @@ class MainActivity : Activity(), SensorEventListener {
             }
         }
         renderer.lens = lens.value
+        renderer.viewer = Viewer.load(settings.getString("viewer", null))
         view = GLSurfaceView(this)
         view.setEGLContextClientVersion(2)
         view.preserveEGLContextOnPause = true
@@ -470,9 +473,13 @@ class MainActivity : Activity(), SensorEventListener {
             askProjection()
         } else if (requestCode == STORAGE_FOR_PICKER) {
             if (canReadFiles()) openPicker(picking)
-            else { toast("Allow storage in Android's settings for this app"); repaintDock() }
+            else storageRefused()
+        } else if (requestCode == STORAGE_FOR_VIEWER) {
+            if (canReadFiles()) importViewer() else storageRefused()
         }
     }
+
+    private fun storageRefused() { toast("Allow storage in Android's settings for this app"); repaintDock() }
 
     private fun askProjection() {
         val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -574,6 +581,42 @@ class MainActivity : Activity(), SensorEventListener {
             toast(if (silent) "Background audio changed, but sound is off" else "Background ${media.name.lowercase()} changed")
             render()
         }
+    }
+
+    /** Uses a viewer from now on, or the standard lens for null. */
+    private fun useViewer(viewer: Viewer?) {
+        val edit = settings.edit()
+        if (viewer == null) edit.remove("viewer") else edit.putString("viewer", viewer.save())
+        edit.apply()
+        renderer.viewer = viewer
+        val name = viewer?.name ?: "Standard"
+        toast(if (viewer == null || renderer.fits(viewer)) "Viewer: $name" else "$name does not fit this screen: Standard is used")
+        render()
+    }
+
+    /** Uses the viewer that a Cardboard app saved on the phone. */
+    private fun importViewer() {
+        if (!canReadFiles()) return requestPermissions(STORAGE, STORAGE_FOR_VIEWER)
+        inBackground("The saved viewer cannot be read", {
+            val file = File(Environment.getExternalStorageDirectory(), Viewer.FILE)
+            if (file.isFile && file.length() <= Viewer.MAX_FILE) Viewer.fromFile(file.readBytes()) else null
+        }) { found ->
+            if (found != null) useViewer(found)
+            else { toast("No viewer saved by a Cardboard app was found"); repaintDock() }
+        }
+    }
+
+    private fun viewerSpec(): WindowSpec {
+        val current = renderer.viewer
+        fun choice(i: Int, label: String, viewer: Viewer?) =
+            card(i, 4, label, R.drawable.ic_viewer, viewer == current, 150f, 220f) { useViewer(viewer) }
+        val cards = listOf(choice(0, "Standard", null)) +
+            Viewer.PRESETS.mapIndexed { i, viewer -> choice(i + 1, viewer.name, viewer) } +
+            card(3, 4, "Cardboard app", R.drawable.ic_folder, y = 150f, h = 220f) { importViewer() }
+        return WindowSpec("Viewer", current?.name ?: "Standard", cards, heroText =
+            if (current != null && !renderer.fits(current)) "This viewer does not fit this screen, so Standard is used."
+            else "Choose the viewer whose picture looks right.\n\"Cardboard app\" uses the one saved by Google's app.\n" +
+                "A viewer's own link also works, in the browser.")
     }
 
     private fun background(): WindowSpec {
@@ -730,7 +773,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun openBrowser(): Boolean {
         val surface = browserSurface ?: run { toast("The browser is not ready yet"); return false }
         return try {
-            browser?.resume() ?: run { browser = Browser(this, surface, { toast(it); repaintDock() }) { closeBrowser() } }
+            browser?.resume() ?: run { browser = Browser(this, surface, { toast(it); repaintDock() }, { useViewer(it) }) { closeBrowser() } }
             true
         } catch (e: RuntimeException) { toast("Browser unavailable: ${e.message}"); false }
     }
@@ -756,6 +799,7 @@ class MainActivity : Activity(), SensorEventListener {
         // Android's storage prompt needs the phone's screen, so having asked for it is remembered.
         settings.edit().clear().putBoolean("askedStorage", settings.getBoolean("askedStorage", false)).apply()
         lens.set(Lens.DEFAULT)
+        renderer.viewer = null
         if (custom.hasImage) { custom.removeImage(); loadBackdrop() }
         if (custom.hasAudio) { custom.removeAudio(); startAmbient() }
         setup = SetupStep.WELCOME
@@ -834,7 +878,7 @@ class MainActivity : Activity(), SensorEventListener {
             tile(1, "Browser", R.drawable.ic_browser, page == Page.BROWSER) { open(Page.BROWSER) },
             tile(2, "PC VR", R.drawable.ic_pcvr, page == Page.PCVR) { open(Page.PCVR) },
             tile(3, "Alerts", R.drawable.ic_alerts, page == Page.NOTICES || page == Page.NOTICE) { open(Page.NOTICES) },
-            tile(4, "Settings", R.drawable.ic_settings, page in setOf(Page.SETTINGS, Page.VR_APPS, Page.RESET, Page.BACKGROUND, Page.PICKER)) { open(Page.SETTINGS) },
+            tile(4, "Settings", R.drawable.ic_settings, page in setOf(Page.SETTINGS, Page.VR_APPS, Page.RESET, Page.VIEWER, Page.BACKGROUND, Page.PICKER)) { open(Page.SETTINGS) },
             tile(5, "Bring here", R.drawable.ic_bring, false) { bringWindows() },
             tile(6, "Recenter", R.drawable.ic_recenter, false) { recenter() },
             tile(7, if (sound) "Sound on" else "Sound off",
@@ -845,8 +889,9 @@ class MainActivity : Activity(), SensorEventListener {
         return if (setup != null) tiles.takeLast(2) else tiles // setup keeps only Recenter and Sound
     }
 
-    private fun card(i: Int, count: Int, label: String, icon: Int, active: Boolean = false, run: () -> Unit) =
-        Tile((PANEL_WIDTH - count * 290f + 30f) / 2 + i * 290f, 250f, 260f, 260f, label, icon, Tile.Kind.CARD, active, run)
+    private fun card(i: Int, count: Int, label: String, icon: Int, active: Boolean = false, y: Float = 250f, h: Float = 260f,
+                     run: () -> Unit) =
+        Tile((PANEL_WIDTH - count * 290f + 30f) / 2 + i * 290f, y, 260f, h, label, icon, Tile.Kind.CARD, active, run)
 
     private fun button(label: String, x: Float = 490f, run: () -> Unit) =
         Tile(x, 640f, 300f, 80f, label, kind = Tile.Kind.BUTTON, run = run)
@@ -861,18 +906,22 @@ class MainActivity : Activity(), SensorEventListener {
             Page.VR_OPEN -> confirmVr()
             Page.SETTINGS -> {
                 val gaze = settings.getBoolean("gaze", false)
+                fun card(i: Int, label: String, icon: Int, active: Boolean = false, run: () -> Unit) =
+                    card(i, 4, label, icon, active, 150f, 220f, run)
                 WindowSpec("Settings", "OpenCardboardLink " + packageManager.getPackageInfo(packageName, 0).versionName, listOf(
-                    card(0, 4, "Controller setup", R.drawable.ic_controller) { startBinding() },
-                    card(1, 4, if (gaze) "Gaze select: on" else "Gaze select: off", R.drawable.ic_gaze, gaze) {
+                    card(0, "Controller setup", R.drawable.ic_controller) { startBinding() },
+                    card(1, if (gaze) "Gaze select: on" else "Gaze select: off", R.drawable.ic_gaze, gaze) {
                         settings.edit().putBoolean("gaze", !gaze).apply(); render()
                     },
-                    card(2, 4, "Background", R.drawable.ic_image) { go(Page.BACKGROUND) },
-                    card(3, 4, "Exit VR", R.drawable.ic_exit) { finish() },
-                    Tile(220f, 535f, 840f, 140f, "Lens correction", kind = Tile.Kind.SLIDER) {}.also { it.value = lens.value },
-                    Tile(90f, 692f, 260f, 76f, "Volume down", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_LOWER) },
-                    Tile(370f, 692f, 260f, 76f, "Volume up", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_RAISE) },
-                    Tile(650f, 692f, 260f, 76f, "Reset settings", kind = Tile.Kind.BUTTON) { go(Page.RESET) },
-                    Tile(930f, 692f, 260f, 76f, "VR apps", kind = Tile.Kind.BUTTON) { open(Page.VR_APPS) },
+                    card(2, "Background", R.drawable.ic_image) { go(Page.BACKGROUND) },
+                    card(3, "Exit VR", R.drawable.ic_exit) { finish() },
+                    Tile(220f, 392f, 840f, 140f, "Lens correction", kind = Tile.Kind.SLIDER) {}.also { it.value = lens.value },
+                    // Room for two buttons, each 540 wide.
+                    Tile(90f, 564f, 1100f, 76f, "Viewer: " + (renderer.viewer?.name ?: "Standard"), kind = Tile.Kind.BUTTON) { go(Page.VIEWER) },
+                    Tile(90f, 666f, 260f, 76f, "Volume down", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_LOWER) },
+                    Tile(370f, 666f, 260f, 76f, "Volume up", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_RAISE) },
+                    Tile(650f, 666f, 260f, 76f, "Reset settings", kind = Tile.Kind.BUTTON) { go(Page.RESET) },
+                    Tile(930f, 666f, 260f, 76f, "VR apps", kind = Tile.Kind.BUTTON) { open(Page.VR_APPS) },
                 ))
             }
             // Cancel lies under the button that led here and is the first to be highlighted.
@@ -880,7 +929,8 @@ class MainActivity : Activity(), SensorEventListener {
                 button("Cancel", 660f) { go(Page.SETTINGS) },
                 button("Reset", 320f) { resetSettings() },
             ), R.drawable.ic_reload, "Reset all settings and run setup again?\n" +
-                "This clears the controller layout, VR apps and your background.\nOpen apps and downloads are kept.")
+                "This clears the controller layout, viewer, VR apps and background.\nOpen apps and downloads are kept.")
+            Page.VIEWER -> viewerSpec()
             Page.BACKGROUND -> background()
             Page.PICKER -> picker()
             Page.NOTICES -> noticesSpec()
@@ -1586,7 +1636,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun back() = when (page) {
         Page.PICKER -> folderUp()
-        Page.BACKGROUND, Page.RESET, Page.VR_APPS -> go(Page.SETTINGS)
+        Page.BACKGROUND, Page.VIEWER, Page.RESET, Page.VR_APPS -> go(Page.SETTINGS)
         Page.VR_OPEN -> open(Page.LIBRARY)
         Page.NOTICE -> open(Page.NOTICES)
         else -> home()
@@ -1916,6 +1966,9 @@ class MainActivity : Activity(), SensorEventListener {
         val display = windowManager.defaultDisplay
         tracker.turn = display.rotation
         renderer.lead = Tracker.displayLead(display.refreshRate)
+        @Suppress("DEPRECATION")
+        val metrics = DisplayMetrics().also { display.getRealMetrics(it) }
+        if (metrics != renderer.metrics) renderer.metrics = metrics
     }
 
     /** Says when head tracking gets worse or better. */

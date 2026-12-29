@@ -46,6 +46,8 @@ class Browser(
     private val activity: Activity,
     surface: Surface,
     private val onMessage: (String) -> Unit,
+    /** Called when the user agrees to use the viewer that a link describes. */
+    private val onViewer: (Viewer) -> Unit,
     private val onClose: () -> Unit,
 ) {
     private val display: VirtualDisplay
@@ -61,7 +63,7 @@ class Browser(
     private var downAt = 0L
 
     private val downloads: Downloads
-    private lateinit var offer: LinearLayout // asks before a file is downloaded
+    private lateinit var offer: LinearLayout // asks before a file is downloaded or a viewer is used
     private lateinit var downloadsPanel: ScrollView
     private lateinit var downloadsPlace: TextView
     private lateinit var downloadRows: LinearLayout
@@ -135,7 +137,7 @@ class Browser(
     }
 
     /**
-     * Goes back one step: leaves full-screen video, hides the keyboard, the download question, the opened file or
+     * Goes back one step: leaves full-screen video, hides the keyboard, the question, the opened file or
      * the downloads list, then page history.
      * False when there is nothing left.
      */
@@ -271,8 +273,13 @@ class Browser(
         web.settings.allowFileAccess = false
         web.settings.allowContentAccess = false
         web.webViewClient = object : WebViewClient() {
-            @Suppress("OVERRIDE_DEPRECATION") // the newer overload is API 24 and calls this one
-            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean =
+            @Suppress("OVERRIDE_DEPRECATION") // Android 6 calls this one, later versions the other
+            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = offerViewer(url) || refused(url)
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val url = request.url.toString()
+                return request.isForMainFrame && offerViewer(url) || refused(url)
+            }
+            private fun refused(url: String) =
                 !(url.startsWith("http://") || url.startsWith("https://")) || // no intent: or other app links
                     url.startsWith(START) // only we open the start page
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) { leaveFullScreen(); showPage(url) }
@@ -513,21 +520,33 @@ class Browser(
         val type = mimeType?.takeUnless { it.isBlank() || it in listOf("application/octet-stream", "binary/octet-stream",
             "application/force-download", "application/x-download") }
         val name = safeFileName(URLUtil.guessFileName(url, disposition, type))
-        val context = offer.context
         val size = if (length > 0) fileSize(length) + " from " else "From "
+        ask("Download $name?", size + Uri.parse(url).host, "Download") { downloads.start(url, name, type, userAgent) }
+    }
+
+    /** Offers the viewer that a viewer's own link describes, instead of opening the link. False for any other link. */
+    private fun offerViewer(url: String): Boolean {
+        val viewer = Viewer.fromLink(url) ?: return false
+        ask("Use the viewer \"${viewer.name}\"?", "This link describes a viewer. Settings > Viewer changes it back", "Use viewer") { onViewer(viewer) }
+        return true
+    }
+
+    /** Asks above the page. A new question replaces the old one. */
+    private fun ask(question: String, detail: String, accept: String, run: () -> Unit) {
+        val context = offer.context
         offer.removeAllViews()
         offer.addView(LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            addView(label(context, "Download $name?", 14f))
-            addView(label(context, size + Uri.parse(url).host, 11f, DIM))
+            addView(label(context, question, 14f))
+            addView(label(context, detail, 11f, DIM))
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         fun button(text: String, run: () -> Unit) = offer.addView(textButton(context, text) {
             offer.visibility = View.GONE
             run()
         }, LinearLayout.LayoutParams(190, 76).apply { setMargins(12, 0, 0, 0) })
-        button("Download") { downloads.start(url, name, type, userAgent) }
+        button(accept, run)
         button("Cancel") {}
-        showPage(web.url) // a link that turned out to be a download leaves the old page showing
+        showPage(web.url) // a link that was not opened leaves the old page showing
         leaveFullScreen()
         offer.visibility = View.VISIBLE
     }
@@ -648,7 +667,10 @@ class Browser(
     private fun enter() {
         val typed = editing?.toString() ?: return press(KeyEvent.KEYCODE_ENTER)
         showKeyboard(false)
-        if (typed.isNotBlank()) { openDownloads(false); web.loadUrl(toUrl(typed)) }
+        if (typed.isBlank()) return
+        openDownloads(false)
+        val url = toUrl(typed)
+        if (!offerViewer(url)) web.loadUrl(url) // the WebView does not ask about addresses it is given
     }
 
     private fun press(code: Int) {

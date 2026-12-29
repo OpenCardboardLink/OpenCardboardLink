@@ -56,8 +56,8 @@ Recenter** and **Sound**.
 - Nothing needs the phone's own buttons. In menus, they change the volume, and holding volume up recenters. While app
   windows are shown they go to the app.
 - **Phone Back button:** leaves a menu page.
-- **Settings:** controller setup, gaze select, background, Exit VR, lens correction, volume, reset and [VR apps](#vr-apps).
-- **Reset settings** asks first. It returns all settings to their defaults, clears the controller layout, your
+- **Settings:** controller setup, gaze select, background, Exit VR, lens correction, [viewer](#viewer), volume, reset and [VR apps](#vr-apps).
+- **Reset settings** asks first. It returns all settings to their defaults, clears the controller layout, your viewer, your
   [VR apps](#vr-apps) choices and your background, then starts [setup](#first-run) again. Open apps, downloads and browser data are kept.
 
 ### Lens correction
@@ -75,6 +75,21 @@ edges of the menu look straight. 50% matches the original Google Cardboard, and 
 Older phones, which should include most on Android 6, use a generic driver that never receives touches. Use the left
 stick or D-pad there.
 
+### Viewer
+
+**Settings > Viewer** fits the picture to your viewer: where its lenses are, how far they are from the screen, and how
+they distort.
+
+- **Standard** assumes that each lens is over the middle of its half of the screen.
+- **Cardboard v1** and **Cardboard v2** are Google's viewers.
+- **Cardboard app** uses the viewer that a Cardboard app saved on the phone. On Android 10 and later those apps keep it
+  private, so usually only an older file is found.
+- **A viewer's own link:** viewers with a QR code hold one. Opening a `google.com/cardboard/cfg?p=...` link in the VR
+  browser asks whether to use that viewer. Short links work if they lead to one. There is no QR scanner.
+
+The lens correction slider still applies: 50% is the viewer's own distortion. If a viewer does not fit the screen,
+Standard is used and VR says so.
+
 ## Your own background
 
 **Settings > Background** chooses a JPG image and an MP3 sound from phone storage or an SD card. Open folders with
@@ -91,13 +106,19 @@ Select, go up with Back or the Up button, and turn pages with the arrows or by m
 Needs no helper or root. The toolbar has back, forward, reload, start page, address, scroll up/down, downloads,
 keyboard and close. Select the address bar to type an address or a DuckDuckGo search.
 
-It opens only `http` and `https`, and has no tabs or fullscreen video.
+It opens only `http` and `https`, and has no tabs. Full-screen video fills the browser, and Back leaves it. Questions
+that a page asks in a pop-up are answered with Cancel.
+
+**Bookmarks and history:** the star bookmarks the current page. The start page lists up to 60 bookmarks and the last 40
+pages you visited. Remove and Clear history ask for a second press. Both lists stay on the phone and are left out of
+Android's backups.
 
 **Downloads:** the browser asks before it saves a file. The downloads button lists files with their progress, and
 cancels or deletes them. Files go to the phone's Download folder, or to
 `Android/data/org.opencardboardlink/files/Download` if you refused the storage permission; uninstalling the app
 deletes that folder. Android runs the downloads, so they continue when you leave the browser. Files that a page
-builds itself (`blob:` and `data:` links) cannot be saved, and downloaded files cannot be opened from VR yet.
+builds itself (`blob:` and `data:` links) cannot be saved. **Open** shows finished images, plain text, video and sound.
+Downloaded web pages and SVG files cannot be opened. Which video and sound formats play depends on the phone.
 
 Pages are laid out about 730 CSS pixels wide on every phone. The size is `DPI` in `Browser.kt`: higher is larger.
 
@@ -237,11 +258,10 @@ There is no pointer and no motion input.
 - Without the helper, a popup on the phone's screen takes the controller's buttons. Use gaze or tap for it.
 - If the helper is stopped by force, the two services stay on in Android's settings. They do nothing while VR is closed.
 - If Android closes OpenCardboardLink while a VR app runs, opening an app window asks for screen capture again.
-- The menus, file picker, browser, environment, sound and lens correction have only been compiled and unit tested, not run on a device.
+- The menus, file picker, browser, environment, sound, lens correction, viewer profiles and head tracking prediction have only been compiled and unit tested, not run on a device.
 - Head tracking is rotation only. Without a rotation sensor it combines the gyroscope and accelerometer and slowly drifts
   sideways: recenter when needed. Without a gyroscope it is slow and shaky, and VR says so.
-- No viewer profiles. Lens correction assumes each lens is centered on its half of the screen, and does not correct
-  color fringes.
+- Viewer profiles rely on the screen size that the phone reports, which can be wrong. Color fringes are not corrected.
 - Opening apps does not work on Android 14 or later: the required screen capture service is not built.
 - App windows and their keyboard have not been confirmed to work on a device. Android may pause apps that are not in front, so a video can stop.
 - A window that opens separately restarts, so it can lose what it had loaded. Files shared to it may not open.

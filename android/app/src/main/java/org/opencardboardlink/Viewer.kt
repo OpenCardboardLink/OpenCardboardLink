@@ -292,8 +292,10 @@ class ViewerOptics private constructor(viewer: Viewer, screen: ScreenSize, stren
 
     private fun View.forEye(eye: Int) = if (eye == 0) this else View(right, left, bottom, top)
 
+    private val rightView = leftView.forEye(1)
+
     /** What to draw for an eye: the near plane's edges are these times its distance, left and bottom negative. */
-    fun view(eye: Int) = leftView.forEye(eye)
+    fun view(eye: Int) = if (eye == 0) leftView else rightView
 
     /** Where the lens center is in the eye's half of the screen, x and y from -1 to 1. */
     fun lensCenter(eye: Int): Pair<Float, Float> = edges.forEye(eye).let {

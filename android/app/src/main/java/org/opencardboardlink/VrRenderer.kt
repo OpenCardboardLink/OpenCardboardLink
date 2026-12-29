@@ -7,6 +7,7 @@ import android.opengl.GLSurfaceView
 import android.opengl.GLUtils
 import android.opengl.Matrix
 import android.os.SystemClock
+import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Surface
 import java.nio.ByteBuffer
@@ -19,7 +20,7 @@ import kotlin.math.*
 private const val APP_SHORT_SIDE = 720
 private const val APP_LONG_SIDE = 1280
 private const val EXTERNAL = 0x8D65 // GL_TEXTURE_EXTERNAL_OES
-private const val EYE = 0.032f
+private const val EYE = 0.032f // half the distance between the eyes, unless a viewer is chosen
 /** Eye image size over its size on screen. Correction enlarges the middle, so this keeps text sharp. */
 private const val EYE_IMAGE_SCALE = 1.25f
 private const val RETICLE_DISTANCE = 2.3f
@@ -79,6 +80,10 @@ class VrRenderer(
     @Volatile var dwell = 0f
     /** Lens correction, 0 (off) to 1. */
     @Volatile var lens = 0f
+    /** The chosen viewer, or null for a lens over the middle of each half of the screen. */
+    @Volatile var viewer: Viewer? = null
+    /** The phone's screen. Replaced, never mutated. */
+    @Volatile var metrics: DisplayMetrics? = null
     /** App windows, the frontmost last. Replaced, never mutated. */
     @Volatile var panels = listOf<AppPanel>()
     @Volatile private var recenterRequested = true
@@ -112,8 +117,16 @@ class VrRenderer(
     private var eyeFailed = false
     private var lensMesh: Mesh? = null
     private var lensMeshFor = 0f to 0f // strength and aspect
-    private var width = 1
-    private var height = 1
+    private var optics: ViewerOptics? = null // for all of the following
+    private var opticsViewer: Viewer? = null
+    private var opticsMetrics: DisplayMetrics? = null
+    private var opticsStrength = 0f
+    private var opticsWidth = 0
+    private var opticsHeight = 0
+    private val viewerMeshes = arrayOfNulls<Mesh>(2) // by eye, made when needed
+    // Written on the GL thread.
+    @Volatile private var width = 1
+    @Volatile private var height = 1
     private var yawOffset = 0f
 
     private fun buffer(v: FloatArray): FloatBuffer = ByteBuffer.allocateDirect(v.size * 4)
@@ -289,6 +302,32 @@ class VrRenderer(
             ?: Mesh(buffer(Lens.mesh(strength, aspect)), GL_TRIANGLES, Lens.VERTICES).also { lensMesh = it; lensMeshFor = key }
     }
 
+    /** Null without a viewer, or if it does not fit this screen. */
+    private fun opticsOf(viewer: Viewer?, metrics: DisplayMetrics?, strength: Float): ViewerOptics? {
+        if (viewer == null || metrics == null) return null
+        val screen = ScreenSize.of(width, height, metrics.xdpi, metrics.ydpi, metrics.densityDpi) ?: return null
+        return ViewerOptics.of(viewer, screen, strength)
+    }
+
+    /** Whether a viewer can be used on this screen. Otherwise the scene is drawn as without one. Any thread. */
+    fun fits(viewer: Viewer) = opticsOf(viewer, metrics, lens) != null
+
+    private fun currentOptics(strength: Float): ViewerOptics? {
+        val chosen = viewer
+        val screen = metrics
+        if (chosen !== opticsViewer || screen !== opticsMetrics || strength != opticsStrength ||
+            width != opticsWidth || height != opticsHeight) {
+            optics = opticsOf(chosen, screen, strength)
+            opticsViewer = chosen; opticsMetrics = screen; opticsStrength = strength
+            opticsWidth = width; opticsHeight = height
+            viewerMeshes.fill(null)
+        }
+        return optics
+    }
+
+    private fun viewerMesh(optics: ViewerOptics, eye: Int) = viewerMeshes[eye]
+        ?: Mesh(buffer(optics.mesh(eye)), GL_TRIANGLES, Lens.VERTICES).also { viewerMeshes[eye] = it }
+
     override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) { width = w; height = h }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -316,9 +355,7 @@ class VrRenderer(
         val half = width / 2
         val aspect = half.toFloat() / height
         val strength = lens.let { if (it > 0f && prepareEyeImage()) it else 0f }
-        val (halfWidth, halfHeight) = Lens.halfView(strength, aspect)
-        val projection = FloatArray(16)
-        Matrix.frustumM(projection, 0, -halfWidth * 0.1f, halfWidth * 0.1f, -halfHeight * 0.1f, halfHeight * 0.1f, 0.1f, 50f)
+        val optics = currentOptics(strength)
 
         // As late as possible: the uploads above take time, and clearing may wait for the screen.
         val current = FloatArray(16)
@@ -330,11 +367,19 @@ class VrRenderer(
         Matrix.rotateM(current, 0, -yawOffset, 0f, 1f, 0f)
         view = current
 
-        // The environment is infinitely far away: it turns with the head, the same for both eyes.
-        val distant = FloatArray(16)
-        Matrix.multiplyMM(distant, 0, projection, 0, current, 0)
-        shownBackdrop?.let { Matrix.rotateM(distant, 0, it.front * 360f, 0f, 1f, 0f) }
         for (eye in 0..1) {
+            val projection = FloatArray(16)
+            if (optics != null) { // a lens is usually not over the middle, so the view reaches further to one side
+                val v = optics.view(eye)
+                Matrix.frustumM(projection, 0, -v.left * 0.1f, v.right * 0.1f, -v.bottom * 0.1f, v.top * 0.1f, 0.1f, 50f)
+            } else {
+                val (x, y) = Lens.halfView(strength, aspect)
+                Matrix.frustumM(projection, 0, -x * 0.1f, x * 0.1f, -y * 0.1f, y * 0.1f, 0.1f, 50f)
+            }
+            // The environment is infinitely far away: it turns with the head, without the distance between the eyes.
+            val distant = FloatArray(16)
+            Matrix.multiplyMM(distant, 0, projection, 0, current, 0)
+            shownBackdrop?.let { Matrix.rotateM(distant, 0, it.front * 360f, 0f, 1f, 0f) }
             if (strength > 0f) {
                 glBindFramebuffer(GL_FRAMEBUFFER, eyeBuffer)
                 glViewport(0, 0, eyeWidth, eyeHeight)
@@ -344,7 +389,8 @@ class VrRenderer(
             } else glViewport(eye * half, 0, half, height)
             val offset = FloatArray(16)
             Matrix.setIdentityM(offset, 0)
-            offset[12] = if (eye == 0) EYE else -EYE
+            val apart = optics?.eyeOffset ?: EYE
+            offset[12] = if (eye == 0) apart else -apart
             val eyeView = FloatArray(16)
             Matrix.multiplyMM(eyeView, 0, offset, 0, current, 0)
             val vp = FloatArray(16)
@@ -385,7 +431,8 @@ class VrRenderer(
             if (strength > 0f) {
                 glBindFramebuffer(GL_FRAMEBUFFER, 0)
                 glViewport(eye * half, 0, half, height)
-                draw(flat, lensMesh(strength, aspect), identity, eyeTexture)
+                val mesh = if (optics != null) viewerMesh(optics, eye) else lensMesh(strength, aspect)
+                draw(flat, mesh, identity, eyeTexture)
             }
         }
     }
