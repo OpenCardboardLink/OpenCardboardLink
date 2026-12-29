@@ -14,7 +14,7 @@ namespace ocl {
  * from any thread and wakes both.
  *
  * Writers pass whole OCL Protocol transfers (see "Transfers" in docs/PROTOCOL.md): at most 16383 bytes and never a
- * multiple of 512, so that a USB transfer ends with a short packet.
+ * multiple of 64, so that a USB transfer ends with a short packet.
  */
 class Transport {
 public:

@@ -18,7 +18,7 @@ namespace ocl::protocol {
 inline constexpr uint16_t kVersion = 1;
 inline constexpr uint32_t kMagic = 0x504C434F;  // "OCLP" in memory order
 inline constexpr size_t kHeaderSize = 24;
-inline constexpr size_t kUsbPacket = 512;
+inline constexpr size_t kUsbPacket = 64;       // full speed; high speed uses 512, which is a multiple
 inline constexpr size_t kMaxTransfer = 16383;   // one less than Android's 16384-byte USB buffer
 inline constexpr size_t kMaxPayload = 16320;    // a full message plus PADDING still fits in one transfer
 inline constexpr size_t kMaxText = 64;
@@ -213,7 +213,7 @@ public:
 
     bool empty() const { return buffer_.empty(); }
 
-    /** Adds PADDING if the length would be a multiple of 512. Call clear() after sending. */
+    /** Adds PADDING if the length would be a multiple of 64. Call clear() after sending. */
     std::span<const uint8_t> finish(uint64_t timestamp_ns);
 
     void clear() { buffer_.clear(); }
