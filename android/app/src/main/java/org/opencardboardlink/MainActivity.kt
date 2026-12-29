@@ -43,7 +43,7 @@ private val STORAGE = arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifes
 private const val STORAGE_AT_START = 2
 private const val STORAGE_FOR_PICKER = 3
 
-private enum class Page { HOME, LIBRARY, SETTINGS, BACKGROUND, PICKER, PCVR, BROWSER, APP }
+private enum class Page { HOME, LIBRARY, SETTINGS, RESET, BACKGROUND, PICKER, PCVR, BROWSER, APP }
 private class App(val label: String, val component: String, val icon: () -> Drawable)
 /** Where the gaze rests on a web or app surface; a new one starts when the gaze moves away. */
 private class Spot(val x: Float, val y: Float)
@@ -76,6 +76,9 @@ class MainActivity : Activity(), SensorEventListener {
     private var heldY = 0f
     private var lastAim = 0f to 0f
     private var keyboard: Keyboard? = null // types into the front app window
+    private val bar = Follower(DOCK_SHAPE.arc / 2) // where the bottom bar or keyboard is
+    private var menuYaw = 0f // where the menu and browser are
+    private var rowYaw = 0f // the middle of the app windows, until one is dragged
 
     private var page = Page.LIBRARY
     private val appOpen get() = page == Page.APP
@@ -153,7 +156,7 @@ class MainActivity : Activity(), SensorEventListener {
         view.preserveEGLContextOnPause = true
         view.setRenderer(renderer)
         // A screen tap is the Cardboard viewer's button: press what you look at, otherwise recenter.
-        view.setOnClickListener { if (gazed != null) { dwell.consume(); gazeClick() } else renderer.recenter() }
+        view.setOnClickListener { if (gazed != null) { dwell.consume(); gazeClick() } else recenter() }
         setContentView(view)
         loadBackdrop()
         if (!settings.getBoolean("setup", false)) setup = SetupStep.WELCOME
@@ -343,6 +346,35 @@ class MainActivity : Activity(), SensorEventListener {
         messageUntil = SystemClock.uptimeMillis() + TOAST_MILLIS
     }
 
+    /** Makes the current view the front, with the menu and the row of app windows there. Dragged windows stay. */
+    private fun recenter() {
+        renderer.recenter()
+        bar.set(0f)
+        renderer.barYaw = 0f
+        placeMenu(0f)
+        rowYaw = 0f
+        arrange(ordered(), center = rowYaw)
+    }
+
+    private fun placeMenu(yaw: Float) {
+        menuYaw = yaw
+        renderer.menuYaw = yaw
+        if (pointerShown) showPointer() // the browser's pointer moves along
+    }
+
+    /** The bar can be used facing any way, so a menu that would open out of view opens above the bar instead. */
+    private fun faceMenu() { if (abs(wrap(menuYaw - bar.yaw)) > 0.6f) placeMenu(bar.yaw) }
+
+    /** Brings the menu or browser and all app windows to above the bar, which is where the user faces. */
+    private fun bringWindows() {
+        if (windows.isEmpty() && page == Page.HOME) { toast("No windows are open"); return repaintDock() }
+        releaseTouch()
+        held = null
+        placeMenu(bar.yaw)
+        rowYaw = bar.yaw
+        gather(ordered(), rowYaw)
+    }
+
     private fun go(next: Page) {
         releaseTouch()
         held = null
@@ -354,6 +386,7 @@ class MainActivity : Activity(), SensorEventListener {
         if (page == Page.BROWSER && next != Page.BROWSER) browser?.pause()
         if (next != Page.PICKER) { previewRound++; previews.clear() }
         page = next
+        if (next != Page.APP) faceMenu()
         if (next == Page.APP) windows.lastOrNull()?.id?.let { send("F $it") }
         hidePointer()
         render()
@@ -393,7 +426,20 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun showSetup(step: SetupStep) { setup = step; render() }
 
-    private fun startBinding() { prefs.edit().clear().apply(); binding = 0; render() }
+    private fun startBinding() { prefs.edit().clear().apply(); binding = 0; faceMenu(); render() }
+
+    /** Returns every setting to its default and starts setup again. Open apps and downloads are kept. */
+    private fun resetSettings() {
+        prefs.edit().clear().apply()
+        // Android's storage prompt needs the phone's screen, so having asked for it is remembered.
+        settings.edit().clear().putBoolean("askedStorage", settings.getBoolean("askedStorage", false)).apply()
+        lens.set(Lens.DEFAULT)
+        if (custom.hasImage) { custom.removeImage(); loadBackdrop() }
+        if (custom.hasAudio) { custom.removeAudio(); startAmbient() }
+        setup = SetupStep.WELCOME
+        go(Page.HOME)
+        checkRoot()
+    }
 
     /** Drops the partial layout, so the controller's next press asks for a new one. */
     private fun cancelBinding() { prefs.edit().clear().apply(); binding = -1; render() }
@@ -460,19 +506,20 @@ class MainActivity : Activity(), SensorEventListener {
     private fun dock(): List<Tile> {
         val sound = settings.getBoolean("sound", true)
         fun tile(i: Int, label: String, icon: Int, active: Boolean, run: () -> Unit) =
-            Tile(250f + i * 168f, 78f, 150f, 176f, label, icon, Tile.Kind.DOCK, active, run)
+            Tile(236f + i * 146f, 78f, 140f, 176f, label, icon, Tile.Kind.DOCK, active, run)
         val tiles = listOf(
             tile(0, "Apps", R.drawable.ic_apps, page == Page.LIBRARY || appOpen) { open(Page.LIBRARY) },
             tile(1, "Browser", R.drawable.ic_browser, page == Page.BROWSER) { open(Page.BROWSER) },
             tile(2, "PC VR", R.drawable.ic_pcvr, page == Page.PCVR) { open(Page.PCVR) },
-            tile(3, "Settings", R.drawable.ic_settings, page in setOf(Page.SETTINGS, Page.BACKGROUND, Page.PICKER)) { open(Page.SETTINGS) },
-            tile(4, "Recenter", R.drawable.ic_recenter, false) { renderer.recenter() },
-            tile(5, if (sound) "Sound on" else "Sound off",
+            tile(3, "Settings", R.drawable.ic_settings, page in setOf(Page.SETTINGS, Page.RESET, Page.BACKGROUND, Page.PICKER)) { open(Page.SETTINGS) },
+            tile(4, "Bring here", R.drawable.ic_bring, false) { bringWindows() },
+            tile(5, "Recenter", R.drawable.ic_recenter, false) { recenter() },
+            tile(6, if (sound) "Sound on" else "Sound off",
                 if (sound) R.drawable.ic_sound_on else R.drawable.ic_sound_off, false) {
                 settings.edit().putBoolean("sound", !sound).apply(); render()
             },
         )
-        return if (setup != null) tiles.drop(4) else tiles // setup keeps only Recenter and Sound
+        return if (setup != null) tiles.takeLast(2) else tiles // setup keeps only Recenter and Sound
     }
 
     private fun card(i: Int, count: Int, label: String, icon: Int, active: Boolean = false, run: () -> Unit) =
@@ -498,10 +545,17 @@ class MainActivity : Activity(), SensorEventListener {
                     card(2, 4, "Background", R.drawable.ic_image) { go(Page.BACKGROUND) },
                     card(3, 4, "Exit VR", R.drawable.ic_exit) { finish() },
                     Tile(220f, 535f, 840f, 140f, "Lens correction", kind = Tile.Kind.SLIDER) {}.also { it.value = lens.value },
-                    Tile(320f, 692f, 300f, 76f, "Volume down", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_LOWER) },
-                    Tile(660f, 692f, 300f, 76f, "Volume up", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_RAISE) },
+                    Tile(150f, 692f, 300f, 76f, "Volume down", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_LOWER) },
+                    Tile(490f, 692f, 300f, 76f, "Volume up", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_RAISE) },
+                    Tile(830f, 692f, 300f, 76f, "Reset settings", kind = Tile.Kind.BUTTON) { go(Page.RESET) },
                 ))
             }
+            // Cancel lies under the button that led here and is the first to be highlighted.
+            Page.RESET -> WindowSpec("Reset settings", "Settings", listOf(
+                button("Cancel", 660f) { go(Page.SETTINGS) },
+                button("Reset", 320f) { resetSettings() },
+            ), R.drawable.ic_reload, "Reset all settings and run setup again?\n" +
+                "This clears the controller layout and your background.\nOpen apps and downloads are kept.")
             Page.BACKGROUND -> background()
             Page.PICKER -> picker()
             Page.PCVR -> WindowSpec("PC VR", "Not available yet", listOf(button("Close") { home() }),
@@ -649,6 +703,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** Moves the stick pointer and follows the gaze. */
     private fun onFrame(seconds: Float) {
+        followView(seconds)
         if (page != Page.BROWSER) moveCursor(seconds)
         else if (browserPointer.moving) {
             browserPointer.move(seconds)
@@ -662,6 +717,22 @@ class MainActivity : Activity(), SensorEventListener {
         else if (now() != minute) repaintDock()
         gaze()
     }
+
+    /** Moves the bottom bar after the view, and the pointer along with it if it is on the bar. */
+    private fun followView(seconds: Float) {
+        val carried = pointerShown && page != Page.BROWSER && held == null && !touching && hitBar(cursor.direction()) != null
+        val moved = bar.update(aim(Pose.forward(renderer.view)), seconds)
+        if (moved == 0f) return
+        renderer.barYaw = bar.yaw
+        if (carried) { cursor.set(cursor.yaw + moved, cursor.y); showPointer() }
+    }
+
+    /** Where a direction meets the bottom bar, or the keyboard in its place. */
+    private fun hitBar(direction: FloatArray) = (if (keyboard != null) KEYBOARD_SHAPE else DOCK_SHAPE)
+        .hit(direction[0], direction[1], direction[2], bar.yaw)
+
+    /** Where a direction meets the menu or browser. */
+    private fun hitMenu(direction: FloatArray) = WINDOW_SHAPE.hit(direction[0], direction[1], direction[2], menuYaw)
 
     private fun moveCursor(seconds: Float) {
         val look = aim(Pose.forward(renderer.view))
@@ -702,13 +773,14 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** The menu button in a direction, or null. */
     private fun tileAt(direction: FloatArray): Tile? {
-        fun hit(shape: Curved) = shape.hit(direction[0], direction[1], direction[2])
         val keys = keyboard?.keys
-        if (keys != null) hit(KEYBOARD_SHAPE)?.let { (u, v) ->
-            return keys.firstOrNull { it.contains(u * PANEL_WIDTH, v * KEYBOARD_HEIGHT) }
-        } else hit(DOCK_SHAPE)?.let { (u, v) -> return dockTiles.firstOrNull { it.contains(u * PANEL_WIDTH, v * DOCK_HEIGHT) } }
+        hitBar(direction)?.let { (u, v) ->
+            return (keys ?: dockTiles).firstOrNull {
+                it.contains(u * PANEL_WIDTH, v * if (keys != null) KEYBOARD_HEIGHT else DOCK_HEIGHT)
+            }
+        }
         val spec = windowSpec
-        if (spec != null) return hit(WINDOW_SHAPE)?.let { (u, v) ->
+        if (spec != null) return hitMenu(direction)?.let { (u, v) ->
             spec.tiles.firstOrNull { it.contains(u * PANEL_WIDTH, v * WINDOW_HEIGHT) }
         }
         if (!appOpen) return null
@@ -743,12 +815,11 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun gaze() {
         val direction = Pose.forward(renderer.view)
-        fun hit(shape: Curved) = shape.hit(direction[0], direction[1], direction[2])
         var target: Any? = null
         val tile = tileAt(direction)
-        if (windowSpec != null) hit(WINDOW_SHAPE)?.let { gazeX = it.first * PANEL_WIDTH }
-        if (tile == null && page == Page.BROWSER && windowSpec == null && !touching && hit(DOCK_SHAPE) == null) {
-            hit(WINDOW_SHAPE)?.let { (u, v) ->
+        if (windowSpec != null) hitMenu(direction)?.let { gazeX = it.first * PANEL_WIDTH }
+        if (tile == null && page == Page.BROWSER && windowSpec == null && !touching && hitBar(direction) == null) {
+            hitMenu(direction)?.let { (u, v) ->
                 val x = u * BROWSER_WIDTH
                 val y = v * BROWSER_HEIGHT
                 // Small head movements keep the same spot, so a steady gaze can dwell on it.
@@ -793,7 +864,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun showPointer() {
         renderer.pointer = if (page != Page.BROWSER) cursor.direction()
-            else WINDOW_SHAPE.point(browserPointer.x / BROWSER_WIDTH, browserPointer.y / BROWSER_HEIGHT)
+            else WINDOW_SHAPE.point(browserPointer.x / BROWSER_WIDTH, browserPointer.y / BROWSER_HEIGHT, menuYaw)
     }
 
     private fun hidePointer() { pointerShown = false; renderer.pointer = null }
@@ -842,7 +913,7 @@ class MainActivity : Activity(), SensorEventListener {
         val direction = cursor.direction()
         val tile = tileAt(direction)
         if (tile != null) {
-            if (tile.kind == Tile.Kind.SLIDER) WINDOW_SHAPE.hit(direction[0], direction[1], direction[2])?.let {
+            if (tile.kind == Tile.Kind.SLIDER) hitMenu(direction)?.let {
                 lens.set((it.first * PANEL_WIDTH - tile.trackX) / tile.trackWidth)
             }
             return tile.run()
@@ -888,7 +959,7 @@ class MainActivity : Activity(), SensorEventListener {
         releaseTouch()
         window.panel.rotate(!window.at.landscape)
         window.display?.resize(window.panel.width, window.panel.height, APP_DPI)
-        arrange(ordered())
+        arrange(ordered(), center = rowYaw)
     }
 
     private var opened = listOf<AppWindow>() // in the order they were opened, for the layout
@@ -915,6 +986,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun launch() {
         val app = pending ?: return
         pending = null
+        rowYaw = menuYaw // the menu may have been opened facing another way
         openWindow(app.label, app.component.substringBefore('/')) { id -> send("L $id ${app.component}") }
         go(Page.APP)
     }
@@ -964,7 +1036,7 @@ class MainActivity : Activity(), SensorEventListener {
         windows = windows + window
         opened = opened + window
         renderer.panels = windows.map { it.panel }
-        arrange(ordered(), window.at, aim(Pose.forward(renderer.view)).first)
+        arrange(ordered(), window.at, aim(Pose.forward(renderer.view)).first, rowYaw)
         view.queueEvent { renderer.attach(panel) }
     }
 
@@ -978,7 +1050,7 @@ class MainActivity : Activity(), SensorEventListener {
         renderer.panels = windows.map { it.panel }
         window.display?.release()
         view.queueEvent { renderer.detach(window.panel) }
-        arrange(ordered())
+        arrange(ordered(), center = rowYaw)
         windows.lastOrNull()?.id?.let { send("F $it") }
         if (windows.isEmpty() && appOpen) go(Page.HOME) else repaintTitles()
     }
@@ -1006,7 +1078,7 @@ class MainActivity : Activity(), SensorEventListener {
         }
         // The phone's own buttons are out of reach in the viewer.
         if (!prefs.contains(token)) when (token) {
-            DualSense.token(DualSense.Button.R3) -> return renderer.recenter()
+            DualSense.token(DualSense.Button.R3) -> return recenter()
             DualSense.token(DualSense.Button.L1) -> return changeVolume(AudioManager.ADJUST_LOWER)
             DualSense.token(DualSense.Button.R1) -> return changeVolume(AudioManager.ADJUST_RAISE)
         }
@@ -1077,7 +1149,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun back() = when (page) {
         Page.PICKER -> folderUp()
-        Page.BACKGROUND -> go(Page.SETTINGS)
+        Page.BACKGROUND, Page.RESET -> go(Page.SETTINGS)
         else -> home()
     }
 
@@ -1265,7 +1337,7 @@ class MainActivity : Activity(), SensorEventListener {
         val up = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP
         if (event.action == KeyEvent.ACTION_DOWN) {
             if (event.repeatCount == 0) volumeHeld = false
-            else if (up && !volumeHeld) { volumeHeld = true; renderer.recenter() }
+            else if (up && !volumeHeld) { volumeHeld = true; recenter() }
             if (!up) changeVolume(AudioManager.ADJUST_LOWER)
         } else if (up && event.action == KeyEvent.ACTION_UP && !volumeHeld) changeVolume(AudioManager.ADJUST_RAISE)
         return true

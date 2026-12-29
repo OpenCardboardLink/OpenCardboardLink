@@ -15,7 +15,7 @@ streaming has been written yet.
 The Android client has:
 
 - A stereo VR home with a 360 environment and ambient sound, or your own JPG and MP3
-- A bottom bar of icon buttons and a paged grid of your installed apps
+- A bottom bar of icon buttons that follows your view, and a paged grid of your installed apps
 - A first-run setup that checks for root and sets up a controller
 - DualSense, Joy-Con and screen tap input, plus optional gaze selection (off by default)
 - A web browser with its own on-screen keyboard

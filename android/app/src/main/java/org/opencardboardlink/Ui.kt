@@ -7,21 +7,22 @@ import kotlin.math.*
 
 /**
  * A panel curved around the viewer: part of a vertical cylinder centered ahead (-z).
- * Panel coordinates u, v are fractions from the top left.
+ * Panel coordinates u, v are fractions from the top left. "Turned" is how far the panel has been moved around the
+ * viewer, in radians to the right.
  */
 class Curved(val radius: Float, val width: Float, val centerY: Float, val height: Float) {
     val arc = width / radius // radians
 
-    fun point(u: Float, v: Float, r: Float = radius): FloatArray {
-        val yaw = (u - 0.5f) * arc
-        return floatArrayOf(r * sin(yaw), (centerY + (0.5f - v) * height) * r / radius, -r * cos(yaw))
+    fun point(u: Float, v: Float, turned: Float = 0f): FloatArray {
+        val yaw = (u - 0.5f) * arc + turned
+        return floatArrayOf(radius * sin(yaw), centerY + (0.5f - v) * height, -radius * cos(yaw))
     }
 
     /** Where a ray from the viewer in direction (x, y, z) meets the panel, as (u, v), or null. */
-    fun hit(x: Float, y: Float, z: Float): Pair<Float, Float>? {
+    fun hit(x: Float, y: Float, z: Float, turned: Float = 0f): Pair<Float, Float>? {
         val flat = hypot(x, z)
         if (flat < 1e-6f) return null
-        val u = 0.5f + atan2(x, -z) / arc
+        val u = 0.5f + wrap(atan2(x, -z) - turned) / arc
         val v = 0.5f - (y * radius / flat - centerY) / height
         return if (u in 0f..1f && v in 0f..1f) u to v else null
     }

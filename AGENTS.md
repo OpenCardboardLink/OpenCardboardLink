@@ -19,12 +19,13 @@ The sections below describe direction and rules. This one describes what exists.
 
 **Built:** only the Android client in `android/` (one Gradle module, `app`, version 0.1.0).
 - Kotlin and OpenGL ES 2.0, with no libraries beyond the Kotlin standard library. minSdk 23, targetSdk 23, compileSdk 35.
-- Stereo VR home with a 360 environment and ambient sound, curved menus, icon bar, app grid, optional gaze selection (off by default).
+- Stereo VR home with a 360 environment and ambient sound, curved menus, icon bar that follows the view, app grid, optional gaze selection (off by default).
 - User-chosen background: JPG image and MP3 sound, picked from storage inside VR.
 - WebView browser with downloads on a private virtual display.
 - 2D apps in up to six draggable windows, each on its own virtual display, controlled through a privileged helper (root, or ADB on Android 8+).
 - VR keyboard for app windows, which sends ASCII key events through the helper.
-- First-run setup in VR: root check, controller question, controller layout. It runs with gaze on.
+- First-run setup in VR: root check, controller question, controller layout. It runs with gaze on, and again after
+  Settings > Reset settings.
 - DualSense and Joy-Con input, 3DoF tracking, recentering.
 - Lens correction with one strength setting (`Lens.kt`), on by default.
 

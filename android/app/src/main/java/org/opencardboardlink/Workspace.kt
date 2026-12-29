@@ -14,6 +14,7 @@ private const val TITLE_GAP = 0.01f
 private const val CENTER_Y = 0.12f
 private const val LOWEST = -0.7f // the bottom bar starts below this
 private const val HIGHEST = 1.5f
+private const val MAX_AIM = 3f // meters above or below the eyes: about 50 degrees
 private const val LOWEST_POINTER = -1.75f // just below the keyboard
 
 // Centered on yaw 0 and height 0. A window's own position is applied on top.
@@ -27,7 +28,7 @@ fun wrap(angle: Float): Float = atan2(sin(angle), cos(angle))
 /** Where a direction from the viewer meets the workspace cylinder: yaw in radians (right is positive), height. */
 fun aim(direction: FloatArray): Pair<Float, Float> {
     val flat = hypot(direction[0], direction[2]).coerceAtLeast(1e-3f)
-    return atan2(direction[0], -direction[2]) to (direction[1] * WORKSPACE_RADIUS / flat).coerceIn(-3f, 3f)
+    return atan2(direction[0], -direction[2]) to (direction[1] * WORKSPACE_RADIUS / flat).coerceIn(-MAX_AIM, MAX_AIM)
 }
 
 /**
@@ -55,6 +56,9 @@ class Placement {
         moved = true
     }
 
+    /** Hands the window back to the automatic layout. */
+    fun reset() { y = CENTER_Y; moved = false }
+
     fun rotate(toLandscape: Boolean) { landscape = toLandscape; y = clampY(y) }
 
     /** Position on the window's screen as fractions from the top left, or null. */
@@ -76,12 +80,12 @@ class Placement {
 }
 
 /**
- * Places windows side by side in a centered row. Once the user has dragged a window nothing else moves:
+ * Places windows side by side in a row around the yaw [center]. Once the user has dragged a window nothing else moves:
  * only [added] is placed, in the free spot closest to the direction [around].
  */
-fun arrange(all: List<Placement>, added: Placement? = null, around: Float = 0f) {
+fun arrange(all: List<Placement>, added: Placement? = null, around: Float = 0f, center: Float = 0f) {
     if (all.none { it.moved }) {
-        var left = -(all.sumOf { it.shape.arc.toDouble() }.toFloat() + GAP * (all.size - 1)) / 2
+        var left = center - (all.sumOf { it.shape.arc.toDouble() }.toFloat() + GAP * (all.size - 1)) / 2
         for (window in all) {
             window.place(left + window.shape.arc / 2)
             left += window.shape.arc + GAP
@@ -94,6 +98,39 @@ fun arrange(all: List<Placement>, added: Placement? = null, around: Float = 0f) 
     val spots = listOf(around) + others.flatMap { listOf(it.yaw - apart(it), it.yaw + apart(it)) }
     fun free(yaw: Float) = others.all { abs(wrap(yaw - it.yaw)) >= apart(it) - 1e-3f }
     window.place(spots.filter(::free).minByOrNull { abs(wrap(it - around)) } ?: around)
+}
+
+/** Brings all windows back into one row around the yaw [center], dragged ones too. */
+fun gather(all: List<Placement>, center: Float) {
+    all.forEach { it.reset() }
+    arrange(all, center = center)
+}
+
+/**
+ * Keeps the bottom bar below the view. It rests while you look anywhere above or at it, up to [limit] radians to a
+ * side, so its buttons can be aimed at. Looking further makes it glide until it is centered again.
+ */
+class Follower(private val limit: Float) {
+    var yaw = 0f
+        private set
+    private var following = false
+
+    fun set(to: Float) { yaw = wrap(to); following = false }
+
+    /** Call once per frame with [aim] of the view. Returns how far the bar moved, in radians. */
+    fun update(look: Pair<Float, Float>, seconds: Float): Float {
+        // Looking steeply up or down says little about which way the viewer faces.
+        if (abs(look.second) >= MAX_AIM) return 0f
+        val away = wrap(look.first - yaw)
+        if (abs(away) > limit) following = true
+        else if (abs(away) < 0.02f) following = false
+        if (!following) return 0f
+        val step = away * (1f - exp(-RATE * seconds))
+        yaw = wrap(yaw + step)
+        return step
+    }
+
+    private companion object { const val RATE = 6f } // per second
 }
 
 /** The pointer in the workspace: a yaw and height moved by the stick, or carried along by the head. */

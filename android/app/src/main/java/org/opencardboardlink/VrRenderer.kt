@@ -65,6 +65,9 @@ class VrRenderer(
     /** Shown instead of the dock, or null. */
     @Volatile var keyboard: Bitmap? = null
     @Volatile var screen = Screen.NONE
+    /** Where the bottom bar or keyboard is, and the menu or browser: yaw in radians, right is positive. */
+    @Volatile var barYaw = 0f
+    @Volatile var menuYaw = 0f
     /** Pointer position in the world, or null when hidden. Replaced, never mutated. */
     @Volatile var pointer: FloatArray? = null
     @Volatile var dwell = 0f
@@ -342,10 +345,12 @@ class VrRenderer(
                 if (panel.titleSlot.texture != 0)
                     draw(flat, curved(TITLE_SHAPE), placed(vp, at.yaw, at.titleY), panel.titleSlot.texture)
             }
-            if (shown == Screen.BROWSER) draw(external, curved(WINDOW_SHAPE), vp, browserTexture, EXTERNAL)
-            if (showWindow) draw(flat, curved(WINDOW_SHAPE), vp, windowSlot.texture)
-            if (keys != null) draw(flat, curved(KEYBOARD_SHAPE), vp, keyboardSlot.texture)
-            else if (dockSlot.texture != 0) draw(flat, curved(DOCK_SHAPE), vp, dockSlot.texture)
+            val menu = placed(vp, menuYaw, 0f)
+            val bar = placed(vp, barYaw, 0f)
+            if (shown == Screen.BROWSER) draw(external, curved(WINDOW_SHAPE), menu, browserTexture, EXTERNAL)
+            if (showWindow) draw(flat, curved(WINDOW_SHAPE), menu, windowSlot.texture)
+            if (keys != null) draw(flat, curved(KEYBOARD_SHAPE), bar, keyboardSlot.texture)
+            else if (dockSlot.texture != 0) draw(flat, curved(DOCK_SHAPE), bar, dockSlot.texture)
 
             pointer?.let { // white dot with a dark rim, turned to face the viewer
                 val model = FloatArray(16)
