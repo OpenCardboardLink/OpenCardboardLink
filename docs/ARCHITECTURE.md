@@ -61,6 +61,11 @@ Android no longer knows its package.
 Menus are redrawn on the main thread only when something changes, and the GL thread uploads the new bitmap.
 Each app window and the browser draw into their own `SurfaceTexture` through their own virtual display.
 
+Up to Android 13 the app windows' displays come from a `MediaProjection`. From Android 14 on, a projection is good for one
+display and Android asks again for the next. So there they are created with `DisplayManager` as public displays with only
+their own content, which need no permission. No foreground service is needed: Android requires one only from apps that
+target Android 10 or later.
+
 With lens correction on, each eye is drawn into an off-screen image with a wider view, then onto its half of the
 screen through a 32 by 32 mesh (`Lens.mesh`) that squeezes the edges. The middle keeps its size, and the corners the
 image does not reach are black. The strength scales the Cardboard v1 coefficients, which are the default (50%). At 0,

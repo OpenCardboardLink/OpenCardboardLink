@@ -17,14 +17,14 @@ and run from this folder:
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Android 14 and later block apps that target this old an API from ordinary installation. Use
+Android 15 and later block apps that target this old an API from ordinary installation. Use
 `adb install --bypass-low-target-sdk-block` there (untested).
 
 ## First run
 
 1. Answer the storage and screen capture prompts **before** putting the phone in the viewer. Storage is for saving
    browser downloads to the Download folder and choosing your own background, and can be denied. Screen capture is
-   needed to show apps.
+   needed to show apps, and is asked for only up to Android 13.
 2. Setup then starts in VR, with gaze select on: look at a button until the ring fills.
    - **App access** checks whether root is granted. If it is not, setup warns that opening any app in VR is broken
      until the phone is rooted. After granting root, choose **Check again**. The browser and menus work without it.
@@ -226,7 +226,7 @@ in the same places. It offers this too if the helper stops while VR is open.
 - The offer returns when you press Home, until you answer it, open an app or exit VR.
 - Apps open one after another. One that does not open within 30 seconds is skipped, and one that ends VR twice while
   reopening is no longer offered.
-- It needs the helper, and may ask for screen capture first.
+- It needs the helper, and up to Android 13 may ask for screen capture first.
 
 ## Start with phone
 
@@ -309,12 +309,14 @@ windows. If some buttons do nothing while it runs, make the layout again. There 
 - On Android 8 and later, **Open** on a notification opens the app itself, not the message.
 - Without the helper, a popup on the phone's screen takes the controller's buttons. Use gaze or tap for it.
 - If the helper is stopped by force, the two services stay on in Android's settings. They do nothing while VR is closed.
-- If Android closes OpenCardboardLink while a VR app runs, opening an app window asks for screen capture again.
+- Up to Android 13, if Android closes OpenCardboardLink while a VR app runs, opening an app window asks for screen capture again.
 - The menus, app search and favorites, reopening windows, start with phone, battery and heat warnings, file picker, browser, environment, sound, lens correction, viewer profiles and head tracking prediction have only been compiled and unit tested, not run on a device.
 - Head tracking is rotation only. Without a rotation sensor it combines the gyroscope and accelerometer and slowly drifts
   sideways: recenter when needed. Without a gyroscope it is slow and shaky, and VR says so.
 - Viewer profiles rely on the screen size that the phone reports, which can be wrong. Color fringes are not corrected.
-- Opening apps does not work on Android 14 or later: the required screen capture service is not built.
+- On Android 14 and later, app windows open without the screen capture prompt. This was only checked against Android's
+  source, not run on a device.
+- On Android 15 and later, Android may hide sensitive notification text, such as one-time codes.
 - App windows and their keyboard have not been confirmed to work on a device. Android may pause apps that are not in front, so a video can stop.
 - A window that opens separately restarts, so it can lose what it had loaded. Files shared to it may not open.
 - After a crash, apps that you choose not to reopen may still run on the phone's own screen.

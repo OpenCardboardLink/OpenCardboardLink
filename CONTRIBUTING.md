@@ -16,7 +16,7 @@ GitHub runs the unit tests on every pull request.
 ## Good places to start
 
 - Run the app on your phone and report what breaks. Most of it is untested on hardware.
-- A media projection service, so apps can open on Android 14 and later.
+- Trying app windows on Android 14 and later.
 
 For anything large, open an issue first.
 

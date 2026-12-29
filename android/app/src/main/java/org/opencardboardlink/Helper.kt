@@ -56,7 +56,8 @@ object Helper {
         val apk = File(System.getenv("CLASSPATH") ?: "")
         val build = buildId(apk.path, apk.lastModified()) // now, before an update can replace the file
         val server = listen()
-        val appUid = Regex("userId=(\\d+)").find(sh("dumpsys package $PKG"))!!.groupValues[1].toInt()
+        val uidName = if (Build.VERSION.SDK_INT >= 34) "appId" else "userId" // Android 14 renamed it
+        val appUid = Regex("$uidName=(\\d+)").find(sh("dumpsys package $PKG"))!!.groupValues[1].toInt()
         println("Helper ready")
         while (true) {
             val client = server.accept()
@@ -271,6 +272,9 @@ object Helper {
             val os = Class.forName("libcore.io.Libcore").getField("os").get(null)!!
             val ioctl = os.javaClass.methods.first { it.name == "ioctlInt" }
             ioctl.isAccessible = true
+            // Newer versions, from about Android 12L, take no argument and pass the address of a zero. The kernel only
+            // looks at whether there is an address.
+            if (ioctl.parameterTypes.size == 2) { ioctl.invoke(os, fd, 0x40044590); return }
             val arg = ioctl.parameterTypes[2].getConstructor(Int::class.javaPrimitiveType).newInstance(1)
             ioctl.invoke(os, fd, 0x40044590, arg)
         } catch (e: Exception) { report("Could not grab controller: $e") }
@@ -676,8 +680,10 @@ object Helper {
         set.invoke(event, display)
     }
 
-    private fun inputManager(): Any =
-        Class.forName("android.hardware.input.InputManager").getMethod("getInstance").invoke(null)!!
+    /** From Android 14 on, InputManager itself works only inside an app, which the helper is not. */
+    private fun inputManager(): Any = Class.forName(
+        if (Build.VERSION.SDK_INT >= 34) "android.hardware.input.InputManagerGlobal" else "android.hardware.input.InputManager")
+        .getMethod("getInstance").invoke(null)!!
 
     private fun createForwarder(display: Int): Any = inputManager().let {
         it.javaClass.getMethod("createInputForwarder", Int::class.javaPrimitiveType).invoke(it, display)!!

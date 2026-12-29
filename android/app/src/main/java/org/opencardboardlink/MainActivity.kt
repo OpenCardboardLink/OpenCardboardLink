@@ -102,7 +102,10 @@ class MainActivity : Activity(), SensorEventListener {
     private var startedAt = 0L // when it began to connect to the helper
     private var projection: MediaProjection? = null
     private var asking = false // Android's prompt for it is showing
-    private val canOpenWindows get() = projection != null
+    // From Android 14 on a projection is good for one window and Android asks again for the next. It also makes the
+    // display mirror the phone's screen until an app is on it. A display with only its own content needs none.
+    private val needsProjection = Build.VERSION.SDK_INT < 34
+    private val canOpenWindows get() = !needsProjection || projection != null
     private var browserSurface: Surface? = null
     private var browser: Browser? = null
     /** What waits for screen access, each with what to do if that is refused. */
@@ -549,9 +552,10 @@ class MainActivity : Activity(), SensorEventListener {
     private fun storageRefused() { toast("Allow storage in Android's settings for this app"); repaintDock() }
 
     private fun askProjection() {
+        if (!needsProjection) return
         val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         asking = true
-        startActivityForResult(manager.createScreenCaptureIntent(), 1) // needed for a public virtual display
+        startActivityForResult(manager.createScreenCaptureIntent(), 1)
     }
 
     private fun startAmbient() {
@@ -1635,7 +1639,7 @@ class MainActivity : Activity(), SensorEventListener {
         withProjection { launch(app) }
     }
 
-    /** Runs [run] once this app may show others, which Android asks the user about. */
+    /** Runs [run] once this app may show others, which Android asks the user about before Android 14. */
     private fun withProjection(failed: () -> Unit = {}, run: () -> Unit) {
         if (canOpenWindows) return run()
         pending.add(run to failed)
@@ -1773,9 +1777,7 @@ class MainActivity : Activity(), SensorEventListener {
                 if (window !in windows) { surface.release(); if (existing == null) failed() } // closed before it was ready
                 else if (existing != null) existing.surface = surface
                 else try {
-                    val created = projection!!.createVirtualDisplay("vr-app", window.panel.width, window.panel.height, APP_DPI,
-                        DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
-                        surface, null, null)
+                    val created = createDisplay(window.panel, surface)
                     window.display = created
                     fill(created.display.displayId)
                 } catch (e: Exception) {
@@ -1804,6 +1806,15 @@ class MainActivity : Activity(), SensorEventListener {
         session.changed()
         watchPopups()
         view.queueEvent { renderer.attach(panel) }
+    }
+
+    /** A display for one app window. It is public, so that the helper may put other apps on it. */
+    private fun createDisplay(panel: AppPanel, surface: Surface): VirtualDisplay {
+        val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+        if (needsProjection)
+            return projection!!.createVirtualDisplay("vr-app", panel.width, panel.height, APP_DPI, flags, surface, null, null)!!
+        val manager = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        return manager.createVirtualDisplay("vr-app", panel.width, panel.height, APP_DPI, surface, flags)!!
     }
 
     /** Takes a window out of the scene. Its app has closed or is about to. */
