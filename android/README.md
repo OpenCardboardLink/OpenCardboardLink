@@ -42,7 +42,7 @@ Recenter** and **Sound**.
 
 - **The bar follows you:** turn past its side and it glides back in front of you. It rests while you look at or above
   it, so you can aim at its buttons, and it stays below eye level. The keyboard for app windows does the same.
-- **Bring here** moves the menu or browser and all app windows to above the bar. App windows line up in one row again,
+- **Bring here** glides the menu or browser and all app windows to above the bar. App windows line up in one row again,
   also those you dragged.
 
 - **Select:** use a controller, or look at something and tap the screen.

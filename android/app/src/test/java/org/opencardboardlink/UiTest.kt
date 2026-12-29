@@ -25,6 +25,22 @@ class UiTest {
         assertNull(panel.hit(0f, 0f, -1f, 1f))
     }
 
+    @Test fun aBentPanelIsHitWhereItIsDrawnAndItsSidesComeCloser() {
+        val bent = Curved(2.5f, 2.56f, 0.1f, 1.6f, WIDE_BEND)
+        for ((u, v) in listOf(0.5f to 0.5f, 0f to 0.1f, 0.3f to 1f, 0.98f to 0.4f)) for (turned in listOf(0f, -2.9f)) {
+            val p = bent.point(u, v, turned)
+            val (hitU, hitV) = bent.locate(wrap(kotlin.math.atan2(p[0], -p[2]) - turned), p[1] / kotlin.math.hypot(p[0], p[2]))
+            assertEquals(u, hitU, 1e-4f)
+            assertEquals(v, hitV, 1e-4f)
+        }
+        assertEquals(2.5f, bent.distance(0f), 1e-4f)
+        assertTrue(bent.distance(bent.arc / 2) < 2.3f)
+        assertEquals("it looks about as wide as before", 2.56f / 2.5f, bent.arc, 0.02f)
+        assertNull(bent.hit(0f, 0f, 1f))
+        val edge = bent.point(1f, 0.5f)
+        assertEquals(bent.arc / 2, kotlin.math.atan2(edge[0], -edge[2]), 1e-4f)
+    }
+
     @Test fun raysOutsideThePanelMiss() {
         assertNull(panel.hit(0f, 0f, 1f)) // behind
         assertNull(panel.hit(0f, 1f, -1f)) // above

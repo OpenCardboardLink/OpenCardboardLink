@@ -38,8 +38,8 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 
 The world has +x right, +y up and -z forward. The environment is an equirectangular image on a sphere that
 turns with the head and has no eye offset. A background the user picks is converted to that form and copied to
-private storage on a separate file thread. Menus, the browser and apps are on cylinders around the viewer
-(`Curved`), so a gaze ray or a pointer position converts directly to panel coordinates.
+private storage on a separate file thread. Menus, the browser and apps are on parts of vertical cylinders
+(`Curved`). The menu, browser and landscape windows curve more than a circle around the viewer (`WIDE_BEND`). The viewer is inside every cylinder, so a gaze ray or a pointer position converts directly to panel coordinates.
 
 The bottom bar and the menu each have a yaw of their own. The bar (`Follower`) rests until the view passes its side,
 then glides until it is centered. The menu and browser stay where they are, but one that would open out of view opens above the bar.
@@ -80,7 +80,8 @@ Sensor events arrive on their own thread, so drawing the menus does not hold up 
 
 Each open app is a window with its own virtual display, up to six. All stand on one cylinder around the viewer,
 so a window's position is a yaw and a height. They form a centered row until the user drags one; after that,
-nothing moves by itself and new windows take the nearest free spot. **Bring here** makes a row again, above the bar.
+nothing moves by itself and new windows take the nearest free spot. **Bring here** makes a row again,
+above the bar, and everything glides there (`Glide`).
 
 On Android 6 and 7 the helper puts one task on each display. Stock Android 6 opens every new task on the phone's
 own screen, over VR, whichever display started it. So while windows are open the helper checks the task list

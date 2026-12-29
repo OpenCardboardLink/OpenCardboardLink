@@ -77,7 +77,8 @@ class MainActivity : Activity(), SensorEventListener {
     private var lastAim = 0f to 0f
     private var keyboard: Keyboard? = null // types into the front app window
     private val bar = Follower(DOCK_SHAPE.arc / 2) // where the bottom bar or keyboard is
-    private var menuYaw = 0f // where the menu and browser are
+    private var menuYaw = 0f // where the menu and browser are, or are gliding to
+    private var menuGlide: Glide? = null
     private var rowYaw = 0f // the middle of the app windows, until one is dragged
 
     private var page = Page.LIBRARY
@@ -358,6 +359,11 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun placeMenu(yaw: Float) {
         menuYaw = yaw
+        menuGlide = null
+        turnMenu(yaw)
+    }
+
+    private fun turnMenu(yaw: Float) {
         renderer.menuYaw = yaw
         if (pointerShown) showPointer() // the browser's pointer moves along
     }
@@ -370,7 +376,8 @@ class MainActivity : Activity(), SensorEventListener {
         if (windows.isEmpty() && page == Page.HOME) { toast("No windows are open"); return repaintDock() }
         releaseTouch()
         held = null
-        placeMenu(bar.yaw)
+        menuYaw = bar.yaw
+        menuGlide = Glide(renderer.menuYaw, 0f, menuYaw, 0f)
         rowYaw = bar.yaw
         gather(ordered(), rowYaw)
     }
@@ -704,6 +711,7 @@ class MainActivity : Activity(), SensorEventListener {
     /** Moves the stick pointer and follows the gaze. */
     private fun onFrame(seconds: Float) {
         followView(seconds)
+        glideWindows(seconds)
         if (page != Page.BROWSER) moveCursor(seconds)
         else if (browserPointer.moving) {
             browserPointer.move(seconds)
@@ -727,12 +735,24 @@ class MainActivity : Activity(), SensorEventListener {
         if (carried) { cursor.set(cursor.yaw + moved, cursor.y); showPointer() }
     }
 
+    /** Moves what Bring here has called. */
+    private fun glideWindows(seconds: Float) {
+        menuGlide?.let {
+            it.move(seconds)
+            if (it.done) menuGlide = null
+            turnMenu(it.yaw)
+        }
+        var moved = false
+        for (window in windows) if (window.at.update(seconds)) moved = true
+        if (moved && pointerShown) showPointer() // its distance depends on what is under it
+    }
+
     /** Where a direction meets the bottom bar, or the keyboard in its place. */
     private fun hitBar(direction: FloatArray) = (if (keyboard != null) KEYBOARD_SHAPE else DOCK_SHAPE)
         .hit(direction[0], direction[1], direction[2], bar.yaw)
 
     /** Where a direction meets the menu or browser. */
-    private fun hitMenu(direction: FloatArray) = WINDOW_SHAPE.hit(direction[0], direction[1], direction[2], menuYaw)
+    private fun hitMenu(direction: FloatArray) = WINDOW_SHAPE.hit(direction[0], direction[1], direction[2], renderer.menuYaw)
 
     private fun moveCursor(seconds: Float) {
         val look = aim(Pose.forward(renderer.view))
@@ -863,8 +883,16 @@ class MainActivity : Activity(), SensorEventListener {
     private val canTouch = Build.VERSION.SDK_INT != 26
 
     private fun showPointer() {
-        renderer.pointer = if (page != Page.BROWSER) cursor.direction()
-            else WINDOW_SHAPE.point(browserPointer.x / BROWSER_WIDTH, browserPointer.y / BROWSER_HEIGHT, menuYaw)
+        renderer.pointer = if (page != Page.BROWSER) onSurface(cursor.direction())
+            else WINDOW_SHAPE.point(browserPointer.x / BROWSER_WIDTH, browserPointer.y / BROWSER_HEIGHT, renderer.menuYaw)
+    }
+
+    /** The pointer's direction, moved nearer to lie on the menu or window under it, as wide ones curve toward the viewer. */
+    private fun onSurface(direction: FloatArray): FloatArray {
+        if (hitBar(direction) != null) return direction
+        val away = if (!appOpen) { if (hitMenu(direction) == null) return direction else WINDOW_SHAPE.distance(wrap(cursor.yaw - renderer.menuYaw)) }
+            else windowAt(direction)?.at?.let { it.shape.distance(wrap(cursor.yaw - it.yaw)) } ?: return direction
+        return FloatArray(3) { direction[it] * away / WORKSPACE_RADIUS }
     }
 
     private fun hidePointer() { pointerShown = false; renderer.pointer = null }

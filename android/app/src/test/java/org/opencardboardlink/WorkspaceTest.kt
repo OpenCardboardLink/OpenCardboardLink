@@ -80,6 +80,15 @@ class WorkspaceTest {
         arrange(all)
         all[0].drag(-3f, 1.4f)
         gather(all, 3f)
+        assertEquals("it starts where it was", -3f, all[0].yaw, 1e-4f)
+        assertEquals(1.4f, all[0].y, 1e-4f)
+        var last = all[0].yaw
+        repeat(60) {
+            all.forEach { it.update(1 / 60f) }
+            assertTrue("no jumps, and the short way around", abs(wrap(all[0].yaw - last)) < 0.05f)
+            last = all[0].yaw
+        }
+        assertFalse(all[0].update(1 / 60f))
         assertEquals(3f, all[1].yaw, 1e-4f)
         assertTrue(all.none { it.moved })
         assertEquals(all[1].y, all[0].y, 0f)
@@ -87,6 +96,30 @@ class WorkspaceTest {
         val added = Placement()
         arrange(all + added, added, center = 3f)
         assertEquals("the row stays around the same place", 3f, wrap((wrap(all[1].yaw - 3f) + wrap(all[2].yaw - 3f)) / 2 + 3f), 1e-4f)
+    }
+
+    @Test fun otherChangesEndAGlideCleanly() {
+        fun gliding() = Placement().also { it.drag(2f, 1.2f); gather(listOf(it), 0f); it.update(0.1f) }
+        val placed = gliding()
+        placed.place(1f)
+        assertEquals(1f, placed.yaw, 1e-4f)
+        assertEquals("the height arrives too", Placement().y, placed.y, 1e-4f)
+        assertFalse(placed.update(0.1f))
+        val dragged = gliding()
+        dragged.drag(1.5f, 1f)
+        assertFalse(dragged.update(0.1f))
+        assertEquals(1.5f, dragged.yaw, 1e-4f)
+    }
+
+    @Test fun aLandscapeWindowIsHitWhereItIsDrawn() {
+        val window = Placement()
+        window.rotate(true)
+        window.drag(1f, 0.5f)
+        val p = window.shape.point(0.9f, 0.2f, 1f)
+        val (yaw, y) = aim(floatArrayOf(p[0], p[1] + window.y, p[2]))
+        val (u, v) = window.hit(yaw, y)!!
+        assertEquals(0.9f, u, 1e-4f)
+        assertEquals(0.2f, v, 1e-4f)
     }
 
     private fun Follower.look(yaw: Float, seconds: Float = 2f, y: Float = 0f) =

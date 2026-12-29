@@ -25,7 +25,7 @@ private const val RETICLE_DISTANCE = 2.3f
 const val BROWSER_WIDTH = 1280
 const val BROWSER_HEIGHT = 800
 
-val WINDOW_SHAPE = Curved(2.5f, 2.56f, 0.12f, 2.56f * WINDOW_HEIGHT / PANEL_WIDTH)
+val WINDOW_SHAPE = Curved(2.5f, 2.56f, 0.12f, 2.56f * WINDOW_HEIGHT / PANEL_WIDTH, WIDE_BEND)
 val DOCK_SHAPE = Curved(2.4f, 2.1f, -0.95f, 2.1f * DOCK_HEIGHT / PANEL_WIDTH)
 
 enum class Screen { NONE, APPS, BROWSER }
@@ -343,7 +343,7 @@ class VrRenderer(
                 val at = panel.placement
                 if (panel.frames != null) draw(external, curved(at.shape), placed(vp, at.yaw, at.y), panel.texture, EXTERNAL)
                 if (panel.titleSlot.texture != 0)
-                    draw(flat, curved(TITLE_SHAPE), placed(vp, at.yaw, at.titleY), panel.titleSlot.texture)
+                    draw(flat, curved(at.titleShape), placed(vp, at.yaw, at.titleY), panel.titleSlot.texture)
             }
             val menu = placed(vp, menuYaw, 0f)
             val bar = placed(vp, barYaw, 0f)
