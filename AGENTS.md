@@ -29,7 +29,7 @@ The sections below describe direction and rules. This one describes what exists.
   accessibility overlay above everything else Android draws. The helper turns both on while VR is open.
 - First-run setup in VR: root check, controller question, controller layout. It runs with gaze on, and again after
   Settings > Reset settings.
-- DualSense and Joy-Con input, 3DoF tracking with gyroscope prediction, recentering.
+- DualSense, Joy-Con and gamepad input, all of which can drive a pointer and move windows; 3DoF tracking with gyroscope prediction, recentering.
 - Lens correction with one strength setting (`Lens.kt`), on by default. Viewer profiles (`Viewer.kt`): Cardboard v1 and v2,
   a Cardboard app's saved file, or a viewer link.
 - App windows are offered again after a crash, restart or lost helper (`Session.kt`). Optional start with the phone
@@ -59,7 +59,7 @@ windows, battery and heat warnings, and start with phone have not been run on an
 - Gaze navigation is unimportant (maintainer's call). The existing gaze selection is not a requirement for new features.
 - Menus are drawn with Canvas into textures; Android views are used only inside the browser.
 - Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Setup.kt`, `Files.kt`, `Lens.kt`, `Viewer.kt`, `Bookmarks.kt`, `Library.kt`, `Session.kt`, `Status.kt`,
-  `Workspace.kt`, `Keyboard.kt`, `Tasks.kt`, `Pointer.kt`, `Tracking.kt`, `DualSense.kt`, `DownloadInfo.kt`, `VrApps.kt`, `Alerts.kt`) with tests.
+  `Workspace.kt`, `Keyboard.kt`, `Tasks.kt`, `Pointer.kt`, `Tracking.kt`, `DualSense.kt`, `Controls.kt`, `DownloadInfo.kt`, `VrApps.kt`, `Alerts.kt`) with tests.
 - Bundled assets `bg.jpg` and `bg.mp3` are CC0. Only add assets that may be redistributed.
 
 ## 2. Product principles

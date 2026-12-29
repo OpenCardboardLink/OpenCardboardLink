@@ -27,6 +27,7 @@ import android.util.DisplayMetrics
 import android.hardware.*
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.hardware.input.InputManager
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.opengl.GLSurfaceView
@@ -72,13 +73,16 @@ private class App(val label: String, val component: String, val declared: Boolea
 private class Spot(val x: Float, val y: Float)
 /** [component] is what started it, or empty if another app did. */
 private class AppWindow(val label: String, val pkg: String, val component: String, val panel: AppPanel,
-                        onClose: (AppWindow) -> Unit, onKeyboard: (AppWindow) -> Unit) {
+                        onClose: (AppWindow) -> Unit, onKeyboard: (AppWindow) -> Unit,
+                        onMove: (AppWindow) -> Unit, onPointer: () -> Unit) {
     var display: VirtualDisplay? = null
     val id get() = display?.display?.displayId
     val at get() = panel.placement
     val close = Tile(TITLE_WIDTH - 84f, 0f, 84f, TITLE_HEIGHT.toFloat(), "Close", R.drawable.ic_close) { onClose(this) }
     private val keyboard = Tile(TITLE_WIDTH - 168f, 0f, 84f, TITLE_HEIGHT.toFloat(), "Keyboard", R.drawable.ic_keyboard) { onKeyboard(this) }
-    val buttons = listOf(keyboard, close)
+    private val move = Tile(TITLE_WIDTH - 252f, 0f, 84f, TITLE_HEIGHT.toFloat(), "Move", R.drawable.ic_move) { onMove(this) }
+    val pointer = Tile(TITLE_WIDTH - 336f, 0f, 84f, TITLE_HEIGHT.toFloat(), "Pointer", R.drawable.ic_pointer) { onPointer() }
+    val buttons = listOf(pointer, move, keyboard, close)
 }
 
 class MainActivity : Activity(), SensorEventListener {
@@ -109,7 +113,8 @@ class MainActivity : Activity(), SensorEventListener {
     private var pointerShown = false
     private var touching = false
     private var touched: AppWindow? = null // the app window a held touch began in
-    private var held: AppWindow? = null // the window being dragged with L2
+    private var held: AppWindow? = null // the window being dragged with L2 or its Move button
+    private val steering = Steering() // the directions, while they drive the pointer or move a window
     private var heldYaw = 0f // from the pointer to the held window's center
     private var heldY = 0f
     private var lastAim = 0f to 0f
@@ -210,6 +215,17 @@ class MainActivity : Activity(), SensorEventListener {
         override fun onDisplayRemoved(id: Int) {}
         override fun onDisplayChanged(id: Int) { if (id == Display.DEFAULT_DISPLAY) readDisplay() }
     }
+    private val inputs by lazy { getSystemService(Context.INPUT_SERVICE) as InputManager }
+    private val inputChanges = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(id: Int) {}
+        override fun onInputDeviceChanged(id: Int) {}
+        override fun onInputDeviceRemoved(id: Int) { // its releases may never come
+            hatX = 0; hatY = 0; stickX = 0; stickY = 0
+            letGo("")
+            stickMoved(0f, 0f)
+            if (steering.moving) drop()
+        }
+    }
     private val io = Executors.newSingleThreadExecutor()
     private val files = Executors.newSingleThreadExecutor() // listing, reading and copying the user's files
     @Volatile private var previewRound = 0 // a new round abandons the previews still being read
@@ -241,12 +257,13 @@ class MainActivity : Activity(), SensorEventListener {
         view.preserveEGLContextOnPause = true
         view.setRenderer(renderer)
         // A screen tap is the Cardboard viewer's button: press what you look at, otherwise recenter.
-        view.setOnClickListener { if (gazed != null) { dwell.consume(); gazeClick() } else recenter() }
+        view.setOnClickListener { if (steering.moving) drop() else if (gazed != null) { dwell.consume(); gazeClick() } else recenter() }
         view.setOnTouchListener { _, event -> touchpadMouse(event) } // the activity gets no events for the overlay
         view.setOnGenericMotionListener { _, event -> touchpadMouse(event) }
         stage = FrameLayout(this).apply { setBackgroundColor(Color.BLACK); addView(view) }
         setContentView(stage)
         PopupService.client = alerts
+        inputs.registerInputDeviceListener(inputChanges, null)
         registerReceiver(leaving, IntentFilter(Intent.ACTION_CLOSE_SYSTEM_DIALOGS).apply { addAction(Intent.ACTION_SCREEN_OFF) })
         loadBackdrop()
         if (!settings.getBoolean("setup", false)) setup = SetupStep.WELCOME
@@ -375,6 +392,8 @@ class MainActivity : Activity(), SensorEventListener {
         if (next?.id != old?.id) {
             popupPage = 0
             releaseTouch()
+            drop()
+            steering.stop()
             // The browser's own pointer cannot reach a popup, so the stick changes over.
             if (page == Page.BROWSER) { cursor.stick(0f, 0f); browserPointer.stick(0f, 0f); hidePointer() }
         }
@@ -785,7 +804,7 @@ class MainActivity : Activity(), SensorEventListener {
         placePopup(bar.yaw)
         if (windows.isEmpty() && page == Page.HOME && layout == null) { toast("No windows are open"); return repaintDock() }
         releaseTouch()
-        held = null
+        drop()
         menuYaw = bar.yaw
         menuGlide = Glide(renderer.menuYaw, 0f, menuYaw, 0f)
         rowYaw = bar.yaw
@@ -795,7 +814,8 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun go(next: Page) {
         releaseTouch()
-        held = null
+        drop()
+        steering.stop()
         keyboard = null
         // The stick's release will reach the next page only.
         cursor.stick(0f, 0f)
@@ -830,7 +850,8 @@ class MainActivity : Activity(), SensorEventListener {
     private fun openBrowser(): Boolean {
         val surface = browserSurface ?: run { toast("The browser is not ready yet"); return false }
         return try {
-            browser?.resume() ?: run { browser = Browser(this, surface, { toast(it); repaintDock() }, { useViewer(it) }) { closeBrowser() } }
+            browser?.resume() ?: run { browser = Browser(this, surface, { toast(it); repaintDock() }, { useViewer(it) }, { switchPointer() }) { closeBrowser() } }
+            browser?.showPointerOn(steering.pointer)
             true
         } catch (e: RuntimeException) { toast("Browser unavailable: ${e.message}"); false }
     }
@@ -1263,6 +1284,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun onFrame(seconds: Float) {
         followView(seconds)
         glideWindows(seconds)
+        if (steering.update(seconds)) stickMoved(steering.x, steering.y)
         if (!onWeb) moveCursor(seconds)
         else if (browserPointer.moving) {
             browserPointer.move(seconds)
@@ -1489,16 +1511,37 @@ class MainActivity : Activity(), SensorEventListener {
         val token = DualSense.token(DualSense.Button.R2)
         if (!down) releaseTouch(MotionEvent.ACTION_UP)
         else if (binding >= 0 || prefs.contains(token)) press(token)
-        else if (appOpen || popup != null) {
-            if (held != null) return
-            if (!pointing()) summon() // the first pull only shows where it would touch
-            else pressPointer(hold = true)
-        }
-        else if (page == Page.BROWSER && pointerShown) {
+        else if (appOpen || popup != null || page == Page.BROWSER && pointerShown) pointerDown()
+        else press(token) // browser without a pointer: click where you look
+    }
+
+    /** Touches at the pointer until [releaseTouch]. If it is hidden, this only shows where it would touch. */
+    private fun pointerDown() {
+        if (held != null) return
+        if (!onWeb) { if (pointing()) pressPointer(hold = true) else summon() }
+        else if (!pointerShown) { pointerShown = true; showPointer() }
+        else {
             touching = true
             browser?.touch(MotionEvent.ACTION_DOWN, browserPointer.x, browserPointer.y)
         }
-        else press(token) // browser without a pointer: click where you look
+    }
+
+    /** Switches between the directions driving the pointer, and moving a highlight or scrolling. */
+    private fun switchPointer() {
+        val on = !steering.pointer
+        steering.pointer = on
+        windows.forEach { it.pointer.active = on }
+        browser?.showPointerOn(on)
+        if (!on) hidePointer() else if (onWeb) { pointerShown = true; showPointer() } else summon()
+        toast(if (on) "Pointer on: move it with the directions, press with Select" else "Pointer off")
+        repaintDock()
+        repaintTitles()
+    }
+
+    /** A button, D-pad or stick was released: its token without the value, or empty for all of them. */
+    private fun letGo(name: String) {
+        lens.release()
+        if (steering.release(name)) releaseTouch(MotionEvent.ACTION_UP)
     }
 
     /** Presses the menu button or app window under the pointer. */
@@ -1522,13 +1565,13 @@ class MainActivity : Activity(), SensorEventListener {
     /** L2 holds the window under the pointer, or the one you look at. A saved L2 binding takes priority. */
     private fun grip(down: Boolean) {
         val token = DualSense.token(DualSense.Button.L2)
-        if (!down) {
-            if (held != null) session.changed()
-            held = null
-            return
-        }
+        if (!down) return drop()
         if (binding >= 0 || prefs.contains(token) || !appOpen) return press(token)
-        val window = target() ?: return
+        hold(target() ?: return)
+    }
+
+    /** The window now follows the pointer and the head, until [drop]. */
+    private fun hold(window: AppWindow) {
         releaseTouch()
         toFront(window)
         summon()
@@ -1536,6 +1579,22 @@ class MainActivity : Activity(), SensorEventListener {
         heldY = window.at.y - cursor.y
         lastAim = aim(Pose.forward(renderer.view))
         held = window
+    }
+
+    private fun drop() {
+        if (held != null) session.changed()
+        held = null
+        if (!steering.moving) return
+        steering.stop()
+        if (!steering.pointer) hidePointer() // else Select would press the Move button again
+    }
+
+    /** The Move button in a window's title. */
+    private fun pickUp(window: AppWindow) {
+        hold(window)
+        steering.grab()
+        toast("Move it with the directions or your head, then press Select")
+        repaintDock()
     }
 
     /** The window that buttons act on: under the pointer or, with no pointer, where you look. Otherwise the front one. */
@@ -1733,7 +1792,10 @@ class MainActivity : Activity(), SensorEventListener {
                 val front = windows.lastOrNull() === on
                 toFront(on)
                 if (front || keyboard == null) toggleKeyboard()
-            })
+            },
+            onMove = { pickUp(it) },
+            onPointer = { switchPointer() })
+        window.pointer.active = steering.pointer
         windows = windows + window
         opened = opened + window
         renderer.panels = windows.map { it.panel }
@@ -1748,7 +1810,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun removeWindow(window: AppWindow) {
         if (window !in windows) return
         if (touched === window) { touching = false; touched = null }
-        if (held === window) held = null
+        if (held === window) drop()
         windows = windows - window
         opened = opened - window
         session.closed(window.pkg)
@@ -1810,6 +1872,12 @@ class MainActivity : Activity(), SensorEventListener {
             Action.BACK -> return closePopup()
             Action.UP, Action.DOWN, Action.LEFT, Action.RIGHT -> { hidePointer(); return move(action) }
             Action.HOME, Action.ROTATE -> {}
+        }
+        if (appOpen || page == Page.BROWSER) when (steering.press(action, token)) {
+            Steered.NO -> {}
+            Steered.DIRECTION -> return
+            Steered.TOUCH -> { releaseTouch(); return pointerDown() }
+            Steered.DROP -> return drop()
         }
         if (appOpen) {
             if (action == Action.HOME) return open(Page.LIBRARY)
@@ -1939,10 +2007,14 @@ class MainActivity : Activity(), SensorEventListener {
                             else if (line.startsWith("X ")) windows.firstOrNull { it.id == line.substring(2).toInt() }?.let { removeWindow(it) }
                             else if (line.startsWith("Y ")) windows.firstOrNull { it.id == line.substring(2).toInt() }?.let { session.opened(it.pkg) }
                             else if (line.startsWith("J ")) controllerCount(line)?.let { controllers = it }
-                            else if (line == "U") lens.release()
+                            else if (line == "U" || line.startsWith("U ")) letGo(line.drop(2))
                             else if (line == "E") { away = false; updateOverlay() } // the VR app did not open
                             else if (line.startsWith("D ")) swiped(line.substring(2).toFloatOrNull() ?: 0f)
-                            else if (line.startsWith("P ")) line.split(" ").let { stickMoved(it[1].toFloat(), it[2].toFloat()) }
+                            else if (line.startsWith("P ")) line.split(" ").let {
+                                val name = it.getOrNull(3) // of a controller whose stick the user can bind instead
+                                if (name == null || binding < 0 && Sticks.drivesPointer(name, prefs.all.keys))
+                                    stickMoved(it[1].toFloat(), it[2].toFloat())
+                            }
                         }
                     }
                 } catch (e: Exception) {
@@ -1960,7 +2032,8 @@ class MainActivity : Activity(), SensorEventListener {
                     lens.release()
                     touching = false
                     touched = null
-                    held = null
+                    drop()
+                    steering.stop()
                     cursor.stick(0f, 0f)
                     browserPointer.stick(0f, 0f)
                     if (wasConnected && windows.isNotEmpty()) { // nothing can control or close them now
@@ -2034,6 +2107,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun release() {
         saveLens()
         lens.release()
+        steering.stop()
         if (active) unregisterReceiver(batteryChanges)
         active = false
         running = false
@@ -2047,6 +2121,7 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onDestroy() {
         if (isFinishing) session.end() else if (session.reopening) session.cancel() else session.flush(snapshot())
         unregisterReceiver(leaving)
+        inputs.unregisterInputDeviceListener(inputChanges)
         lower()
         PopupService.current?.watch(null)
         if (PopupService.client === alerts) PopupService.client = null
@@ -2092,11 +2167,11 @@ class MainActivity : Activity(), SensorEventListener {
         val gamepad = event.source and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD
         if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) return volumeKey(event)
         if (!gamepad) return super.dispatchKeyEvent(event)
-        if (event.action == KeyEvent.ACTION_UP) lens.release()
-        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) return true
+        if (event.repeatCount != 0) return true
         val pad = event.device
-        if (pad == null || !DualSense.matches(pad.vendorId, pad.productId)) press("k:${event.keyCode}")
-        else dualSenseButton(pad, event)?.let { press(DualSense.token(it)) }
+        val token = if (pad == null || !DualSense.matches(pad.vendorId, pad.productId)) "k:${event.keyCode}"
+            else dualSenseButton(pad, event)?.let { DualSense.token(it) } ?: return true
+        if (event.action == KeyEvent.ACTION_DOWN) press(token) else if (event.action == KeyEvent.ACTION_UP) letGo(token)
         return true
     }
 
@@ -2173,35 +2248,42 @@ class MainActivity : Activity(), SensorEventListener {
         val y = Math.round(event.getAxisValue(MotionEvent.AXIS_HAT_Y))
         val pad = event.device
         val dualSense = pad != null && DualSense.matches(pad.vendorId, pad.productId)
-        if (x != hatX) {
-            hatX = x
-            if (x == 0) lens.release() else press(if (dualSense) DualSense.token(DualSense.direction(true, x)!!) else "x:$x")
-        }
-        if (y != hatY) {
-            hatY = y
-            if (y != 0) press(if (dualSense) DualSense.token(DualSense.direction(false, y)!!) else "y:$y")
-        }
+        if (x != hatX) { hatX = x; turned(true, x, "x", dualSense) }
+        if (y != hatY) { hatY = y; turned(false, y, "y", dualSense) }
         // A right Joy-Con reports its only stick on the right stick's axes.
-        val (axisX, axisY) = if (pad != null && pad.vendorId == 0x057e && pad.productId == 0x2007)
+        val rightJoyCon = pad != null && pad.vendorId == 0x057e && pad.productId == 0x2007
+        val (axisX, axisY) = if (rightJoyCon)
             (if (pad.getMotionRange(MotionEvent.AXIS_Z) != null) MotionEvent.AXIS_Z to MotionEvent.AXIS_RZ
                 else MotionEvent.AXIS_RX to MotionEvent.AXIS_RY)
             else MotionEvent.AXIS_X to MotionEvent.AXIS_Y
         val sx = DualSense.stick(stickX, event.getAxisValue(axisX))
         val sy = DualSense.stick(stickY, event.getAxisValue(axisY))
-        if (sx != stickX) {
-            stickX = sx
-            if (sx == 0) lens.release()
-            else press(if (dualSense) DualSense.token(DualSense.direction(true, sx)!!) else "ax:$sx")
-        }
-        if (sy != stickY) {
-            stickY = sy
-            if (sy != 0) press(if (dualSense) DualSense.token(DualSense.direction(false, sy)!!) else "ay:$sy")
-        }
-        if (dualSense) {
-            // Without the helper the right stick still drives the pointer in the menus and browser.
-            stickMoved(event.getAxisValue(MotionEvent.AXIS_Z), event.getAxisValue(MotionEvent.AXIS_RZ))
+        if (sx != stickX) { stickX = sx; turned(true, sx, "ax", dualSense) }
+        if (sy != stickY) { stickY = sy; turned(false, sy, "ay", dualSense) }
+        // Without the helper the right stick still drives the pointer in the menus and browser.
+        if (pad != null && !rightJoyCon && binding < 0) rightStick(pad, dualSense)?.let { (rightX, rightY) ->
+            stickMoved(event.getAxisValue(rightX), event.getAxisValue(rightY))
         }
         return true
+    }
+
+    /** A D-pad or stick went to a side, or back to the middle (0). [axis] is the start of its tokens. */
+    private fun turned(horizontal: Boolean, sign: Int, axis: String, dualSense: Boolean) {
+        fun button(side: Int) = DualSense.token(DualSense.direction(horizontal, side)!!)
+        if (sign != 0) press(if (dualSense) button(sign) else "$axis:$sign")
+        else if (dualSense) { letGo(button(-1)); letGo(button(1)) }
+        else letGo(axis)
+    }
+
+    /** The axes of a gamepad's right stick, or null if unclear: triggers can be on such axes too, and rest at one end. */
+    private fun rightStick(pad: InputDevice, dualSense: Boolean): Pair<Int, Int>? {
+        fun has(axis: Int) = pad.getMotionRange(axis) != null
+        val z = has(MotionEvent.AXIS_Z) && has(MotionEvent.AXIS_RZ)
+        val rx = has(MotionEvent.AXIS_RX) && has(MotionEvent.AXIS_RY)
+        val triggers = has(MotionEvent.AXIS_LTRIGGER) || has(MotionEvent.AXIS_BRAKE)
+        return if (z && (dualSense || !rx || triggers)) MotionEvent.AXIS_Z to MotionEvent.AXIS_RZ
+            else if (rx && !z) MotionEvent.AXIS_RX to MotionEvent.AXIS_RY
+            else null
     }
 
     /** Starts the best sensors this phone has, or starts them again. */

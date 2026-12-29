@@ -62,6 +62,7 @@ class UiPainter(private val context: Context) {
         write(canvas, label, 28f, 47f, 34f, Color.WHITE, Paint.Align.LEFT, maxWidth = buttons.minOf { it.x } - 40f)
         for (button in buttons) {
             if (button === hover) box(canvas, button.x, button.y, button.w, button.h, 26f, CARD_HOVER)
+            else if (button.active) box(canvas, button.x, button.y, button.w, button.h, 26f, Color.argb(90, 255, 255, 255))
             icon(canvas, button.icon, button.x + button.w / 2, button.y + button.h / 2, 44f, Color.WHITE)
         }
         return bitmap

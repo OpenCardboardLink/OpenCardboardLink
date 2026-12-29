@@ -39,7 +39,7 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `DownloadInfo.kt` | Download file names and status text |
 | `Helper.kt` | Privileged process |
 | `DualSense.kt` | DualSense button and axis mapping, shared by both processes |
-| `Controls.kt` | The actions controllers can be bound to, and Joy-Con stick detection |
+| `Controls.kt` | The actions controllers can be bound to, reading of Joy-Cons and gamepads, and the directions as a pointer (`Steering`) |
 | `Pointer.kt` | Stick-driven pointer in the browser |
 | `Pose.kt` | Sensor rotation to view matrix |
 | `Tracking.kt` | Sensor choice, fusion for phones without a rotation sensor, prediction, tracking quality, and restarting silent sensors |
@@ -81,6 +81,9 @@ under the center dot. After a gaze selection the gaze must leave that spot befor
 - The browser is the app's own window, so touches are dispatched to it directly.
 - Other apps need the helper to inject keys and touches, using hidden Android APIs that differ by version
   (see the comments in `Helper.kt`).
+
+The helper gives gamepads the tokens that Android input gives (`k:96`, `x:1`), so one layout works with and without it.
+`Steering` turns held directions into a stick position. A direction whose release never arrives ends after 12 seconds.
 
 Android 6 shows its own keyboard only on the phone's screen, so app windows have one drawn by the VR scene. The helper
 turns each character into key events for the window's display.
@@ -181,13 +184,13 @@ another build.
 | | `B <token>` | Button pressed |
 | | `R <0 or 1>` | R2 released or pressed |
 | | `G <0 or 1>` | L2 released or pressed |
-| | `P <x> <y>` | Right stick position |
+| | `P <x> <y> [controller]` | Right stick position. The controller is named if its stick can be bound to something else |
 | | `J <number>` | How many controllers the helper reads, sent when it changes |
 | | `N <task> <package>` | A task needs a window |
 | | `X <display>` | A window's app has closed |
 | | `Y <display>` | A window's app has opened |
 | | `E` | The VR app did not open |
-| | `U` | A button, D-pad or stick was released |
+| | `U [token]` | Released: a button's token without its value. Without a token everything is, as when a controller drops out |
 | | `D <x>` | Touchpad swipe, as a fraction of its width |
 | | `S <text>` | Status message or problem to show |
 
@@ -201,6 +204,6 @@ plays only while the activity is resumed and no app window is shown.
 
 ## Tests
 
-JUnit tests in `android/app/src/test/` cover pose math, head prediction, sensor fusion, tracking quality, the pointer, DualSense and Joy-Con detection, lens correction, viewer profiles, bookmarks, app search and favorites, saving and reopening windows, status and warnings,
+JUnit tests in `android/app/src/test/` cover pose math, head prediction, sensor fusion, tracking quality, the pointer, controller detection and steering, lens correction, viewer profiles, bookmarks, app search and favorites, saving and reopening windows, status and warnings,
 window layout, the bar that follows the view, the keyboard, the choice of tasks that need a window or a cover, download names and status, the VR app logic in `VrApps.kt`, the popup and notification logic in `Alerts.kt`, the setup logic in `Setup.kt`, the
 file logic in `Files.kt` and the menu logic in `Ui.kt`. Rendering, the browser, the helper and the two Android services have no automated tests.

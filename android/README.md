@@ -175,7 +175,8 @@ Apps made for VR open on the whole screen instead of in a window. They carry a *
   launcher icon. Being found does not mean that an app works: many Gear VR and OpenXR apps need their own headset.
 - **Settings > VR apps** changes this for any app. Select an app to turn its badge on or off. Turn it off for an app that
   can use VR but that you want in a window.
-- **Return** with PS on a DualSense, or with Home on a Joy-Con or the button you bound to Home. Options stays with the
+- **Return** with PS on a DualSense, Home on a Joy-Con, the Mode or Guide button of another gamepad, or the button you
+  bound to Home. Options stays with the
   app. The phone's own Home button also returns, and so does closing the app; both take about a second.
 - The app stays open in the background, so opening it again continues where you were, unless Android has closed it.
 - Opening one closes your app windows. You are asked first.
@@ -188,8 +189,12 @@ press that leaves it.
 
 Open an app, press Home, and open another: they stand side by side, up to six.
 
-- **Move a window:** hold L2 and move the right stick or turn your head. It takes the window under the pointer
-  or, with no pointer, the one you look at.
+- **Move a window:** select the arrows in its title, then push the stick or D-pad, or turn your head. Select or Back drops
+  it. On a DualSense you can also hold L2 and move the right stick or turn your head; that takes the window under the
+  pointer or, with no pointer, the one you look at.
+- **Pointer without a right stick:** look at the pointer button in a window's title or the browser's toolbar and press
+  Select. The stick or D-pad then moves the pointer, faster the longer you hold it. Select presses; hold it to drag or
+  scroll. Select the button again to turn it off. In menus and popups the stick still moves the highlight.
 - **Buttons** act on that same window. The one with the blue title is in front.
 - **Type:** press Square, or select the keyboard button in the title. See [Keyboard](#keyboard).
 - **Bring back:** select **Bring here** on the bar to line up all windows in front of you.
@@ -276,7 +281,9 @@ Without the helper, Android may keep the PS button for itself.
 
 Pair over Bluetooth, press a button, then follow the prompts to bind Up, Down, Left, Right, Select, Back,
 Home and Rotate. Canceling clears the layout. Redo it under Settings > Controller setup, which also overrides the DualSense defaults.
-There is no pointer and no motion input.
+To point and to move windows, see [App windows](#app-windows). A right stick that you did not bind moves the pointer at any
+time. A single Joy-Con has one stick, so use the pointer button there. Gamepads need the [helper](#helper) to control app
+windows. If some buttons do nothing while it runs, make the layout again. There is no motion input.
 
 ## Troubleshooting
 
@@ -312,7 +319,7 @@ There is no pointer and no motion input.
 - A window that opens separately restarts, so it can lose what it had loaded. Files shared to it may not open.
 - After a crash, apps that you choose not to reopen may still run on the phone's own screen.
 - On Android 8 and later, an app that closes itself leaves an empty window, and separate windows are not caught.
-- Moving windows needs L2 on a DualSense; other controllers cannot do it yet.
+- With the pointer on, the D-pad does not scroll the browser: hold Select and drag, or use the toolbar's arrows.
 - On Android 6 and 7, with three or more windows, typing or pressing buttons in a later one hides and pauses some of the
   earlier ones until you select them. They may stay paused until you use them.
 - On Android 8 and 9, keys may reach only the window opened first. Close the earlier ones to type in a later one.

@@ -23,7 +23,7 @@ private const val PKG = "org.opencardboardlink"
 private const val POPUP_SETTING = "enabled_accessibility_services"
 private const val NOTICE_SETTING = "enabled_notification_listeners"
 
-/** Runs through app_process as root (or shell): reads Joy-Cons and DualSense, injects keys, launches apps. */
+/** Runs through app_process as root (or shell): reads controllers, injects keys, launches apps. */
 object Helper {
     @Volatile private var out: PrintWriter? = null
     private class Controller(val input: FileInputStream, val counted: Boolean) { lateinit var reader: Thread }
@@ -164,8 +164,8 @@ object Helper {
         for (touchpad in DualSense.parseTouchpads(info)) synchronized(controllers) {
             if (touchpad !in controllers) open(touchpad, true, counted = false) { touchpadReader() }
         }
-        for (pad in Sticks.parseDevices(info)) synchronized(controllers) {
-            if (pad.path !in controllers) open(pad.path, vrApp == null) { joyConReader(pad.name, pad.analog) }
+        for (pad in Pad.parse(info)) synchronized(controllers) {
+            if (pad.path !in controllers) open(pad.path, vrApp == null) { PadReader(pad)::event }
         }
         tellControllers()
     }
@@ -176,46 +176,36 @@ object Helper {
         if (count != toldCount) { toldCount = count; out?.println("J $count") }
     }
 
-    /** Turns evdev events into the line to send, or null. */
-    private fun joyConReader(name: String, analog: Boolean): (Int, Int, Int) -> String? {
-        val sticks = HashMap<Int, Int>() // axis to -1, 0 or 1
-        return read@{ type, code, value ->
-            val stick = analog && type == 3 && code in Sticks.AXES
-            val state = if (stick) DualSense.stick(sticks[code] ?: 0, value / Sticks.RANGE) else value
-            if (stick && sticks.put(code, state) ?: 0 == state) return@read null
-            val button = type == 1 && value in 0..1
-            val direction = stick || (type == 3 && (code == 16 || code == 17))
-            if (!button && !direction) null
-            else if (state == 0) "U"
-            else "B ${name.replace(' ', '_')}:$type:$code:$state"
-        }
-    }
-
     private fun touchpadReader(): (Int, Int, Int) -> String? {
         val swipe = DualSense.Swipe()
         return { type, code, value -> swipe.event(type, code, value)?.let { "D $it" } }
     }
 
+    /** Turns evdev events into the line to send, two of them separated by a line break, or null. */
     private fun dualSenseReader(genericDriver: Boolean): (Int, Int, Int) -> String? {
         val stick = intArrayOf(0, 0)
         val (rightX, rightY) = DualSense.rightStick(genericDriver)
         var pointerX = 0f
         var pointerY = 0f
         fun axis(value: Int) = (value - 127.5f) / 127.5f // sticks report 0..255
-        fun press(button: DualSense.Button?) = button?.let { "B ${DualSense.token(it)}" }
+        fun turned(horizontal: Boolean, sign: Int): String {
+            fun token(side: Int) = DualSense.token(DualSense.direction(horizontal, side)!!)
+            return if (sign != 0) "B ${token(sign)}" else "U ${token(-1)}\nU ${token(1)}"
+        }
         return read@{ type, code, value ->
             if (type == 1) {
                 val button = DualSense.button(code, genericDriver)
                 if (button == DualSense.Button.R2) "R $value" // release matters: it ends a touch
                 else if (button == DualSense.Button.L2) "G $value" // and this one drops a window
-                else if (value == 1) press(button) else if (value == 0) "U" else null
+                else if (button == null || value !in 0..1) null
+                else (if (value == 1) "B " else "U ") + DualSense.token(button)
             } else if (type != 3) null
-            else if (code == 16 || code == 17) press(DualSense.direction(code == 16, value)) ?: "U" // d-pad
+            else if (code == 16 || code == 17) turned(code == 16, value) // d-pad
             else if (code == 0 || code == 1) { // left stick: directions
                 val sign = DualSense.stick(stick[code], axis(value))
                 if (sign == stick[code]) return@read null
                 stick[code] = sign
-                press(DualSense.direction(code == 0, sign)) ?: "U"
+                turned(code == 0, sign)
             } else if (code == rightX || code == rightY) { // right stick: pointer
                 val position = axis(value).let { if (abs(it) < 0.1f) 0f else it }
                 if (position == if (code == rightX) pointerX else pointerY) return@read null
@@ -260,9 +250,9 @@ object Helper {
                     val line = read(type, code, value) ?: continue
                     val app = vrApp
                     if (app == null) out?.println(line)
-                    else if (VrApps.leaves(line, app.home)) leaving = true
+                    else if (VrApps.leaves(line.substringBefore('\n'), app.home)) leaving = true
                     // Leave on the release: grabbing the controller earlier would hide that from Android.
-                    else if (leaving && line == "U") app.leave.countDown()
+                    else if (leaving && line.startsWith("U ")) app.leave.countDown()
                 }
             } catch (e: Exception) { // it was disconnected
                 synchronized(controllers) { if (controllers[path] === controller) controllers.remove(path) }

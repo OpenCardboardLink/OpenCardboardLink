@@ -26,7 +26,8 @@ object VrApps {
         val token = line.removePrefix("B ")
         if (token == line) return false
         // 316 is BTN_MODE, the Home button of a Joy-Con or Pro Controller with either driver.
-        return token == DualSense.token(DualSense.Button.PS) || token.endsWith(":1:316:1") || token in bound
+        // Other gamepads have Android's code for it.
+        return token == DualSense.token(DualSense.Button.PS) || token.endsWith(":1:316:1") || token == "k:110" || token in bound
     }
 
     /** Tells from the app in front of the phone's screen when a VR app has closed or the phone's Home was pressed. */

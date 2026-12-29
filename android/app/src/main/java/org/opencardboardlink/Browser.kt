@@ -48,6 +48,8 @@ class Browser(
     private val onMessage: (String) -> Unit,
     /** Called when the user agrees to use the viewer that a link describes. */
     private val onViewer: (Viewer) -> Unit,
+    /** Switches the directions between scrolling and driving the pointer. */
+    private val onPointer: () -> Unit,
     private val onClose: () -> Unit,
 ) {
     private val display: VirtualDisplay
@@ -78,6 +80,7 @@ class Browser(
     private var opening = -1L // the download being read to show it, or -1
 
     private lateinit var star: ImageButton
+    private lateinit var pointer: ImageButton
     private lateinit var startPanel: ScrollView
     private lateinit var startRows: LinearLayout
     private var removing: String? = null // the bookmark whose Remove button was pressed once
@@ -127,6 +130,8 @@ class Browser(
         presentation.window?.decorView?.dispatchTouchEvent(event)
         event.recycle()
     }
+
+    fun showPointerOn(on: Boolean) { pointer.background = rounded(if (on) Color.rgb(70, 76, 92) else Color.TRANSPARENT, 20f) }
 
     fun scroll(screens: Float) {
         if (fullScreen) return
@@ -360,6 +365,7 @@ class Browser(
             star = button(R.drawable.ic_star_off, "Add bookmark") { toggleBookmark() }
             button(R.drawable.ic_up, "Scroll up") { scroll(-0.7f) }
             button(R.drawable.ic_down, "Scroll down") { scroll(0.7f) }
+            pointer = button(R.drawable.ic_pointer, "Pointer") { onPointer() }
             button(R.drawable.ic_download, "Downloads") { if (!closeFile()) openDownloads(!downloadsOpen) }
             button(R.drawable.ic_keyboard, "Keyboard") { showKeyboard(keyboard.visibility != View.VISIBLE) }
             button(R.drawable.ic_close, "Close browser") { onClose() }
