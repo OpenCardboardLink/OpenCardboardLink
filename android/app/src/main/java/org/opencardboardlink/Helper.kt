@@ -202,6 +202,7 @@ object Helper {
             "T" -> attempt("Touch") { windows[c[1].toInt()]?.let { touch(it, c[2].toInt(), c[3].toFloat(), c[4].toFloat()) } }
             "I" -> attempt("Typing") { windows[c[1].toInt()]?.let { type(it, c[2].toInt()) } }
             "F" -> attempt("Focus") { windows[c[1].toInt()]?.let { focus(it) } }
+            "A" -> attempt("Checking the focus") { windows[c[1].toInt()]?.let { checkFocus(it) } }
             "L" -> open(c[1].toInt()) { launch(it, c[2]) }
             "W" -> if (c[1] == "0") refuse(c[2].toInt()) else open(c[1].toInt()) { adopt(it, c[2].toInt()) }
             "C" -> attempt("Close") { close(c[1].toInt()) }
@@ -308,6 +309,21 @@ object Helper {
     /** Before Android 8 keys go to the focused stack, whatever their display. */
     private fun focus(window: AppWindow) {
         if (Build.VERSION.SDK_INT < 26) call("setFocusedStack", window.stack)
+    }
+
+    /**
+     * Warns if keys would not reach a window. Before Android 10 there is one focused window for all displays, and
+     * the oldest display with a window that takes keys has it, whatever [focus] asked for.
+     */
+    private fun checkFocus(window: AppWindow) {
+        if (Build.VERSION.SDK_INT >= 29) return
+        Thread.sleep(200) // the focus may still be moving here
+        val focused = Tasks.focusedPackage(sh("dumpsys window windows"))
+        if (focused != window.pkg) out?.println("S " + when (focused) {
+            null -> "No app is taking keys yet: select a text field"
+            PKG -> "VR itself is taking the keys: typing may not work"
+            else -> "Typing may go to $focused instead: close it first"
+        })
     }
 
     /**

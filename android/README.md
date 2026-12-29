@@ -47,6 +47,8 @@ The bar below you has **Apps, Browser, PC VR** (not built yet), **Settings, Rece
 - A dot marks the center of your view.
 - **Recenter:** the Recenter button, holding volume up, or a tap while looking at nothing.
 - **Volume:** the phone's volume buttons. Volume up acts when you let go.
+- While app windows are shown, the phone's own buttons go to the app: Back goes back there, and holding volume up
+  does not recenter. Use the Recenter button.
 - **Phone Back button:** leaves a menu page.
 - **Settings:** controller setup, gaze select, background, Exit VR and lens correction.
 
@@ -108,6 +110,7 @@ Open an app, press Home, and open another: they stand side by side, up to six.
 
 Select a text field in the app first, then open the keyboard. It takes the place of the bottom bar and types into the
 window in front (blue title). To type in another window, press it or its keyboard button.
+**Before Android 10, only the window opened first can be typed in**; see [Known limits](#known-limits).
 
 - **Press keys** with the pointer and R2 or Cross, by moving the highlight with the D-pad or stick and pressing
   Select, or by looking at a key and tapping the screen.
@@ -168,7 +171,7 @@ There is no pointer and no motion input.
 | App screen stays blank | Close it with the X and open it again; read any message above the bottom bar |
 | "Old helper running" | Start the helper again, or restart the phone |
 | Taps or typing do nothing | Look for "Touch failed" or "Typing failed" above the bottom bar or keyboard |
-| The keyboard types nowhere | Select the text field in the app, then type |
+| The keyboard types nowhere, or in another app | Select the text field first. Read the message above the keyboard. With several windows, close the ones opened earlier |
 | "Screen permission denied" | Open an app again and accept the prompt |
 | "Allow storage in Android's settings" | Android settings > Apps > OpenCardboardLink > Permissions |
 | Menus face the wrong way | Look ahead and recenter |
@@ -183,5 +186,7 @@ There is no pointer and no motion input.
 - A window that opens separately restarts, so it can lose what it had loaded. Files shared to it may not open.
 - On Android 8 and later, an app that closes itself leaves an empty window, and separate windows are not caught.
 - Moving windows needs L2 on a DualSense; other controllers cannot do it yet.
+- Before Android 10, buttons and typing reach only the window that was opened first, because Android has one keyboard
+  focus for all displays. Close the earlier windows to type in a later one. Touch works in all of them.
 - Opening an app force-stops it first. Touch is one finger, so there is no pinch zoom.
 - The sound is an MP3, which may leave a short gap each time it loops.

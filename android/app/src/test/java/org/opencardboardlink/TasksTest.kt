@@ -1,6 +1,7 @@
 package org.opencardboardlink
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class TasksTest {
@@ -28,5 +29,13 @@ class TasksTest {
         assertEquals(emptyList<Int>(), wanted(running, stacks + (1 to listOf(2, 3, 12)))) // 12 has no activity left
         assertEquals(emptyList<Int>(), wanted(running + (13 to "recents"), stacks + (0 to listOf(1, 13))))
         assertEquals(emptyList<Int>(), wanted(running + (14 to vr), stacks + (1 to listOf(2, 3, 14))))
+    }
+
+    @Test fun findsTheAppThatHasTheKeyboardFocus() {
+        fun focused(line: String) = Tasks.focusedPackage("  mLastFocus=Window{1 u0 a.b/a.b.C}\n  $line\n  mFocusedApp=x")
+        assertEquals("com.app.one", focused("mCurrentFocus=Window{41f0a2c u0 com.app.one/com.app.one.Main}"))
+        assertEquals("com.app", focused("mCurrentFocus=Window{41f0a2c u0 d0 com.app/com.app.Main t12}"))
+        assertNull(focused("mCurrentFocus=null"))
+        assertNull(focused("mCurrentFocus=Window{41f0a2c u0 PopupWindow:3f2}"))
     }
 }

@@ -554,6 +554,7 @@ class MainActivity : Activity(), SensorEventListener {
         dockTiles = dock()
         hover = tiles().firstOrNull { it.label == previous } // keep the focus across a rebuild
         repaint()
+        passKeys(appOpen)
         renderer.screen = when {
             binding >= 0 -> Screen.NONE
             page == Page.APP -> Screen.APPS
@@ -561,6 +562,16 @@ class MainActivity : Activity(), SensorEventListener {
             else -> Screen.NONE
         }
         updateAmbient()
+    }
+
+    /**
+     * Before Android 10 keys go to the first window that takes them, starting with the phone's own screen. While apps
+     * are shown this window must refuse them, or it would get every key meant for an app.
+     */
+    private fun passKeys(pass: Boolean) {
+        val flag = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        if ((window.attributes.flags and flag != 0) == pass) return
+        if (pass) window.addFlags(flag) else window.clearFlags(flag)
     }
 
     private fun repaint() { repaintWindow(); repaintDock(); repaintTitles() }
@@ -607,12 +618,16 @@ class MainActivity : Activity(), SensorEventListener {
                     if (at >= 0) hover = shownKeys.getOrNull(at)
                     repaintKeyboard()
                 })
+            checkFocus()
         }
         shownKeys = keyboard?.keys ?: emptyList()
         hover = null
         repaintDock()
         repaintTitles()
     }
+
+    /** Asks the helper to warn if typing would reach another app. */
+    private fun checkFocus() { windows.lastOrNull()?.id?.let { send("A $it") } }
 
     private var shownKeys = listOf<Tile>()
 
@@ -862,6 +877,7 @@ class MainActivity : Activity(), SensorEventListener {
         windows = windows - window + window
         renderer.panels = windows.map { it.panel }
         window.id?.let { send("F $it") }
+        if (keyboard != null) checkFocus()
         repaintTitles()
     }
 

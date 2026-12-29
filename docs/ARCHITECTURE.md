@@ -62,6 +62,10 @@ under the center dot. After a gaze selection the gaze must leave that spot befor
 Android 6 shows its own keyboard only on the phone's screen, so app windows have one drawn by the VR scene. The helper
 turns each character into key events for the window's display.
 
+Before Android 10 there is one focused window for all displays. Android looks for it on the phone's screen first, then on
+the other displays from the oldest. So the VR window refuses focus while apps are shown, and of several app windows
+the first one opened gets the keys. Touches carry a display and do not depend on this.
+
 Sensor events arrive on their own thread, so drawing the menus does not hold up head tracking.
 
 ## App windows
@@ -91,6 +95,7 @@ another build.
 | | `F <display>` | Give a window the keys |
 | | `K <display> <keycode>` | Send a key |
 | | `I <display> <character>` | Type a character, given as its ASCII code |
+| | `A <display>` | Warn if keys would not reach a window |
 | | `T <display> <action> <x> <y>` | Touch |
 | | `C <display>` | Close a window |
 | | `Q` | Close all windows, on leaving VR |

@@ -2,6 +2,10 @@ package org.opencardboardlink
 
 /** Decides which Android tasks need a VR window. No Android dependencies, so it is unit tested. */
 object Tasks {
+    /** The app whose window has the keyboard focus, from `dumpsys window windows`, or null. */
+    fun focusedPackage(dump: String): String? =
+        Regex("mCurrentFocus=Window\\{\\S+ (?:\\S+ )*?([\\w.]+)/").find(dump)?.groupValues?.get(1)
+
     private const val HOME_STACK = 0 // the launcher and the recent apps screen
 
     /**
