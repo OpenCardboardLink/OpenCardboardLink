@@ -26,8 +26,9 @@ private const val NOTICE_SETTING = "enabled_notification_listeners"
 /** Runs through app_process as root (or shell): reads Joy-Cons and DualSense, injects keys, launches apps. */
 object Helper {
     @Volatile private var out: PrintWriter? = null
-    private class Controller(val input: FileInputStream) { lateinit var reader: Thread }
+    private class Controller(val input: FileInputStream, val counted: Boolean) { lateinit var reader: Thread }
     private val controllers = HashMap<String, Controller>() // by path; one that is taken out is closed by its reader
+    private var toldCount = -1 // what the client knows, under the lock on [controllers]
 
     /** One VR window: a task on a virtual display of the app. */
     private class AppWindow(val display: Int, val pkg: String) {
@@ -62,6 +63,7 @@ object Helper {
             if (uidOf(client.port) != appUid) { client.close(); continue }
             vrApp?.let { endVrApp(it) } // the app connects only while it is on the screen
             out = PrintWriter(client.getOutputStream(), true).apply { println("V $build") } // always the first line
+            synchronized(controllers) { toldCount = -1 }
             val scanner = Thread { try { while (true) { scan(); Thread.sleep(2000) } } catch (e: InterruptedException) {} }
             scanner.start()
             val watcher = Thread { try { while (true) { Thread.sleep(300); watch() } } catch (e: InterruptedException) {} }
@@ -160,11 +162,18 @@ object Helper {
         }
         // Grabbed too, so that Android does not turn it into a mouse on the phone's screen.
         for (touchpad in DualSense.parseTouchpads(info)) synchronized(controllers) {
-            if (touchpad !in controllers) open(touchpad, true) { touchpadReader() }
+            if (touchpad !in controllers) open(touchpad, true, counted = false) { touchpadReader() }
         }
         for (pad in Sticks.parseDevices(info)) synchronized(controllers) {
             if (pad.path !in controllers) open(pad.path, vrApp == null) { joyConReader(pad.name, pad.analog) }
         }
+        tellControllers()
+    }
+
+    /** Tells how many controllers are connected, if that has changed. */
+    private fun tellControllers() = synchronized(controllers) {
+        val count = controllers.values.count { it.counted }
+        if (count != toldCount) { toldCount = count; out?.println("J $count") }
     }
 
     /** Turns evdev events into the line to send, or null. */
@@ -222,11 +231,14 @@ object Helper {
         open.forEach { it.reader.join(1000) }
     }
 
-    /** Reads a controller. Without [exclusive], Android and the VR app on the screen get its events too. */
-    private fun open(path: String, exclusive: Boolean, reader: () -> (Int, Int, Int) -> String?) {
+    /**
+     * Reads a controller. Without [exclusive], Android and the VR app on the screen get its events too. A touchpad is
+     * not [counted], as its controller already is.
+     */
+    private fun open(path: String, exclusive: Boolean, counted: Boolean = true, reader: () -> (Int, Int, Int) -> String?) {
         val input = try { FileInputStream(path) } catch (e: IOException) { return }
         if (exclusive) grab(input.fd)
-        val controller = Controller(input)
+        val controller = Controller(input, counted)
         controllers[path] = controller
         val read = reader()
         fun wanted() = synchronized(controllers) { controllers[path] === controller }
@@ -258,6 +270,7 @@ object Helper {
                 out?.println("G 0")
                 out?.println("P 0 0")
                 out?.println("U")
+                tellControllers()
             } finally { input.close() }
         }.apply { start() }
     }

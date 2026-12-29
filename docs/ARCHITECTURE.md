@@ -42,7 +42,8 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `Controls.kt` | The actions controllers can be bound to, and Joy-Con stick detection |
 | `Pointer.kt` | Stick-driven pointer in the browser |
 | `Pose.kt` | Sensor rotation to view matrix |
-| `Tracking.kt` | Sensor choice, fusion for phones without a rotation sensor, prediction, and tracking quality |
+| `Tracking.kt` | Sensor choice, fusion for phones without a rotation sensor, prediction, tracking quality, and restarting silent sensors |
+| `Status.kt` | Battery, heat and connection warnings, the status below the clock, and the eye image size when hot or slow |
 
 ## Rendering
 
@@ -181,6 +182,7 @@ another build.
 | | `R <0 or 1>` | R2 released or pressed |
 | | `G <0 or 1>` | L2 released or pressed |
 | | `P <x> <y>` | Right stick position |
+| | `J <number>` | How many controllers the helper reads, sent when it changes |
 | | `N <task> <package>` | A task needs a window |
 | | `X <display>` | A window's app has closed |
 | | `Y <display>` | A window's app has opened |
@@ -199,6 +201,6 @@ plays only while the activity is resumed and no app window is shown.
 
 ## Tests
 
-JUnit tests in `android/app/src/test/` cover pose math, head prediction, sensor fusion, tracking quality, the pointer, DualSense and Joy-Con detection, lens correction, viewer profiles, bookmarks, app search and favorites, saving and reopening windows,
+JUnit tests in `android/app/src/test/` cover pose math, head prediction, sensor fusion, tracking quality, the pointer, DualSense and Joy-Con detection, lens correction, viewer profiles, bookmarks, app search and favorites, saving and reopening windows, status and warnings,
 window layout, the bar that follows the view, the keyboard, the choice of tasks that need a window or a cover, download names and status, the VR app logic in `VrApps.kt`, the popup and notification logic in `Alerts.kt`, the setup logic in `Setup.kt`, the
 file logic in `Files.kt` and the menu logic in `Ui.kt`. Rendering, the browser, the helper and the two Android services have no automated tests.

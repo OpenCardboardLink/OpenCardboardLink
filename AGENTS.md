@@ -34,6 +34,8 @@ The sections below describe direction and rules. This one describes what exists.
   a Cardboard app's saved file, or a viewer link.
 - App windows are offered again after a crash, restart or lost helper (`Session.kt`). Optional start with the phone
   (`BootReceiver.kt`), off by default.
+- Battery, heat and connection status below the clock, with warnings (`Status.kt`). Lower eye image resolution when hot
+  or slow, only with lens correction.
 - A GitHub workflow runs the unit tests on pull requests.
 
 **Not built:** PC server, SteamVR driver, USB transport, OCL Protocol.
@@ -41,7 +43,7 @@ The sections below describe direction and rules. This one describes what exists.
 **Verified on hardware:** only showing an app and pointer taps with a DualSense on a rooted Galaxy Note 4
 (Android 6.0.1), before the current menus. The current menus, app windows, VR apps, popups and notifications, setup, file picker, gaze, browser,
 environment, sound, lens correction, viewer profiles, head tracking prediction, reopening
-windows and start with phone have not been run on any device.
+windows, battery and heat warnings, and start with phone have not been run on any device.
 
 **Build and test**, from `android/`:
 
@@ -56,7 +58,7 @@ windows and start with phone have not been run on any device.
 - targetSdk stays 23 (requested by the maintainer). Android 15+ refuses ordinary installation of such apps.
 - Gaze navigation is unimportant (maintainer's call). The existing gaze selection is not a requirement for new features.
 - Menus are drawn with Canvas into textures; Android views are used only inside the browser.
-- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Setup.kt`, `Files.kt`, `Lens.kt`, `Viewer.kt`, `Bookmarks.kt`, `Library.kt`, `Session.kt`,
+- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Setup.kt`, `Files.kt`, `Lens.kt`, `Viewer.kt`, `Bookmarks.kt`, `Library.kt`, `Session.kt`, `Status.kt`,
   `Workspace.kt`, `Keyboard.kt`, `Tasks.kt`, `Pointer.kt`, `Tracking.kt`, `DualSense.kt`, `DownloadInfo.kt`, `VrApps.kt`, `Alerts.kt`) with tests.
 - Bundled assets `bg.jpg` and `bg.mp3` are CC0. Only add assets that may be redistributed.
 

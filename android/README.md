@@ -60,6 +60,17 @@ Recenter** and **Sound**.
 - **Reset settings** asks first. It returns all settings to their defaults, clears the controller layout, your viewer, favorites, recent apps, your
   [VR apps](#vr-apps) choices and your background, then starts [setup](#first-run) again. Open apps, downloads and browser data are kept.
 
+### Battery, heat and connections
+
+Below the clock you see the battery and, if something is wrong, the most important problem: No tracking, Too hot, No
+helper, No controller (not with gaze select on), Hot, Poor tracking, or Offline (only while the browser is open).
+
+- **Battery:** VR warns at 15% and 5% while not plugged in.
+- **Heat:** VR warns when the battery reaches 42 °C and 45 °C. With lens correction on, the picture gets less sharp from
+  38 °C, or when frames are late, to keep the phone cooler. Phones differ, so one may slow down before a warning.
+- **Sensors:** if they stop, VR starts them again. The front may have moved after that: use Recenter.
+- **Helper:** if one started with root stops after at least a minute, VR starts it again. App windows close when it stops.
+
 ### Finding apps
 
 The top of the app grid has **All, Favorites, Recent** and **Search**.
@@ -292,7 +303,7 @@ There is no pointer and no motion input.
 - Without the helper, a popup on the phone's screen takes the controller's buttons. Use gaze or tap for it.
 - If the helper is stopped by force, the two services stay on in Android's settings. They do nothing while VR is closed.
 - If Android closes OpenCardboardLink while a VR app runs, opening an app window asks for screen capture again.
-- The menus, app search and favorites, reopening windows, start with phone, file picker, browser, environment, sound, lens correction, viewer profiles and head tracking prediction have only been compiled and unit tested, not run on a device.
+- The menus, app search and favorites, reopening windows, start with phone, battery and heat warnings, file picker, browser, environment, sound, lens correction, viewer profiles and head tracking prediction have only been compiled and unit tested, not run on a device.
 - Head tracking is rotation only. Without a rotation sensor it combines the gyroscope and accelerometer and slowly drifts
   sideways: recenter when needed. Without a gyroscope it is slow and shaky, and VR says so.
 - Viewer profiles rely on the screen size that the phone reports, which can be wrong. Color fringes are not corrected.

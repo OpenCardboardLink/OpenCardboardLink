@@ -21,8 +21,6 @@ private const val APP_SHORT_SIDE = 720
 private const val APP_LONG_SIDE = 1280
 private const val EXTERNAL = 0x8D65 // GL_TEXTURE_EXTERNAL_OES
 private const val EYE = 0.032f // half the distance between the eyes, unless a viewer is chosen
-/** Eye image size over its size on screen. Correction enlarges the middle, so this keeps text sharp. */
-private const val EYE_IMAGE_SCALE = 1.25f
 private const val RETICLE_DISTANCE = 2.3f
 const val BROWSER_WIDTH = 1280
 const val BROWSER_HEIGHT = 800
@@ -84,6 +82,10 @@ class VrRenderer(
     @Volatile var viewer: Viewer? = null
     /** The phone's screen. Replaced, never mutated. */
     @Volatile var metrics: DisplayMetrics? = null
+    /** A hot phone gets fewer pixels, but only with lens correction: without it the eyes are drawn right on the screen. */
+    @Volatile var heat = Heat.NORMAL
+    /** Nanoseconds between the display's frames. */
+    @Volatile var framePeriod = 1_000_000_000L / 60
     /** App windows, the frontmost last. Replaced, never mutated. */
     @Volatile var panels = listOf<AppPanel>()
     @Volatile private var recenterRequested = true
@@ -115,6 +117,7 @@ class VrRenderer(
     private var eyeWidth = 0
     private var eyeHeight = 0
     private var eyeFailed = false
+    private val pace = FramePace()
     private var lensMesh: Mesh? = null
     private var lensMeshFor = 0f to 0f // strength and aspect
     private var optics: ViewerOptics? = null // for all of the following
@@ -182,6 +185,7 @@ class VrRenderer(
         for (slot in listOf(sky, windowSlot, dockSlot, keyboardSlot, popupSlot)) { slot.texture = 0; slot.source = null }
         shownBackdrop = null
         eyeTexture = 0; eyeBuffer = 0; eyeWidth = 0; eyeHeight = 0; eyeFailed = false
+        pace.pause()
         browserTexture = externalTexture()
         val browser = SurfaceTexture(browserTexture).apply { setDefaultBufferSize(BROWSER_WIDTH, BROWSER_HEIGHT) }
         browserFrames = browser
@@ -269,13 +273,14 @@ class VrRenderer(
         return Program(id)
     }
 
-    /** Makes the eye image match the screen. Returns false if this GPU cannot draw into one. */
+    /** Makes the eye image match the screen, heat and drawing speed. Returns false if this GPU cannot draw into one. */
     private fun prepareEyeImage(): Boolean {
         val limit = IntArray(2)
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, limit, 0)
         glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, limit, 1)
-        val w = (width / 2 * EYE_IMAGE_SCALE).toInt().coerceIn(1, limit.min())
-        val h = (height * EYE_IMAGE_SCALE).toInt().coerceIn(1, limit.min())
+        val scale = eyeImageScale(heat, pace.slow)
+        val w = (width / 2 * scale).toInt().coerceIn(1, limit.min())
+        val h = (height * scale).toInt().coerceIn(1, limit.min())
         if (w == eyeWidth && h == eyeHeight) return !eyeFailed
         if (eyeTexture == 0) {
             val id = IntArray(1)
@@ -355,6 +360,8 @@ class VrRenderer(
         val half = width / 2
         val aspect = half.toFloat() / height
         val strength = lens.let { if (it > 0f && prepareEyeImage()) it else 0f }
+        // Slow frames change nothing if there is no eye image, or if heat has made it as small as it gets.
+        if (strength > 0f && heat < Heat.HOT) pace.frame(System.nanoTime(), framePeriod) else pace.pause()
         val optics = currentOptics(strength)
 
         // As late as possible: the uploads above take time, and clearing may wait for the screen.

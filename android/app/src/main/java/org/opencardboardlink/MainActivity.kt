@@ -19,7 +19,9 @@ import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.net.ConnectivityManager
 import android.os.BatteryManager
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.hardware.*
@@ -58,6 +60,8 @@ private val STORAGE = arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifes
 private const val STORAGE_AT_START = 2
 private const val STORAGE_FOR_PICKER = 3
 private const val STORAGE_FOR_VIEWER = 4
+private const val STATUS_MILLIS = 1000L
+private const val HELPER_PATIENCE = 10_000L // before saying that there is none
 
 private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, RESET, VIEWER, BACKGROUND, PICKER, NOTICES, NOTICE, SESSION, PCVR, BROWSER, APP }
 /** [declared] is whether the manifest says that the app is for VR. */
@@ -84,6 +88,14 @@ class MainActivity : Activity(), SensorEventListener {
     private val tracker = Tracker()
     private val health = TrackingHealth()
     private var healthChecked = 0L
+    private val sensorRestart = SensorRestart()
+    private val status = PhoneStatus()
+    private var statusChecked = 0L
+    private var shownStatus: StatusLine? = null
+    private var battery = BatteryReading.UNKNOWN
+    private var controllers: Int? = null // that the helper reads, or null without it
+    private var online: Boolean? = null // looked at only for the browser
+    private var startedAt = 0L // when it began to connect to the helper
     private var projection: MediaProjection? = null
     private var asking = false // Android's prompt for it is showing
     private val canOpenWindows get() = projection != null
@@ -269,6 +281,19 @@ class MainActivity : Activity(), SensorEventListener {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_SCREEN_OFF || intent.getStringExtra("reason") in setOf("homekey", "recentapps")) leave()
         }
+    }
+
+    /** Only registered while [active]. */
+    private val batteryChanges = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = readBattery(intent)
+    }
+
+    private fun readBattery(intent: Intent) {
+        battery = BatteryReading.of(intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1),
+            intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1),
+            intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE),
+            intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0),
+            intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1) == BatteryManager.BATTERY_STATUS_CHARGING)
     }
 
     private fun leave() { away = true; updateOverlay() }
@@ -1116,13 +1141,10 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun repaintDock() {
-        val battery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let {
-            val level = it.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-            val scale = it.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
-            if (level >= 0 && scale > 0) "Battery ${level * 100 / scale}%" else null
-        } ?: ""
+        val line = statusLine()
+        shownStatus = line
         minute = now()
-        renderer.dock = painter.dock(dockTiles, hover, minute, battery, message)
+        renderer.dock = painter.dock(dockTiles, hover, minute, line, message)
         repaintKeyboard()
     }
 
@@ -1202,6 +1224,41 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun nextFrame() { Choreographer.getInstance().postFrameCallback(frame) }
 
+    /** Checks the battery, heat and connections once a second. */
+    private fun watchStatus() {
+        val time = SystemClock.uptimeMillis()
+        if (time - statusChecked < STATUS_MILLIS) return
+        statusChecked = time
+        val thermal = if (Build.VERSION.SDK_INT < 29) 0
+            else (getSystemService(Context.POWER_SERVICE) as PowerManager).currentThermalStatus
+        status.update(time, battery, thermal, helper != null, connectedControllers())
+        renderer.heat = status.heat
+        if (page == Page.BROWSER) {
+            @Suppress("DEPRECATION")
+            online = (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).activeNetworkInfo?.isConnected == true
+        }
+        if (statusLine() != shownStatus) repaintDock()
+    }
+
+    private fun statusLine(): StatusLine {
+        // Starting the helper takes a moment, and the user may have to allow root first.
+        val starting = SystemClock.uptimeMillis() - startedAt < HELPER_PATIENCE || root == Root.CHECKING
+        return statusLine(battery, status.charge, status.heat, health.state,
+            if (helper != null) true else if (starting) null else false,
+            if (gazeOn()) null else connectedControllers(),
+            if (page == Page.BROWSER) online else null)
+    }
+
+    /** Null if unknown. Android itself handles gamepads that the helper does not read. */
+    private fun connectedControllers(): Int? {
+        val read = controllers
+        if (read != null && read > 0) return read
+        val gamepad = InputDevice.getDeviceIds().any { id ->
+            InputDevice.getDevice(id)?.let { !it.isVirtual && it.sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD } == true
+        }
+        return if (gamepad) 1 else read
+    }
+
     /** Moves the stick pointer and follows the gaze. */
     private fun onFrame(seconds: Float) {
         followView(seconds)
@@ -1216,10 +1273,13 @@ class MainActivity : Activity(), SensorEventListener {
         lens.update(seconds)
         updateLens()
         checkTracking()
+        watchStatus()
         if (session.due(seconds)) session.flush(snapshot())
         if (session.reopening) reopenNext(session.update(seconds, helper != null, canOpenWindows))
         if (message.isNotEmpty() && SystemClock.uptimeMillis() > messageUntil) { message = ""; repaintDock() }
         else if (now() != minute) repaintDock()
+        // The user should not miss these, so they wait until VR is in sight and other messages are gone.
+        if (message.isEmpty() && inSight) status.next()?.let { toast(it); repaintDock() }
         gaze()
         if (notice?.urgent == false) {
             val time = SystemClock.uptimeMillis()
@@ -1845,6 +1905,7 @@ class MainActivity : Activity(), SensorEventListener {
         Thread {
             var askedRoot = false
             var replaced = false
+            var connectedAt = 0L
             while (active && mine == generation) {
                 try {
                     val s = Socket("127.0.0.1", PORT)
@@ -1865,6 +1926,7 @@ class MainActivity : Activity(), SensorEventListener {
                         continue
                     }
                     replaced = false
+                    connectedAt = SystemClock.uptimeMillis()
                     helper = PrintWriter(s.getOutputStream(), true)
                     runOnUiThread { render(); watchPopups() }
                     lines.forEachLine { line ->
@@ -1876,6 +1938,7 @@ class MainActivity : Activity(), SensorEventListener {
                             else if (line.startsWith("N ")) line.split(" ").let { adopt(it[1], it[2]) }
                             else if (line.startsWith("X ")) windows.firstOrNull { it.id == line.substring(2).toInt() }?.let { removeWindow(it) }
                             else if (line.startsWith("Y ")) windows.firstOrNull { it.id == line.substring(2).toInt() }?.let { session.opened(it.pkg) }
+                            else if (line.startsWith("J ")) controllerCount(line)?.let { controllers = it }
                             else if (line == "U") lens.release()
                             else if (line == "E") { away = false; updateOverlay() } // the VR app did not open
                             else if (line.startsWith("D ")) swiped(line.substring(2).toFloatOrNull() ?: 0f)
@@ -1883,13 +1946,17 @@ class MainActivity : Activity(), SensorEventListener {
                         }
                     }
                 } catch (e: Exception) {
-                    if (!askedRoot) { askedRoot = true; runOnUiThread { checkRoot() } }
+                    // Leaving VR closes the connection too, and must not start another helper.
+                    if (!askedRoot && active && mine == generation) { askedRoot = true; runOnUiThread { checkRoot() } }
                 }
                 val wasConnected = helper != null
                 helper = null
+                // One that ran for a while may be started again. One that keeps failing would ask for root each time.
+                if (wasConnected && SystemClock.uptimeMillis() - connectedAt > 60_000) askedRoot = false
                 if (wasConnected) runOnUiThread { render(); watchPopups() }
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
+                    if (mine == generation) controllers = null
                     lens.release()
                     touching = false
                     touched = null
@@ -1898,7 +1965,7 @@ class MainActivity : Activity(), SensorEventListener {
                     browserPointer.stick(0f, 0f)
                     if (wasConnected && windows.isNotEmpty()) { // nothing can control or close them now
                         val before = snapshot()
-                        toast("Helper stopped: app windows closed")
+                        status.note(PhoneStatus.Topic.HELPER, "Helper stopped: app windows closed")
                         windows.forEach { removeWindow(it) }
                         session.lost(before)
                         offerAgain()
@@ -1915,7 +1982,15 @@ class MainActivity : Activity(), SensorEventListener {
         stopped = false
         away = false
         view.onResume()
-        if (!active) { active = true; connect(); startTracking() } // else it goes on, as a restart can move the front
+        if (!active) { // else it goes on, as a restart can move the front
+            active = true
+            status.restart()
+            controllers = null
+            startedAt = SystemClock.uptimeMillis()
+            registerReceiver(batteryChanges, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let { readBattery(it) }
+            connect()
+            startTracking()
+        }
         health.hold(SystemClock.elapsedRealtimeNanos())
         readDisplay()
         if (page == Page.BROWSER) browser?.resume()
@@ -1959,6 +2034,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun release() {
         saveLens()
         lens.release()
+        if (active) unregisterReceiver(batteryChanges)
         active = false
         running = false
         Choreographer.getInstance().removeFrameCallback(frame)
@@ -2156,19 +2232,25 @@ class MainActivity : Activity(), SensorEventListener {
         val display = windowManager.defaultDisplay
         tracker.turn = display.rotation
         renderer.lead = Tracker.displayLead(display.refreshRate)
+        renderer.framePeriod = (1e9f / display.refreshRate.coerceAtLeast(30f)).toLong()
         @Suppress("DEPRECATION")
         val metrics = DisplayMetrics().also { display.getRealMetrics(it) }
         if (metrics != renderer.metrics) renderer.metrics = metrics
     }
 
-    /** Says when head tracking gets worse or better. */
+    /** The view is on the phone's screen. */
+    private val inSight get() = !stopped || overlay != null
+
+    /** Says when head tracking gets worse or better, and tries to bring back sensors that stopped. */
     private fun checkTracking() {
         val time = SystemClock.elapsedRealtimeNanos()
         if (time - healthChecked < HEALTH_NANOS) return
         healthChecked = time
         // Newer Android versions may send an app in the background no samples.
-        if (stopped && overlay == null) health.hold(time)
-        else if (health.update(time, tracker.lastArrival)) { toast(health.message()); repaintDock() }
+        if (!inSight) return health.hold(time)
+        val arrival = tracker.lastArrival
+        if (health.update(time, arrival)) status.note(PhoneStatus.Topic.TRACKING, health.message())
+        if (sensorRestart.due(time, health.state, arrival)) startTracking()
     }
 
     // Both of these run on the tracking thread.

@@ -417,4 +417,17 @@ class TrackingTest {
         assertTrue(h.update(start + 4 * s, start + 4 * s))
         assertTrue(h.message().startsWith("No gyroscope"))
     }
+
+    @Test fun silentSensorsAreStartedAgainEverMoreRarely() {
+        val restart = SensorRestart()
+        val second = 1000 * ms
+        fun starts(from: Int, to: Int, state: TrackingState, arrival: (Long) -> Long = { 0 }) =
+            (from until to).filter { restart.due(it * second, state, arrival(it * second)) }
+        assertEquals(emptyList<Int>(), starts(1, 100, TrackingState.GOOD))
+        assertEquals(emptyList<Int>(), starts(100, 200, TrackingState.NONE))
+        assertEquals(listOf(202, 206, 214, 230, 262, 322, 382), starts(200, 400, TrackingState.LOST))
+        assertEquals("samples come again", emptyList<Int>(), starts(400, 500, TrackingState.LOST) { it - 5 * ms })
+        starts(500, 501, TrackingState.GOOD)
+        assertEquals("from the beginning", listOf(503, 507), starts(501, 510, TrackingState.LOST) { 400 * second })
+    }
 }

@@ -380,3 +380,25 @@ class TrackingHealth {
         const val LOST_AFTER = 500_000_000L
     }
 }
+
+/** When to start silent sensors again: after 2 seconds, then waiting twice as long each time, up to a minute. */
+class SensorRestart {
+    private var wait = 0L // 0 while nothing is lost
+    private var at = 0L
+
+    /** Call regularly, in elapsedRealtimeNanos. */
+    fun due(now: Long, state: TrackingState, lastArrival: Long): Boolean {
+        if (state != TrackingState.LOST) { wait = 0; return false }
+        if (wait == 0L) { wait = FIRST; at = now + wait; return false }
+        if (now < at || lastArrival != 0L && now - lastArrival < SILENT) return false // or they already work again
+        wait = min(wait * 2, LONGEST)
+        at = now + wait
+        return true
+    }
+
+    private companion object {
+        const val FIRST = 2_000_000_000L
+        const val LONGEST = 60_000_000_000L
+        const val SILENT = 1_000_000_000L
+    }
+}

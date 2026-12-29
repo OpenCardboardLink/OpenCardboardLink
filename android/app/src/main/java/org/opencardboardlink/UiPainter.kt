@@ -15,6 +15,8 @@ private val CARD = Color.rgb(45, 48, 56)
 private val CARD_HOVER = Color.rgb(68, 73, 86)
 private val ACCENT = Color.rgb(45, 136, 255)
 private val MUTED = Color.rgb(170, 174, 184)
+private val AMBER = Color.rgb(255, 184, 77)
+private val RED = Color.rgb(255, 112, 102)
 
 /** What the main window shows. */
 class WindowSpec(
@@ -65,16 +67,21 @@ class UiPainter(private val context: Context) {
         return bitmap
     }
 
-    fun dock(tiles: List<Tile>, hover: Tile?, time: String, battery: String, toast: String): Bitmap {
+    fun dock(tiles: List<Tile>, hover: Tile?, time: String, status: StatusLine, toast: String): Bitmap {
         val bitmap = Bitmap.createBitmap(PANEL_WIDTH, DOCK_HEIGHT, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         toast(canvas, toast)
         box(canvas, 0f, 70f, PANEL_WIDTH.toFloat(), DOCK_HEIGHT - 70f, 60f, PANEL)
-        write(canvas, time, 130f, 165f, 48f, Color.WHITE, Paint.Align.CENTER, bold = true)
-        write(canvas, battery, 130f, 210f, 28f, MUTED, Paint.Align.CENTER)
+        val up = if (status.problem.isEmpty()) 0f else 24f // makes room for a third line
+        write(canvas, time, 130f, 165f - up, 48f, Color.WHITE, Paint.Align.CENTER, bold = true)
+        write(canvas, status.battery, 130f, 210f - up, 28f, color(status.batteryConcern), Paint.Align.CENTER, maxWidth = 200f)
+        if (status.problem.isNotEmpty())
+            write(canvas, status.problem, 130f, 226f, 28f, color(status.problemConcern), Paint.Align.CENTER, maxWidth = 200f)
         for (tile in tiles) draw(canvas, tile, tile === hover) { null }
         return bitmap
     }
+
+    private fun color(concern: Concern) = when (concern) { Concern.NONE -> MUTED; Concern.WARN -> AMBER; Concern.ALERT -> RED }
 
     /** The keyboard, with messages above it as on the bottom bar it replaces. */
     fun keyboard(keys: List<Tile>, hover: Tile?, toast: String): Bitmap {
