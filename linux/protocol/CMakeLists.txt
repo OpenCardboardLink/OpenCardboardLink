@@ -1,0 +1,5 @@
+add_library(ocl_protocol STATIC src/protocol.cpp)
+target_include_directories(ocl_protocol PUBLIC include)
+target_link_libraries(ocl_protocol PUBLIC ocl_common)
+ocl_target(ocl_protocol)
+ocl_test(protocol_test SOURCES tests/protocol_test.cpp LIBS ocl_protocol)
