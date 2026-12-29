@@ -20,6 +20,7 @@ The Android client has:
 - DualSense, Joy-Con and screen tap input, plus optional gaze selection (off by default)
 - A web browser with its own on-screen keyboard
 - 2D Android apps in windows side by side, in portrait or landscape (needs a [helper](android/README.md#helper))
+- A keyboard for typing in those windows
 - 3DoF head tracking (rotation only, not position) and recentering
 - Lens correction with an adjustable strength
 
@@ -28,7 +29,7 @@ The Android client has:
 | Area | Status |
 | --- | --- |
 | Showing an app and tapping it with a DualSense pointer | Tried on a rooted Samsung Galaxy Note 4 (Android 6.0.1), before the current menus |
-| Current menus, app windows, setup, file picker, gaze, browser, environment, sound and lens correction | Built, **not run on any device** |
+| Current menus, app windows and keyboard, setup, file picker, gaze, browser, environment, sound and lens correction | Built, **not run on any device** |
 | R2 drag, Joy-Cons, ADB helper, other devices and Android versions | Not verified |
 
 ## Getting started

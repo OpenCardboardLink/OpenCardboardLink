@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.BatteryManager
 import android.os.SystemClock
@@ -20,6 +21,8 @@ import android.opengl.GLSurfaceView
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.HandlerThread
 import android.view.*
 import java.io.File
 import java.io.IOException
@@ -44,11 +47,14 @@ private enum class Page { HOME, LIBRARY, SETTINGS, BACKGROUND, PICKER, PCVR, BRO
 private class App(val label: String, val component: String, val icon: () -> Drawable)
 /** Where the gaze rests on a web or app surface; a new one starts when the gaze moves away. */
 private class Spot(val x: Float, val y: Float)
-private class AppWindow(val label: String, val pkg: String, val panel: AppPanel, onClose: (AppWindow) -> Unit) {
+private class AppWindow(val label: String, val pkg: String, val panel: AppPanel,
+                        onClose: (AppWindow) -> Unit, onKeyboard: (AppWindow) -> Unit) {
     var display: VirtualDisplay? = null
     val id get() = display?.display?.displayId
     val at get() = panel.placement
     val close = Tile(TITLE_WIDTH - 84f, 0f, 84f, TITLE_HEIGHT.toFloat(), "Close", R.drawable.ic_close) { onClose(this) }
+    private val keyboard = Tile(TITLE_WIDTH - 168f, 0f, 84f, TITLE_HEIGHT.toFloat(), "Keyboard", R.drawable.ic_keyboard) { onKeyboard(this) }
+    val buttons = listOf(keyboard, close)
 }
 
 class MainActivity : Activity(), SensorEventListener {
@@ -69,6 +75,7 @@ class MainActivity : Activity(), SensorEventListener {
     private var heldYaw = 0f // from the pointer to the held window's center
     private var heldY = 0f
     private var lastAim = 0f to 0f
+    private var keyboard: Keyboard? = null // types into the front app window
 
     private var page = Page.LIBRARY
     private val appOpen get() = page == Page.APP
@@ -118,6 +125,9 @@ class MainActivity : Activity(), SensorEventListener {
         }
     }
 
+    // Drawing the menus takes long enough to hold up head tracking, so that has a thread of its own.
+    private val trackingThread = HandlerThread("head-tracking", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
+    private val tracking by lazy { trackingThread.start(); Handler(trackingThread.looper) }
     private val io = Executors.newSingleThreadExecutor()
     private val files = Executors.newSingleThreadExecutor() // listing, reading and copying the user's files
     @Volatile private var previewRound = 0 // a new round abandons the previews still being read
@@ -129,7 +139,7 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        volumeControlStream = android.media.AudioManager.STREAM_MUSIC
+        volumeControlStream = AudioManager.STREAM_MUSIC
         sensors = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         renderer = VrRenderer { web ->
             runOnUiThread {
@@ -336,6 +346,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun go(next: Page) {
         releaseTouch()
         held = null
+        keyboard = null
         // The stick's release will reach the next page only.
         cursor.stick(0f, 0f)
         browserPointer.stick(0f, 0f)
@@ -400,7 +411,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun setupSpec(step: SetupStep) = when (step) {
         SetupStep.WELCOME -> WindowSpec("Welcome", "Setup", listOf(button("Start") { showSetup(SetupStep.ROOT) }),
             R.drawable.ic_gaze, "Accept the prompts on the phone, then put it in the viewer.\n" +
-                "Look at a button until the ring fills to select it.\nVolume up centers the view.")
+                "Look at a button until the ring fills to select it.\nHold volume up to center the view.")
         SetupStep.ROOT -> {
             val next = { showSetup(SetupStep.CONTROLLER) }
             WindowSpec("App access", "Setup", if (root == Root.MISSING)
@@ -555,7 +566,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun repaint() { repaintWindow(); repaintDock(); repaintTitles() }
 
     private fun repaintTitles() {
-        for (window in windows) window.panel.title = painter.title(window.label, window.close, window === windows.last(), hover)
+        for (window in windows) window.panel.title = painter.title(window.label, window.buttons, window === windows.last(), hover)
     }
 
     private fun repaintWindow() {
@@ -572,11 +583,40 @@ class MainActivity : Activity(), SensorEventListener {
         } ?: ""
         minute = now()
         renderer.dock = painter.dock(dockTiles, hover, minute, battery, message)
+        repaintKeyboard()
     }
+
+    private fun repaintKeyboard() { renderer.keyboard = keyboard?.let { painter.keyboard(it.keys, hover, message) } }
 
     private fun now() = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
 
-    private fun tiles() = (windowSpec?.tiles ?: emptyList()) + dockTiles
+    /** Opens the keyboard in place of the bottom bar, or closes it. It types into the front window. */
+    private fun toggleKeyboard() {
+        if (!appOpen) return
+        if (keyboard != null) keyboard = null
+        else {
+            fun key(code: Int) { windows.lastOrNull()?.id?.let { send("K $it $code") } }
+            keyboard = Keyboard(
+                type = { c -> windows.lastOrNull()?.id?.let { send("I $it ${c.code}") } },
+                delete = { key(KeyEvent.KEYCODE_DEL) },
+                enter = { key(KeyEvent.KEYCODE_ENTER) },
+                hide = { toggleKeyboard() },
+                changed = {
+                    val at = shownKeys.indexOf(hover)
+                    shownKeys = keyboard?.keys ?: emptyList()
+                    if (at >= 0) hover = shownKeys.getOrNull(at)
+                    repaintKeyboard()
+                })
+        }
+        shownKeys = keyboard?.keys ?: emptyList()
+        hover = null
+        repaintDock()
+        repaintTitles()
+    }
+
+    private var shownKeys = listOf<Tile>()
+
+    private fun tiles() = keyboard?.keys ?: (windowSpec?.tiles ?: emptyList()) + dockTiles
 
     private fun focus(tile: Tile?) {
         if (tile === hover) return
@@ -584,7 +624,8 @@ class MainActivity : Activity(), SensorEventListener {
         hover = tile
         if (windowSpec?.tiles?.any { it === tile || it === old } == true) repaintWindow()
         if (dockTiles.any { it === tile || it === old }) repaintDock()
-        if (windows.any { it.close === tile || it.close === old }) repaintTitles()
+        if (keyboard?.keys?.any { it === tile || it === old } == true) repaintKeyboard()
+        if (windows.any { w -> w.buttons.any { it === tile || it === old } }) repaintTitles()
     }
 
     private fun nextFrame() { Choreographer.getInstance().postFrameCallback(frame) }
@@ -645,7 +686,10 @@ class MainActivity : Activity(), SensorEventListener {
     /** The menu button in a direction, or null. */
     private fun tileAt(direction: FloatArray): Tile? {
         fun hit(shape: Curved) = shape.hit(direction[0], direction[1], direction[2])
-        hit(DOCK_SHAPE)?.let { (u, v) -> return dockTiles.firstOrNull { it.contains(u * PANEL_WIDTH, v * DOCK_HEIGHT) } }
+        val keys = keyboard?.keys
+        if (keys != null) hit(KEYBOARD_SHAPE)?.let { (u, v) ->
+            return keys.firstOrNull { it.contains(u * PANEL_WIDTH, v * KEYBOARD_HEIGHT) }
+        } else hit(DOCK_SHAPE)?.let { (u, v) -> return dockTiles.firstOrNull { it.contains(u * PANEL_WIDTH, v * DOCK_HEIGHT) } }
         val spec = windowSpec
         if (spec != null) return hit(WINDOW_SHAPE)?.let { (u, v) ->
             spec.tiles.firstOrNull { it.contains(u * PANEL_WIDTH, v * WINDOW_HEIGHT) }
@@ -653,7 +697,7 @@ class MainActivity : Activity(), SensorEventListener {
         if (!appOpen) return null
         val window = windowAt(direction) ?: return null
         val (yaw, y) = aim(direction)
-        return window.at.hitTitle(yaw, y)?.let { (u, v) -> window.close.takeIf { it.contains(u * TITLE_WIDTH, v * TITLE_HEIGHT) } }
+        return window.at.hitTitle(yaw, y)?.let { (u, v) -> window.buttons.firstOrNull { it.contains(u * TITLE_WIDTH, v * TITLE_HEIGHT) } }
     }
 
     private fun lensTile() = windowSpec?.tiles?.firstOrNull { it.kind == Tile.Kind.SLIDER }
@@ -714,7 +758,7 @@ class MainActivity : Activity(), SensorEventListener {
         when (val target = gazed) {
             is Tile -> {
                 if (target.kind != Tile.Kind.ARROW) clicked = target // resting on an arrow keeps turning pages
-                if (gazeOn() && target.kind in listOf(Tile.Kind.APP, Tile.Kind.FILE, Tile.Kind.CARD, Tile.Kind.SLIDER)) focus(target)
+                if (gazeOn() && target.kind in listOf(Tile.Kind.APP, Tile.Kind.FILE, Tile.Kind.CARD, Tile.Kind.SLIDER, Tile.Kind.KEY)) focus(target)
                 if (target.kind == Tile.Kind.SLIDER) lens.set((gazeX - target.trackX) / target.trackWidth)
                 target.run()
             }
@@ -892,7 +936,13 @@ class MainActivity : Activity(), SensorEventListener {
                 }
             }
         }
-        window = AppWindow(label, pkg, panel) { closing -> closing.id?.let { send("C $it") }; removeWindow(closing) }
+        window = AppWindow(label, pkg, panel,
+            onClose = { closing -> closing.id?.let { send("C $it") }; removeWindow(closing) },
+            onKeyboard = { on -> // on another window's title it moves the keyboard there
+                val front = windows.lastOrNull() === on
+                toFront(on)
+                if (front || keyboard == null) toggleKeyboard()
+            })
         windows = windows + window
         opened = opened + window
         renderer.panels = windows.map { it.panel }
@@ -936,6 +986,7 @@ class MainActivity : Activity(), SensorEventListener {
             if (setup != null) setup = SetupStep.LAYOUT
             return startBinding()
         }
+        if (appOpen && token == DualSense.token(DualSense.Button.SQUARE) && !prefs.contains(token)) return toggleKeyboard()
         val action = prefs.getString(token, null)?.let { Action.valueOf(it) } ?: preset
             // Unbound R2 selects in the menus and browser.
             ?: (if (token == DualSense.token(DualSense.Button.R2) && !appOpen) Action.SELECT else return)
@@ -944,7 +995,16 @@ class MainActivity : Activity(), SensorEventListener {
             if (action == Action.SELECT) {
                 // Many apps ignore D-pad keys, so Select taps while the pointer is visible.
                 if (pointing()) { if (!touching && held == null) pressPointer(hold = false); return }
-                if (gazed is Tile) { dwell.consume(); return gazeClick() }
+                val key = keyboard?.keys?.firstOrNull { it === hover }
+                val seen = gazed as? Tile
+                // A highlighted key wins over the key you look at, but not over a window's title buttons.
+                if (key != null && (seen == null || seen.kind == Tile.Kind.KEY)) return key.run()
+                if (seen != null) { dwell.consume(); return gazeClick() }
+            }
+            if (keyboard != null) when (action) {
+                Action.BACK -> return toggleKeyboard()
+                Action.UP, Action.DOWN, Action.LEFT, Action.RIGHT -> { hidePointer(); return move(action) }
+                else -> {}
             }
             val window = target() ?: return
             if (action == Action.ROTATE) return rotate(window)
@@ -1089,7 +1149,7 @@ class MainActivity : Activity(), SensorEventListener {
         val sensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
             ?: sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
         if (sensor == null) toast("No motion sensor")
-        else sensors.registerListener(this, sensor, SensorManager.SENSOR_DELAY_FASTEST)
+        else sensors.registerListener(this, sensor, SensorManager.SENSOR_DELAY_FASTEST, tracking)
         if (page == Page.BROWSER) browser?.resume()
         if (!running) { running = true; lastFrame = 0L; nextFrame() }
         render()
@@ -1134,6 +1194,7 @@ class MainActivity : Activity(), SensorEventListener {
         windows.forEach { it.display?.release() }
         projection?.stop()
         io.shutdown()
+        trackingThread.quit()
         previewRound++
         files.shutdown()
         super.onDestroy()
@@ -1148,6 +1209,7 @@ class MainActivity : Activity(), SensorEventListener {
         else if (step != null || page == Page.HOME && binding < 0) @Suppress("DEPRECATION") super.onBackPressed()
         else if (page == Page.BROWSER) { if (browser?.back() != true) closeBrowser() }
         else if (binding >= 0) home()
+        else if (keyboard != null) toggleKeyboard()
         else if (appOpen) open(Page.LIBRARY)
         else back()
     }
@@ -1162,7 +1224,7 @@ class MainActivity : Activity(), SensorEventListener {
     // Used when the helper is not running: the controller arrives as ordinary Android input.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val gamepad = event.source and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD
-        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) { renderer.recenter(); return true }
+        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) return volumeKey(event)
         if (!gamepad) return super.dispatchKeyEvent(event)
         if (event.action == KeyEvent.ACTION_UP) lens.release()
         if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) return true
@@ -1170,6 +1232,27 @@ class MainActivity : Activity(), SensorEventListener {
         if (pad == null || !DualSense.matches(pad.vendorId, pad.productId)) press("k:${event.keyCode}")
         else dualSenseButton(pad, event)?.let { press(DualSense.token(it)) }
         return true
+    }
+
+    private var volumeHeld = false // volume up was held, which recentered the view
+
+    /** Changes the volume without Android's own slider, which would cover VR. Holding volume up recenters. */
+    private fun volumeKey(event: KeyEvent): Boolean {
+        val up = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            if (event.repeatCount == 0) volumeHeld = false
+            else if (up && !volumeHeld) { volumeHeld = true; renderer.recenter() }
+            if (!up) changeVolume(AudioManager.ADJUST_LOWER)
+        } else if (up && event.action == KeyEvent.ACTION_UP && !volumeHeld) changeVolume(AudioManager.ADJUST_RAISE)
+        return true
+    }
+
+    private fun changeVolume(direction: Int) {
+        val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        try { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0) }
+        catch (e: SecurityException) { toast("Android refused to change the volume"); return repaintDock() }
+        toast("Volume ${audio.getStreamVolume(AudioManager.STREAM_MUSIC)} of ${audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)}")
+        repaintDock()
     }
 
     private fun dualSenseButton(pad: InputDevice, event: KeyEvent): DualSense.Button? {

@@ -54,30 +54,45 @@ class UiPainter(private val context: Context) {
     }
 
     /** The bar above an app window. */
-    fun title(label: String, close: Tile, focused: Boolean, hover: Tile?): Bitmap {
+    fun title(label: String, buttons: List<Tile>, focused: Boolean, hover: Tile?): Bitmap {
         val bitmap = Bitmap.createBitmap(TITLE_WIDTH, TITLE_HEIGHT, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         box(canvas, 0f, 0f, TITLE_WIDTH.toFloat(), TITLE_HEIGHT.toFloat(), 26f, if (focused) ACCENT else PANEL)
-        write(canvas, label, 28f, 47f, 34f, Color.WHITE, Paint.Align.LEFT, maxWidth = close.x - 40f)
-        if (close === hover) box(canvas, close.x, close.y, close.w, close.h, 26f, CARD_HOVER)
-        icon(canvas, close.icon, close.x + close.w / 2, close.y + close.h / 2, 44f, Color.WHITE)
+        write(canvas, label, 28f, 47f, 34f, Color.WHITE, Paint.Align.LEFT, maxWidth = buttons.minOf { it.x } - 40f)
+        for (button in buttons) {
+            if (button === hover) box(canvas, button.x, button.y, button.w, button.h, 26f, CARD_HOVER)
+            icon(canvas, button.icon, button.x + button.w / 2, button.y + button.h / 2, 44f, Color.WHITE)
+        }
         return bitmap
     }
 
     fun dock(tiles: List<Tile>, hover: Tile?, time: String, battery: String, toast: String): Bitmap {
         val bitmap = Bitmap.createBitmap(PANEL_WIDTH, DOCK_HEIGHT, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        if (toast.isNotEmpty()) {
-            text.textSize = 30f
-            val half = (text.measureText(toast).coerceAtMost(1100f) + 60f) / 2
-            box(canvas, PANEL_WIDTH / 2f - half, 0f, half * 2, 56f, 28f, PANEL)
-            write(canvas, toast, PANEL_WIDTH / 2f, 39f, 30f, Color.WHITE, Paint.Align.CENTER, maxWidth = 1100f)
-        }
+        toast(canvas, toast)
         box(canvas, 0f, 70f, PANEL_WIDTH.toFloat(), DOCK_HEIGHT - 70f, 60f, PANEL)
         write(canvas, time, 130f, 165f, 48f, Color.WHITE, Paint.Align.CENTER, bold = true)
         write(canvas, battery, 130f, 210f, 28f, MUTED, Paint.Align.CENTER)
         for (tile in tiles) draw(canvas, tile, tile === hover) { null }
         return bitmap
+    }
+
+    /** The keyboard, with messages above it as on the bottom bar it replaces. */
+    fun keyboard(keys: List<Tile>, hover: Tile?, toast: String): Bitmap {
+        val bitmap = Bitmap.createBitmap(PANEL_WIDTH, KEYBOARD_HEIGHT, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        toast(canvas, toast)
+        box(canvas, 0f, 70f, PANEL_WIDTH.toFloat(), KEYBOARD_HEIGHT - 70f, 40f, PANEL)
+        for (key in keys) draw(canvas, key, key === hover) { null }
+        return bitmap
+    }
+
+    private fun toast(canvas: Canvas, message: String) {
+        if (message.isEmpty()) return
+        text.textSize = 30f
+        val half = (text.measureText(message).coerceAtMost(1100f) + 60f) / 2
+        box(canvas, PANEL_WIDTH / 2f - half, 0f, half * 2, 56f, 28f, PANEL)
+        write(canvas, message, PANEL_WIDTH / 2f, 39f, 30f, Color.WHITE, Paint.Align.CENTER, maxWidth = 1100f)
     }
 
     private fun draw(canvas: Canvas, tile: Tile, hover: Boolean, appIcon: (Tile) -> Drawable?) {
@@ -137,6 +152,10 @@ class UiPainter(private val context: Context) {
                 box(canvas, tile.trackX, y - 6f, knob - tile.trackX, 12f, 6f, ACCENT)
                 paint.color = Color.WHITE
                 canvas.drawCircle(knob, y, if (hover) 22f else 18f, paint)
+            }
+            Tile.Kind.KEY -> {
+                box(canvas, tile.x, tile.y, tile.w, tile.h, 14f, if (hover || tile.active) ACCENT else CARD)
+                write(canvas, tile.label, cx, cy + 13, if (tile.label.length == 1) 42f else 32f, Color.WHITE, Paint.Align.CENTER)
             }
             Tile.Kind.BUTTON -> {
                 box(canvas, tile.x, tile.y, tile.w, tile.h, tile.h / 2, if (hover) ACCENT else CARD)
