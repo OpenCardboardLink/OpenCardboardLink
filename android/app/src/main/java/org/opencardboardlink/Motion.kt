@@ -501,7 +501,7 @@ class JoyConLink(private val kind: JoyCon, pad: Pad) {
  * drift slowly, as nothing measures them: [recenter] makes a ray point where the user looks. Main thread only.
  */
 class Beam {
-    private class Hand {
+    private class Hand(val left: Boolean) {
         var yaw = 0f
         var pitch = 0f
         var offset = 0f // from the controller's yaw to the scene's
@@ -517,12 +517,20 @@ class Beam {
     private val hands = HashMap<String, Hand>()
     private var active: Hand? = null
     private var quietUntil = 0L
+    private var touching = false
+    private var steady = false // the touch has not become a drag yet
+    private var touchYaw = 0f
+    private var touchHeight = 0f
 
     /** Whether there is a ray to point with. */
     val on get() = active != null
     /** Where it points, as for the pointer among the windows: yaw in radians and height on the workspace, in meters. */
-    val yaw get() = active?.let { wrap(it.yaw + it.offset) } ?: 0f
-    val height get() = active?.let { tan(it.pitch.coerceIn(-1.2f, 1.2f)) * WORKSPACE_RADIUS } ?: 0f
+    val yaw get() = if (steady) touchYaw else handYaw
+    val height get() = if (steady) touchHeight else handHeight
+    /** Whether it comes from the left hand. */
+    val left get() = active?.left == true
+    private val handYaw get() = active?.let { wrap(it.yaw + it.offset) } ?: 0f
+    private val handHeight get() = active?.let { tan(it.pitch.coerceIn(-1.2f, 1.2f)) * WORKSPACE_RADIUS } ?: 0f
 
     /** A "Z" [line] from the helper. [look] is the yaw of the view and [now] in milliseconds. Returns whether to aim there. */
     fun ray(line: String, look: Float, now: Long): Boolean {
@@ -535,7 +543,7 @@ class Beam {
         }
         val yaw = parts[2].toFloatOrNull()?.takeIf { abs(it) <= 4 } ?: return false
         val pitch = parts.getOrNull(3)?.toFloatOrNull()?.takeIf { abs(it) <= 2 } ?: return false
-        val hand = hands.getOrPut(name) { Hand().also { it.fromYaw = yaw; it.fromPitch = pitch; it.since = now } }
+        val hand = hands.getOrPut(name) { Hand("(L)" in name || "Left" in name).also { it.fromYaw = yaw; it.fromPitch = pitch; it.since = now } }
         hand.yaw = yaw
         hand.pitch = pitch
         if (away(hand, hand.movedYaw, hand.movedPitch) > 0.01f) { hand.movedAt = now; hand.movedYaw = yaw; hand.movedPitch = pitch }
@@ -553,9 +561,26 @@ class Beam {
 
     private fun away(hand: Hand, yaw: Float, pitch: Float) = hypot(wrap(hand.yaw - yaw) * cos(hand.pitch), hand.pitch - pitch)
 
-    /** Call once per frame. Returns true when the ray goes, because the controller was put down. */
-    fun update(now: Long): Boolean {
+    /** Whether the hand moved just now. */
+    fun moving(now: Long) = active?.let { now - it.movedAt < 500 } == true
+
+    /**
+     * Call once per frame, with where the pointer is. A touch stays there until the hand clearly moves, as pressing a
+     * button shakes the controller and would turn a tap into a drag.
+     */
+    fun touch(on: Boolean, atYaw: Float, atHeight: Float) {
+        if (on && !touching && active != null) { steady = true; touchYaw = atYaw; touchHeight = atHeight }
+        touching = on
+        if (!on || hypot(wrap(handYaw - touchYaw) * WORKSPACE_RADIUS, handHeight - touchHeight) > SHAKE) steady = false
+    }
+
+    /**
+     * Call once per frame. Returns true when the ray goes, because the controller was put down. While [busy], as with
+     * something held, it stays.
+     */
+    fun update(now: Long, busy: Boolean = false): Boolean {
         val hand = active ?: return false
+        if (busy) hand.movedAt = now
         if (now - hand.movedAt < REST_MILLIS) return false
         active = null
         return true
@@ -578,5 +603,36 @@ class Beam {
         const val SWING = 0.4f // radians, about 23 degrees
         const val SWING_MILLIS = 600L
         const val REST_MILLIS = 6000L
+        const val SHAKE = 0.07f // meters on the workspace, about 1.6 degrees
     }
 }
+
+/**
+ * The visible ray as a thin strip of 4 vertices (x, y, z, u, v), into [out]. Nothing tells where the controller is, so it
+ * begins at a likely place for a hand: [side] meters to the right, for a viewer who faces the yaw [facing]. It ends at [to].
+ */
+fun rayStrip(side: Float, facing: Float, to: FloatArray, out: FloatArray) {
+    val x = side * cos(facing) + HAND_AHEAD * sin(facing)
+    val z = side * sin(facing) - HAND_AHEAD * cos(facing)
+    val dx = to[0] - x
+    val dy = to[1] - HAND_Y
+    val dz = to[2] - z
+    // Across both the ray and the line of sight, so that its flat side is seen.
+    val ax = dy * z - dz * HAND_Y
+    val ay = dz * x - dx * z
+    val az = dx * HAND_Y - dy * x
+    val length = sqrt(ax * ax + ay * ay + az * az).coerceAtLeast(1e-6f)
+    val far = sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2])
+    for (i in 0..3) {
+        val end = i >= 2
+        val half = (if (i % 2 == 0) 1 else -1) * (if (end) far * 0.001f else 0.003f) / length
+        out[i * 5] = (if (end) to[0] else x) + ax * half
+        out[i * 5 + 1] = (if (end) to[1] else HAND_Y) + ay * half
+        out[i * 5 + 2] = (if (end) to[2] else z) + az * half
+        out[i * 5 + 3] = 0f
+        out[i * 5 + 4] = 0f
+    }
+}
+
+private const val HAND_Y = -0.35f // meters from the eyes
+private const val HAND_AHEAD = 0.3f

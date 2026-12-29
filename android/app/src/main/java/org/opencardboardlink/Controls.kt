@@ -244,8 +244,9 @@ class Steering {
         along.end()
     }
 
-    fun press(action: Action, token: String): Steered {
-        if (!pointer && !moving) return Steered.NO
+    /** [aiming] is while a controller's ray points at something, which Select then touches. */
+    fun press(action: Action, token: String, aiming: Boolean = false): Steered {
+        if (!pointer && !moving && !(aiming && action == Action.SELECT)) return Steered.NO
         when (action) {
             Action.LEFT -> across.press(-1, token)
             Action.RIGHT -> across.press(1, token)

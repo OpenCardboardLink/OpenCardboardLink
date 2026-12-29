@@ -47,16 +47,16 @@ Recenter** and **Sound**.
 
 - **Select:** use a controller, or look at something and tap the screen.
 - With gaze select off, looking at something does not highlight it. Only the controller moves the highlight.
-- **Gaze select** (off by default): turn it on in Settings to select by looking until the ring fills.
+- **Gaze select** (off by default): turn it on in Settings > Controllers to select by looking until the ring fills.
   After a selection, look away before selecting in the same place again.
 - The bar stays below open apps. Apps keep running while a menu is open.
 - A dot marks the center of your view.
-- **Recenter:** the Recenter button, pressing the right stick (R3) on a DualSense, or a tap while looking at nothing.
+- **Recenter:** the Recenter button, pressing the right stick (R3) on a DualSense, a Joy-Con's stick click, or a tap while looking at nothing.
 - **Volume:** L1 and R1 on a DualSense, or the volume buttons in Settings.
 - Nothing needs the phone's own buttons. In menus, they change the volume, and holding volume up recenters. While app
   windows are shown they go to the app.
 - **Phone Back button:** leaves a menu page.
-- **Settings:** controller setup, gaze select, background, Exit VR, lens correction, [viewer](#viewer), [start with phone](#start-with-phone), theatre, volume, reset and [VR apps](#vr-apps).
+- **Settings:** controllers (setup, gaze select, Joy-Con motion), background, Exit VR, lens correction, [viewer](#viewer), [start with phone](#start-with-phone), theatre, volume, reset and [VR apps](#vr-apps).
 - **Reset settings** asks first. It returns all settings to their defaults, clears the controller layout, your viewer, favorites, recent apps, your
   [VR apps](#vr-apps) choices and your background, then starts [setup](#first-run) again. Open apps, downloads and browser data are kept.
 
@@ -299,10 +299,16 @@ Without the helper, Android may keep the PS button for itself.
 
 Pair over Bluetooth, press a button, then follow the prompts to bind Up, Down, Left, Right, Select, Back,
 Home and Rotate. A push that is not quite straight counts once. A button that is used already is not taken again; for
-Back, Home and Rotate, pressing it twice skips that action. Canceling keeps the layout you had. Redo it under Settings > Controller setup, which also overrides the DualSense defaults.
+Back, Home and Rotate, pressing it twice skips that action. Canceling keeps the layout you had. Redo it under Settings > Controllers > Controller setup, which also overrides the DualSense defaults.
 To point and to move windows, see [App windows](#app-windows). A right stick that you did not bind moves the pointer at any
 time. A single Joy-Con has one stick, so use the pointer button there. Gamepads need the [helper](#helper) to control app
-windows. If some buttons do nothing while it runs, make the layout again. There is no motion input.
+windows. If some buttons do nothing while it runs, make the layout again.
+
+**Joy-Con motion** (on by default, not tried on hardware yet): hold a Joy-Con like a remote, buttons up, and swing it to show a
+ray. Select presses what it points at, and holding Select drags. Any direction returns to the highlight; on a web page, up and
+down scroll instead. Click the stick to recenter, unless you bound that button. On phones whose kernel has the Nintendo driver,
+use Minus or Plus. Put the controller down to hide the ray. It senses rotation only, so left and right drift slowly. It needs the
+helper, and on most phones probably root. It is off while a VR app runs. Switch it off under **Settings > Controllers**.
 
 ## Troubleshooting
 

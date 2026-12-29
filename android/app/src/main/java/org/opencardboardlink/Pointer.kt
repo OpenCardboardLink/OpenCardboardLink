@@ -26,6 +26,9 @@ class Pointer(private val width: Int, private val height: Int) {
     private var velocityY = 0f
     val moving get() = velocityX != 0f || velocityY != 0f
 
+    /** Goes to a position, or the nearest one on the display. */
+    fun set(newX: Float, newY: Float) { x = newX.coerceIn(0f, width - 1f); y = newY.coerceIn(0f, height - 1f) }
+
     fun center() { x = width / 2f; y = height / 2f; stick(0f, 0f) }
 
     fun stick(horizontal: Float, vertical: Float) {
@@ -34,8 +37,5 @@ class Pointer(private val width: Int, private val height: Int) {
         velocityY = y * SPEED * width
     }
 
-    fun move(seconds: Float) {
-        x = (x + velocityX * seconds).coerceIn(0f, width - 1f)
-        y = (y + velocityY * seconds).coerceIn(0f, height - 1f)
-    }
+    fun move(seconds: Float) = set(x + velocityX * seconds, y + velocityY * seconds)
 }

@@ -115,6 +115,16 @@ class ControlsTest {
         assertEquals(0f, steering.x, 0f)
     }
 
+    @Test fun aimedRayTouchesWithSelectOnly() {
+        val steering = Steering()
+        assertEquals(Steered.NO, steering.press(Action.SELECT, "a:1:304:1"))
+        assertEquals(Steered.NO, steering.press(Action.LEFT, "a:3:16:-1", aiming = true))
+        assertEquals(Steered.TOUCH, steering.press(Action.SELECT, "a:1:304:1", aiming = true))
+        assertTrue(steering.release("a:1:304"))
+        steering.grab()
+        assertEquals(Steered.DROP, steering.press(Action.SELECT, "a:1:304:1", aiming = true))
+    }
+
     @Test fun speedsUpAndStops() {
         val steering = Steering()
         steering.pointer = true

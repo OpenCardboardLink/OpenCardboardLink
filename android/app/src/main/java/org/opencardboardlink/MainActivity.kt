@@ -66,9 +66,10 @@ private const val STORAGE_AT_START = 2
 private const val STORAGE_FOR_PICKER = 3
 private const val STORAGE_FOR_VIEWER = 4
 private const val STATUS_MILLIS = 1000L
+private const val HAND_SIDE = 0.2f // meters, for drawing a Joy-Con's ray
 private const val HELPER_PATIENCE = 10_000L // before saying that there is none
 
-private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, RESET, VIEWER, VIEWER_TRIAL, BACKGROUND, PICKER, NOTICES, NOTICE, SESSION, PCVR, BROWSER, APP }
+private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, CONTROLLERS, RESET, VIEWER, VIEWER_TRIAL, BACKGROUND, PICKER, NOTICES, NOTICE, SESSION, PCVR, BROWSER, APP }
 /** [declared] is whether the manifest says that the app is for VR. */
 private class App(val label: String, val component: String, val declared: Boolean, val icon: () -> Drawable) {
     val pkg get() = component.substringBefore('/')
@@ -118,6 +119,9 @@ class MainActivity : Activity(), SensorEventListener {
     private val cursor = Cursor() // the pointer while app windows are shown
     private val browserPointer = Pointer(BROWSER_WIDTH, BROWSER_HEIGHT)
     private var pointerShown = false
+    private val beam = Beam() // the ray of a Joy-Con, which places both pointers
+    private var aimed = false // it moved since the last frame
+    private var beside = false // it points at something else than the web page
     private var touching = false
     private var touched: AppWindow? = null // the app window a held touch began in
     private var held: AppWindow? = null // the window being dragged with L2 or its Move button
@@ -826,6 +830,7 @@ class MainActivity : Activity(), SensorEventListener {
         placePopup(0f)
         rowYaw = 0f
         arrange(ordered(), center = rowYaw)
+        beam.recenter(0f)
     }
 
     private fun placeMenu(yaw: Float) {
@@ -915,7 +920,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun updateTheatre(seconds: Float) {
         if (!theatre.active) return
         val before = inTheatre
-        val busy = browserPointer.moving || touching || layout != null
+        val busy = browserPointer.moving || touching || layout != null || beam.moving(SystemClock.uptimeMillis())
         theatre.update(seconds, aim(Pose.forward(renderer.view)), busy, message.isNotEmpty())
         showTheatre()
         if (inTheatre != before && pointerShown) showPointer()
@@ -986,6 +991,7 @@ class MainActivity : Activity(), SensorEventListener {
         trialUntil = 0L
         if (custom.hasImage) { custom.removeImage(); loadBackdrop() }
         if (custom.hasAudio) { custom.removeAudio(); startAmbient() }
+        send("Z 1")
         setup = SetupStep.WELCOME
         go(Page.HOME)
         checkRoot()
@@ -1000,7 +1006,7 @@ class MainActivity : Activity(), SensorEventListener {
         if (!layoutMade) edit.putBoolean("gaze", true)
         edit.apply()
         setup = null
-        toast(if (gazeOn()) "Setup done. Gaze select is on: change it in Settings" else "Setup done. Use your controller to select")
+        toast(if (gazeOn()) "Setup done. Gaze select is on: see Settings > Controllers" else "Setup done. Use your controller to select")
         render()
     }
 
@@ -1065,7 +1071,7 @@ class MainActivity : Activity(), SensorEventListener {
             if (theatre.open) tile(2, "Tap video", R.drawable.ic_pointer, false) { click(BROWSER_WIDTH / 2f, BROWSER_HEIGHT / 2f) }
             else tile(2, "PC VR", R.drawable.ic_pcvr, page == Page.PCVR) { open(Page.PCVR) },
             tile(3, "Alerts", R.drawable.ic_alerts, page == Page.NOTICES || page == Page.NOTICE) { open(Page.NOTICES) },
-            tile(4, "Settings", R.drawable.ic_settings, page in setOf(Page.SETTINGS, Page.VR_APPS, Page.RESET, Page.VIEWER, Page.BACKGROUND, Page.PICKER)) { open(Page.SETTINGS) },
+            tile(4, "Settings", R.drawable.ic_settings, page in setOf(Page.SETTINGS, Page.CONTROLLERS, Page.VR_APPS, Page.RESET, Page.VIEWER, Page.BACKGROUND, Page.PICKER)) { open(Page.SETTINGS) },
             tile(5, "Bring here", R.drawable.ic_bring, false) { bringWindows() },
             tile(6, "Recenter", R.drawable.ic_recenter, false) { recenter() },
             tile(7, if (sound) "Sound on" else "Sound off",
@@ -1093,18 +1099,14 @@ class MainActivity : Activity(), SensorEventListener {
             Page.VR_APPS -> vrApps()
             Page.VR_OPEN -> confirmVr()
             Page.SETTINGS -> {
-                val gaze = settings.getBoolean("gaze", false)
                 val boot = settings.getBoolean("boot", false)
                 val cinema = settings.getBoolean("theatre", true)
-                fun card(i: Int, label: String, icon: Int, active: Boolean = false, run: () -> Unit) =
-                    card(i, 4, label, icon, active, 150f, 220f, run)
+                fun card(i: Int, label: String, icon: Int, run: () -> Unit) =
+                    card(i, 3, label, icon, false, 150f, 220f, run)
                 WindowSpec("Settings", "OpenCardboardLink " + packageManager.getPackageInfo(packageName, 0).versionName, listOf(
-                    card(0, "Controller setup", R.drawable.ic_controller) { startBinding() },
-                    card(1, if (gaze) "Gaze select: on" else "Gaze select: off", R.drawable.ic_gaze, gaze) {
-                        settings.edit().putBoolean("gaze", !gaze).apply(); render()
-                    },
-                    card(2, "Background", R.drawable.ic_image) { go(Page.BACKGROUND) },
-                    card(3, "Exit VR", R.drawable.ic_exit) { finish() },
+                    card(0, "Controllers", R.drawable.ic_controller) { go(Page.CONTROLLERS) },
+                    card(1, "Background", R.drawable.ic_image) { go(Page.BACKGROUND) },
+                    card(2, "Exit VR", R.drawable.ic_exit) { finish() },
                     Tile(220f, 392f, 840f, 140f, "Lens correction", kind = Tile.Kind.SLIDER) {}.also { it.value = lens.value },
                     Tile(90f, 564f, 356f, 76f, "Viewer: " + (renderer.viewer?.name ?: "Standard"), kind = Tile.Kind.BUTTON) { go(Page.VIEWER) },
                     Tile(462f, 564f, 356f, 76f, if (boot) "Start with phone: on" else "Start with phone: off", kind = Tile.Kind.BUTTON) {
@@ -1117,6 +1119,17 @@ class MainActivity : Activity(), SensorEventListener {
                     Tile(370f, 666f, 260f, 76f, "Volume up", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_RAISE) },
                     Tile(650f, 666f, 260f, 76f, "Reset settings", kind = Tile.Kind.BUTTON) { go(Page.RESET) },
                     Tile(930f, 666f, 260f, 76f, "VR apps", kind = Tile.Kind.BUTTON) { open(Page.VR_APPS) },
+                ))
+            }
+            Page.CONTROLLERS -> {
+                val gaze = settings.getBoolean("gaze", false)
+                WindowSpec("Controllers", "Settings", listOf(
+                    card(0, 3, "Controller setup", R.drawable.ic_controller) { startBinding() },
+                    card(1, 3, if (gaze) "Gaze select: on" else "Gaze select: off", R.drawable.ic_gaze, gaze) {
+                        settings.edit().putBoolean("gaze", !gaze).apply(); renderChoice()
+                    },
+                    card(2, 3, if (motion) "Joy-Con motion: on" else "Joy-Con motion: off", R.drawable.ic_pointer, motion) { setMotion(!motion) },
+                    button("Back") { go(Page.SETTINGS) },
                 ))
             }
             // Cancel lies under the button that led here and is the first to be highlighted.
@@ -1150,6 +1163,22 @@ class MainActivity : Activity(), SensorEventListener {
         settings.edit().putBoolean("boot", on).apply()
         if (bootStart(on, Build.VERSION.SDK_INT, Settings.canDrawOverlays(this)) == BootStart.NOTIFY)
             toast("Android allows only a notification that starts VR")
+        renderChoice()
+    }
+
+    /** Whether a Joy-Con's motion moves the pointer. */
+    private val motion get() = settings.getBoolean("motion", true)
+
+    private fun setMotion(on: Boolean) {
+        settings.edit().putBoolean("motion", on).apply()
+        send(if (on) "Z 1" else "Z 0")
+        if (!on) endBeam()
+        else if (helper == null) toast("Joy-Con motion needs the helper")
+        renderChoice()
+    }
+
+    /** Renders after the highlighted button changed its choice. */
+    private fun renderChoice() {
         val at = windowSpec?.tiles.orEmpty().indexOf(hover)
         render()
         windowSpec?.tiles?.getOrNull(at)?.let { focus(it) } // its label is new, so the highlight does not stay by itself
@@ -1346,7 +1375,7 @@ class MainActivity : Activity(), SensorEventListener {
         ?: keyboard?.keys ?: (windowSpec?.tiles ?: emptyList()) + dockTiles
 
     /** The stick moves the browser's own pointer. */
-    private val onWeb get() = page == Page.BROWSER && popup == null
+    private val onWeb get() = page == Page.BROWSER && popup == null && !beside
 
     private fun focus(tile: Tile?) {
         if (tile === hover) return
@@ -1401,6 +1430,7 @@ class MainActivity : Activity(), SensorEventListener {
         followView(seconds)
         glideWindows(seconds)
         if (steering.update(seconds)) stickMoved(steering.x, steering.y)
+        followBeam()
         if (!onWeb) moveCursor(seconds)
         else if (browserPointer.moving) {
             browserPointer.move(seconds)
@@ -1429,7 +1459,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** Moves the bottom bar after the view, and the pointer along with it if it is on the bar. */
     private fun followView(seconds: Float) {
-        val carried = pointerShown && !onWeb && held == null && !touching && hitBar(cursor.direction()) != null
+        val carried = pointerShown && !beam.on && !onWeb && held == null && !touching && hitBar(cursor.direction()) != null
         val moved = bar.update(aim(Pose.forward(renderer.view)), seconds)
         if (moved == 0f) return
         renderer.barYaw = bar.yaw
@@ -1458,11 +1488,56 @@ class MainActivity : Activity(), SensorEventListener {
     /** Where a direction meets the menu or browser. */
     private fun hitMenu(direction: FloatArray) = menuShape.hit(direction[0], direction[1], direction[2], renderer.menuYaw)
 
+    /** A line about the motion of a Joy-Con. */
+    private fun turnedHand(line: String) {
+        if (!motion) return // sent before it was switched off
+        val was = beam.on
+        if (beam.ray(line, aim(Pose.forward(renderer.view)).first, SystemClock.uptimeMillis())) aimed = true
+        else if (was && !beam.on) { releaseTouch(); endBeam() } // it disconnected
+    }
+
+    /** Puts the pointer where a Joy-Con points, if one does. */
+    private fun followBeam() {
+        if (!beam.on) return
+        if (cursor.moving || browserPointer.moving) return dismissBeam()
+        if (binding || hidden || beam.update(SystemClock.uptimeMillis(), busy = touching || held != null)) return endBeam()
+        beam.touch(touching, cursor.yaw, cursor.y)
+        cursor.set(beam.yaw, beam.height)
+        pointerShown = true
+        renderer.raySide = if (beam.left) -HAND_SIDE else HAND_SIDE
+        val direction = cursor.direction()
+        val dragged = touching && aimed
+        aimed = false
+        if (!touching) beside = page == Page.BROWSER && popup == null &&
+            (hitPopup(direction) != null || hitBar(direction) != null || hitMenu(direction) == null)
+        if (onWeb) {
+            val (u, v) = menuShape.locate(wrap(cursor.yaw - renderer.menuYaw), cursor.y / WORKSPACE_RADIUS)
+            browserPointer.set(u * BROWSER_WIDTH, v * BROWSER_HEIGHT)
+            if (dragged) browser?.touch(MotionEvent.ACTION_MOVE, browserPointer.x, browserPointer.y)
+        } else if (dragged) touched?.let { touchApp(it, MotionEvent.ACTION_MOVE) }
+        showPointer()
+        if (!touching && held == null) focus(tileAt(direction))
+    }
+
+    /** The user went on with a stick or D-pad. The pointer stays where it is. */
+    private fun dismissBeam() {
+        beam.dismiss(SystemClock.uptimeMillis())
+        beside = false
+        renderer.raySide = 0f
+    }
+
+    private fun endBeam() {
+        dismissBeam()
+        if (held == null && !steering.pointer) hidePointer()
+        // A highlighted notification stays, and nobody points at it any more.
+        if (popup == null && layout?.tiles.orEmpty().any { it === hover }) focus(null)
+    }
+
     private fun moveCursor(seconds: Float) {
         val look = aim(Pose.forward(renderer.view))
         val window = held
-        if (window != null) { // it follows both the stick and the head
-            cursor.set(cursor.yaw + wrap(look.first - lastAim.first), cursor.y + look.second - lastAim.second)
+        if (window != null) { // it follows both the stick and the head, or a Joy-Con's ray
+            if (!beam.on) cursor.set(cursor.yaw + wrap(look.first - lastAim.first), cursor.y + look.second - lastAim.second)
             cursor.move(seconds)
             window.at.drag(cursor.yaw + heldYaw, cursor.y + heldY)
             showPointer()
@@ -1612,6 +1687,7 @@ class MainActivity : Activity(), SensorEventListener {
         return FloatArray(3) { direction[it] * away / WORKSPACE_RADIUS }
     }
 
+    /** While a Joy-Con points, it is back in the next frame. */
     private fun hidePointer() { pointerShown = false; renderer.pointer = null }
 
     /** Touches an app window at the pointer. */
@@ -1634,6 +1710,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun stickMoved(x: Float, y: Float) {
         if (x != 0f || y != 0f) theatre.wake()
+        if (stickSpeed(x, y) != 0f to 0f) dismissBeam()
         if (!onWeb) cursor.stick(x, y) else browserPointer.stick(x, y)
     }
 
@@ -1712,7 +1789,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun hold(window: AppWindow) {
         releaseTouch()
         toFront(window)
-        summon()
+        if (!beam.on) summon()
         heldYaw = wrap(window.at.yaw - cursor.yaw)
         heldY = window.at.y - cursor.y
         lastAim = aim(Pose.forward(renderer.view))
@@ -2022,6 +2099,7 @@ class MainActivity : Activity(), SensorEventListener {
             DualSense.token(DualSense.Button.L1) -> return changeVolume(AudioManager.ADJUST_LOWER)
             DualSense.token(DualSense.Button.R1) -> return changeVolume(AudioManager.ADJUST_RAISE)
         }
+        if (Sticks.recenters(token) && !prefs.contains(token)) return recenter()
         if (token == DualSense.token(DualSense.Button.SQUARE) && !prefs.contains(token)) {
             if (appOpen) toggleKeyboard()
             else if (page == Page.LIBRARY && setup == null && popup == null) {
@@ -2033,7 +2111,7 @@ class MainActivity : Activity(), SensorEventListener {
             // Unbound R2 selects in the menus and browser.
             ?: (if (token == DualSense.token(DualSense.Button.R2) && !appOpen) Action.SELECT else return)
         // The popup or notification you look at, unless the pointer is in use.
-        if (action == Action.SELECT && (onWeb || !pointing()) && layout?.tiles.orEmpty().any { it === gazed }) {
+        if (action == Action.SELECT && (onWeb && !beam.on || !pointing()) && layout?.tiles.orEmpty().any { it === gazed }) {
             dwell.consume()
             return gazeClick()
         }
@@ -2041,10 +2119,10 @@ class MainActivity : Activity(), SensorEventListener {
             Action.SELECT -> return if (pointing()) pressPointer(hold = false)
                 else hover?.takeIf { it in tiles() }?.run?.invoke() ?: focus(tiles().firstOrNull())
             Action.BACK -> return closePopup()
-            Action.UP, Action.DOWN, Action.LEFT, Action.RIGHT -> { hidePointer(); return move(action) }
+            Action.UP, Action.DOWN, Action.LEFT, Action.RIGHT -> { highlight(); return move(action) }
             Action.HOME, Action.ROTATE -> {}
         }
-        if (appOpen || page == Page.BROWSER) when (steering.press(action, token)) {
+        if (appOpen || page == Page.BROWSER) when (steering.press(action, token, aiming = beam.on && pointing())) {
             Steered.NO -> {}
             Steered.DIRECTION -> return
             Steered.TOUCH -> { releaseTouch(); return pointerDown() }
@@ -2063,13 +2141,13 @@ class MainActivity : Activity(), SensorEventListener {
             }
             if (keyboard != null) when (action) {
                 Action.BACK -> return toggleKeyboard()
-                Action.UP, Action.DOWN, Action.LEFT, Action.RIGHT -> { hidePointer(); return move(action) }
+                Action.UP, Action.DOWN, Action.LEFT, Action.RIGHT -> { highlight(); return move(action) }
                 else -> {}
             }
             val window = target() ?: return
             if (action == Action.ROTATE) return rotate(window)
             toFront(window)
-            if (action != Action.BACK) hidePointer() // back to D-pad navigation
+            if (action != Action.BACK) highlight() // back to D-pad navigation
             val code = when (action) {
                 Action.UP -> KeyEvent.KEYCODE_DPAD_UP
                 Action.DOWN -> KeyEvent.KEYCODE_DPAD_DOWN
@@ -2086,7 +2164,7 @@ class MainActivity : Activity(), SensorEventListener {
             when (action) {
                 Action.SELECT -> {
                     val at = gazed
-                    if (pointerShown) click(browserPointer.x, browserPointer.y)
+                    if (pointerShown && !beam.on) click(browserPointer.x, browserPointer.y)
                     else if (at != null) { dwell.consume(); gazeClick() }
                 }
                 Action.UP -> browser?.scroll(-0.4f)
@@ -2108,13 +2186,16 @@ class MainActivity : Activity(), SensorEventListener {
             Action.HOME -> home()
             Action.ROTATE -> if (page == Page.LIBRARY && popup == null)
                 gridApps[if (pointing()) tileAt(cursor.direction()) else hover]?.let { toggleFavorite(it) }
-            else -> { hidePointer(); move(action) } // back to the highlight
+            else -> { highlight(); move(action) }
         }
     }
 
+    /** Back from pointing to the highlight. */
+    private fun highlight() { dismissBeam(); hidePointer() }
+
     private fun back() = when (page) {
         Page.PICKER -> folderUp()
-        Page.BACKGROUND, Page.VIEWER, Page.RESET, Page.VR_APPS -> go(Page.SETTINGS)
+        Page.BACKGROUND, Page.VIEWER, Page.RESET, Page.VR_APPS, Page.CONTROLLERS -> go(Page.SETTINGS)
         Page.VR_OPEN -> go(Page.LIBRARY)
         Page.LIBRARY -> if (keyboard != null) closeSearch() else if (library.back()) render() else home()
         Page.NOTICE -> open(Page.NOTICES)
@@ -2174,12 +2255,13 @@ class MainActivity : Activity(), SensorEventListener {
                     replaced = false
                     connectedAt = SystemClock.uptimeMillis()
                     helper = PrintWriter(s.getOutputStream(), true)
-                    later { if (away) tellSight(); render(); watchPopups() }
+                    later { if (away) tellSight(); if (motion) send("Z 1"); render(); watchPopups() }
                     lines.forEachLine { line ->
                         later {
                             if (line.startsWith("B ")) press(line.substring(2))
                             else if (line.startsWith("S ")) { toast(line.substring(2)); repaintDock() }
                             else if (line.startsWith("R ")) trigger(line.substring(2) != "0")
+                            else if (line.startsWith("Z ")) turnedHand(line)
                             else if (line.startsWith("G ")) grip(line.substring(2) != "0")
                             else if (line.startsWith("N ")) line.split(" ").let { adopt(it[1], it[2]) }
                             else if (line.startsWith("X ")) windows.firstOrNull { it.id == line.substring(2).toInt() }?.let { removeWindow(it) }
@@ -2213,6 +2295,8 @@ class MainActivity : Activity(), SensorEventListener {
                     touched = null
                     drop()
                     steering.stop()
+                    if (beam.on) endBeam()
+                    beam.clear()
                     cursor.stick(0f, 0f)
                     browserPointer.stick(0f, 0f)
                     if (wasConnected && windows.isNotEmpty()) { // nothing can control or close them now

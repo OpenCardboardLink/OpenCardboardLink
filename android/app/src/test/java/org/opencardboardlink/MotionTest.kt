@@ -440,4 +440,49 @@ class MotionTest {
         assertFalse(beam.on)
         for (bad in listOf("Z", "Z a x 0.0", "Z a 0.1", "Z a NaN 0.0", "Z a 0.0 99")) assertFalse(beam.ray(bad, 0f, 4500))
     }
+
+    @Test fun beamHoldsATapStill() {
+        val beam = Beam()
+        beam.swing("Joy-Con_(L)", 0f, 0.6f, 1000)
+        assertTrue(beam.left)
+        val yaw = beam.yaw
+        beam.touch(true, yaw, beam.height)
+        beam.ray("Z Joy-Con_(L) 0.61 0.01", 0f, 1300) // the press shakes it
+        beam.touch(true, yaw, 0f)
+        assertEquals(yaw, beam.yaw, 0f)
+        assertEquals(0f, beam.height, 0f)
+        beam.ray("Z Joy-Con_(L) 0.7 0.0", 0f, 1400) // a drag
+        beam.touch(true, yaw, 0f)
+        assertEquals(yaw + 0.1f, beam.yaw, 1e-3f)
+        beam.ray("Z Joy-Con_(L) 0.6 0.0", 0f, 1500)
+        beam.touch(true, beam.yaw, 0f)
+        assertEquals(yaw, beam.yaw, 1e-3f) // which goes on
+        beam.touch(false, 0f, 0f)
+        assertEquals(yaw, beam.yaw, 1e-3f)
+    }
+
+    @Test fun beamStaysWhileSomethingIsHeld() {
+        val beam = Beam()
+        beam.swing("a", 0f, 0.6f, 1000)
+        assertFalse(beam.left)
+        assertTrue(beam.moving(1300))
+        assertFalse(beam.moving(3000))
+        assertFalse(beam.update(20_000, busy = true))
+        assertFalse(beam.update(25_000))
+        assertTrue(beam.update(26_000))
+    }
+
+    @Test fun rayRunsFromTheHandToThePointer() {
+        val out = FloatArray(20)
+        fun middle(i: Int, axis: Int) = (out[i * 5 + axis] + out[(i + 1) * 5 + axis]) / 2
+        val to = floatArrayOf(0.5f, 0.2f, -2.4f)
+        rayStrip(0.2f, 0f, to, out)
+        listOf(0.2f, -0.35f, -0.3f).forEachIndexed { axis, at -> assertEquals(at, middle(0, axis), 1e-5f) }
+        to.forEachIndexed { axis, at -> assertEquals(at, middle(2, axis), 1e-5f) }
+        assertEquals(0.006f, Math.sqrt((0..2).sumOf { ((out[it] - out[5 + it]) * (out[it] - out[5 + it])).toDouble() }).toFloat(), 1e-5f)
+        rayStrip(-0.2f, (Math.PI / 2).toFloat(), to, out) // facing right, the left hand is ahead of the old front
+        listOf(0.3f, -0.35f, -0.2f).forEachIndexed { axis, at -> assertEquals(at, middle(0, axis), 1e-5f) }
+        rayStrip(0.2f, 0f, floatArrayOf(0.4f, -0.7f, -0.6f), out) // seen from its end
+        assertTrue(out.all { !it.isNaN() })
+    }
 }

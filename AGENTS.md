@@ -29,6 +29,7 @@ The sections below describe direction and rules. This one describes what exists.
   accessibility overlay above everything else Android draws. The helper turns both on while VR is open.
 - First-run setup in VR: root check, controller question, controller layout. It runs with gaze on, and again after
   Settings > Reset settings.
+- Joy-Con motion as a rotation-only laser pointer, through the helper (`Motion.kt`).
 - DualSense, Joy-Con and gamepad input, all of which can drive a pointer and move windows; 3DoF tracking with gyroscope prediction, recentering.
 - Lens correction with one strength setting (`Lens.kt`), on by default. Viewer profiles (`Viewer.kt`): Cardboard v1 and v2,
   a Cardboard app's saved file, or a viewer link.
@@ -44,7 +45,7 @@ The sections below describe direction and rules. This one describes what exists.
 **Verified on hardware:** only showing an app and pointer taps with a DualSense on a rooted Galaxy Note 4
 (Android 6.0.1), before the current menus. The current menus, app windows, VR apps, popups and notifications, setup, file picker, gaze, browser,
 environment, sound, lens correction, viewer profiles, head tracking prediction, reopening
-windows, battery and heat warnings, ad blocker, theatre, and start with phone have not been run on any device.
+windows, battery and heat warnings, ad blocker, theatre, Joy-Con motion, and start with phone have not been run on any device.
 
 **Build and test**, from `android/`:
 

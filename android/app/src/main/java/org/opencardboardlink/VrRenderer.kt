@@ -76,6 +76,8 @@ class VrRenderer(
     @Volatile var menuYaw = 0f
     /** Pointer position in the world, or null when hidden. Replaced, never mutated. */
     @Volatile var pointer: FloatArray? = null
+    /** How far to the right the hand is that a ray comes from to the pointer, in meters, or 0 without a ray. */
+    @Volatile var raySide = 0f
     @Volatile var dwell = 0f
     /** The state of the cinema that the browser is shown in, as [Theatre.time]. 0 is the home environment. */
     @Volatile var theatre = 0f
@@ -187,6 +189,8 @@ class VrRenderer(
         }
         return Mesh(buffer(data.toFloatArray()), GL_TRIANGLE_FAN, 26)
     }
+    private val rayData = FloatArray(20)
+    private val rayMesh = Mesh(buffer(rayData), GL_TRIANGLE_STRIP, 4) // changed every frame
     // The dwell progress ring, clockwise from the top.
     private val ring = Mesh(buffer((0..48).flatMap { i ->
         val a = i * 2 * PI.toFloat() / 48
@@ -399,6 +403,14 @@ class VrRenderer(
         Matrix.rotateM(current, 0, -yawOffset, 0f, 1f, 0f)
         view = current
 
+        val spot = if (dotsHidden) null else pointer
+        val side = raySide
+        if (spot != null && side != 0f) {
+            rayStrip(side, barYaw, spot, rayData)
+            rayMesh.data.position(0)
+            rayMesh.data.put(rayData)
+        }
+
         for (eye in 0..1) {
             val projection = FloatArray(16)
             if (optics != null) { // a lens is usually not over the middle, so the view reaches further to one side
@@ -446,7 +458,8 @@ class VrRenderer(
 
             if (card != null) draw(flat, curved(POPUP_SHAPE), placed(vp, popupYaw, popupY), popupSlot.texture)
 
-            if (!dotsHidden) pointer?.let { // white dot with a dark rim, turned to face the viewer
+            if (spot != null && side != 0f) draw(flat, rayMesh, vp, red = 0.45f, green = 0.72f, blue = 1f, alpha = 0.6f)
+            spot?.let { // white dot with a dark rim, turned to face the viewer
                 val model = FloatArray(16)
                 Matrix.setRotateM(model, 0, -Math.toDegrees(atan2(it[0], -it[2]).toDouble()).toFloat(), 0f, 1f, 0f)
                 model[12] = it[0] * 0.98f; model[13] = it[1] * 0.98f; model[14] = it[2] * 0.98f

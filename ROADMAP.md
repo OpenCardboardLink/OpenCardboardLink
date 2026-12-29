@@ -1,18 +1,17 @@
 # Roadmap
 
-What is left to do on the Android client, who may change which files, and where each step stands. Last updated 2026-12-29.
+What is left to do on OpenCardboardLink, who may change which files, and where each step stands. Last updated 2026-12-29.
 What already works is in the [README](README.md); the rules are in [AGENTS.md](AGENTS.md).
 
-## When the client is complete
+## When the Android client is complete
 
 - Every step below is **done**: built, connected to the VR menus, unit tested and documented.
 - It works without a PC, network or touch, and targets Android 6 (API 23).
 - Someone has gone through the [phone checklist](#phone-checklist) on a real phone. Unit tests cannot replace this.
 
-PC VR streaming is not part of this. The phone's side of it needs a PC server to talk to, so it is planned
-[with the server](#after-this).
+PC VR has [its own steps](#pc-vr-steps). The Linux client comes first, then the phone is connected to it.
 
-## Steps
+## Android steps
 
 Status is **done**, **working**, **paused** (waits for another change to the same files), or **next**.
 
@@ -31,8 +30,15 @@ Status is **done**, **working**, **paused** (waits for another change to the sam
 | 10 | [Final review](#10-final-review) | done for steps 0 to 9 | |
 | 11 | [Ad blocker](#11-ad-blocker) | done | |
 | 12 | [Theatre mode](#12-theatre-mode) | done | |
-| 13 | [Joy-Con motion control](#13-joy-con-motion-control) | connecting | 12 |
-| 14 | [Second review](#14-second-review) | next | 11, 12, 13 |
+| 13 | [Joy-Con motion control](#13-joy-con-motion-control) | done | 12 |
+| 14 | [Second review](#14-second-review) | working | 11, 12, 13 |
+| 15 | [Photos](#15-photos) | next | 14 |
+| 16 | [Video player](#16-video-player) | next | 14 |
+| 17 | [Browser tabs](#17-browser-tabs) | next | 14 |
+| 18 | [Quick settings](#18-quick-settings) | next | 14 |
+| 19 | [Window layouts](#19-window-layouts) | next | 14 |
+| 20 | [Built-in scenes](#20-built-in-scenes) | next | 14 |
+| 21 | [Third review](#21-third-review) | next | 15 to 20 |
 
 ### 0. Popups and notifications in VR
 
@@ -114,6 +120,56 @@ This stays rotation only (3DoF).
 
 - The same review as step 10 for the steps added since.
 
+### 15. Photos
+
+- A gallery of the phone's pictures in VR: flat, 360 and side-by-side 3D.
+
+### 16. Video player
+
+- Play videos from the phone in the theatre, or around the viewer: flat, side-by-side or top-bottom 3D, 180 and 360.
+- Pause, seek, volume and format with a controller. Continue where you stopped.
+
+### 17. Browser tabs
+
+- Several pages open at once, and reopened after a restart.
+
+### 18. Quick settings
+
+- Brightness, volume, music controls and a clock with a timer, in one panel on the bar.
+
+### 19. Window layouts
+
+- Save a set of app windows with their places under a name, and open it again. Change the size of a window.
+
+### 20. Built-in scenes
+
+- A choice of surroundings that are drawn by the app, so that they need no large pictures.
+
+### 21. Third review
+
+- The same review as step 10 for steps 15 to 20.
+
+## PC VR steps
+
+SteamVR support. The Linux client lives in `linux/`; `windows/` stays empty until work on Windows starts. Each part has its own
+folder, so that parts can be built side by side.
+
+| # | Step | Status | Waits for |
+| --- | --- | --- | --- |
+| P1 | OCL Protocol and its document, with test data that both sides use | working | |
+| P2 | USB link to the phone (Android Open Accessory) | next | P1 |
+| P3 | Joy-Con input: 3DoF rotation, and other controls on the Joy-Con that move the hand to simulate 6DoF | next | P1 |
+| P4 | SteamVR driver: headset and two controllers | next | P1 |
+| P5 | Taking the picture from SteamVR and encoding it | next | P1 |
+| P6 | The Linux client that joins P1 to P5, with setup and a phone simulator for tests | next | P2 to P5 |
+| P7 | Android: protocol and USB connection | paused | P6 |
+| P8 | Android: decode and show the video, send head rotation and controllers | paused | P7 |
+| P9 | Android: PC VR page, pairing, reconnecting and messages | paused | P8 |
+| P10 | Review of all PC VR parts, and a try with a real phone, PC and SteamVR | next | P9 |
+| P11 | Windows client | next | P10 |
+
+Simulated 6DoF moves the hands with buttons and sticks. It does not measure where they are, and the head stays 3DoF.
+
 ## Working on this at the same time
 
 Several agents work on this. These rules keep their changes from colliding.
@@ -128,11 +184,12 @@ Several agents work on this. These rules keep their changes from colliding.
 
 | Files | Owner now | After that |
 | --- | --- | --- |
-| `MainActivity.kt`, `VrRenderer.kt`, `Ui.kt`, `UiPainter.kt`, `Theatre.kt`, `Pointer.kt` | 13 | |
-| `Helper.kt`, `Controls.kt`, `Motion.kt` | 13 | |
-| `Browser.kt`, `Downloads.kt`, `DownloadInfo.kt`, `Bookmarks.kt`, `AdBlock.kt` | nobody | |
+| `MainActivity.kt`, `VrRenderer.kt`, `Ui.kt`, `UiPainter.kt`, `Theatre.kt`, `Pointer.kt` | 14 | 15 to 20, one at a time |
+| `Helper.kt`, `Controls.kt`, `Motion.kt` | 14 | 18 |
+| `Browser.kt`, `Downloads.kt`, `DownloadInfo.kt`, `Bookmarks.kt`, `AdBlock.kt` | 14 | 17 |
+| `linux/`, `windows/`, `docs/PROTOCOL.md`, `.github/workflows/linux.yml` | P1 to P6 | P11 |
 | `README.md`, `AGENTS.md`, `docs/`, `android/README.md` | Coordinator | |
-| `ROADMAP.md`, `.github/` | Coordinator | |
+| `ROADMAP.md`, `.github/workflows/tests.yml` | Coordinator | |
 
 ## Phone checklist
 
@@ -154,12 +211,5 @@ None of the steps count as confirmed until they were tried on a phone. Android 6
 
 ## After this
 
-In the order of [AGENTS.md](AGENTS.md#13-milestone-priorities), once the client above is complete:
-
-1. Linux server with a USB connection and the OCL Protocol, together with the phone's side of both.
-2. SteamVR virtual headset, then video streaming and decoding on the phone.
-3. Motion of the controllers for PC VR.
-4. Windows server.
-5. Research: 6DoF, wireless streaming, OpenXR, Quest apps.
-
-Browser tabs, multi-finger touch in app windows and color fringe correction are ideas without a place yet.
+Research: measured 6DoF, wireless streaming, OpenXR and Quest apps. Sound from the PC, multi-finger touch in app windows and color
+fringe correction are ideas without a place yet.
