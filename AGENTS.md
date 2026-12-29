@@ -19,7 +19,7 @@ The sections below describe direction and rules. This one describes what exists.
 
 **Built:** only the Android client in `android/` (one Gradle module, `app`, version 0.1.0).
 - Kotlin and OpenGL ES 2.0, with no libraries beyond the Kotlin standard library. minSdk 23, targetSdk 23, compileSdk 35.
-- Stereo VR home with a 360 environment and ambient sound, curved menus, icon bar that follows the view, app grid, optional gaze selection (off by default).
+- Stereo VR home with a 360 environment and ambient sound, curved menus, icon bar that follows the view, app grid with search, favorites and recent apps, optional gaze selection (off by default).
 - User-chosen background: JPG image and MP3 sound, picked from storage inside VR.
 - WebView browser with bookmarks, history, full-screen video and downloads on a private virtual display.
 - 2D apps in up to six draggable windows, each on its own virtual display, controlled through a privileged helper (root, or ADB on Android 8+).
@@ -53,7 +53,7 @@ environment, sound, lens correction, viewer profiles and head tracking predictio
 - targetSdk stays 23 (requested by the maintainer). Android 15+ refuses ordinary installation of such apps.
 - Gaze navigation is unimportant (maintainer's call). The existing gaze selection is not a requirement for new features.
 - Menus are drawn with Canvas into textures; Android views are used only inside the browser.
-- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Setup.kt`, `Files.kt`, `Lens.kt`, `Viewer.kt`, `Bookmarks.kt`,
+- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Setup.kt`, `Files.kt`, `Lens.kt`, `Viewer.kt`, `Bookmarks.kt`, `Library.kt`,
   `Workspace.kt`, `Keyboard.kt`, `Tasks.kt`, `Pointer.kt`, `Tracking.kt`, `DualSense.kt`, `DownloadInfo.kt`, `VrApps.kt`, `Alerts.kt`) with tests.
 - Bundled assets `bg.jpg` and `bg.mp3` are CC0. Only add assets that may be redistributed.
 

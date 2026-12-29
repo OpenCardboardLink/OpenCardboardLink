@@ -47,7 +47,7 @@ import kotlin.math.hypot
 
 private const val APP_DPI = 240
 private const val TOAST_MILLIS = 5000L
-private const val TILES_PER_PAGE = 15
+private const val TILES_PER_PAGE = APPS_PER_PAGE
 private const val ROWS_PER_PAGE = 4
 private const val NOTICE_MILLIS = 10_000L
 private const val HEALTH_NANOS = 250_000_000L // between checks of head tracking
@@ -96,7 +96,7 @@ class MainActivity : Activity(), SensorEventListener {
     private var heldYaw = 0f // from the pointer to the held window's center
     private var heldY = 0f
     private var lastAim = 0f to 0f
-    private var keyboard: Keyboard? = null // types into the front app window
+    private var keyboard: Keyboard? = null // types into the front app window, or the search of the app grid
     private val bar = Follower(DOCK_SHAPE.arc / 2) // where the bottom bar or keyboard is
     private var menuYaw = 0f // where the menu and browser are, or are gliding to
     private var menuGlide: Glide? = null
@@ -119,15 +119,22 @@ class MainActivity : Activity(), SensorEventListener {
     private var notices = listOf<Notice>() // on the notifications page
     private var noticePage = 0
     private var reading: Notice? = null
-    private val icons = HashMap<String, Drawable>() // by package
+    private val icons = HashMap<String, Drawable>() // by package, or by component in the app grid
 
     private var page = Page.LIBRARY
     private val appOpen get() = page == Page.APP
     private var apps = listOf<App>()
-    private var appPage = 0 // of the app grid, or of the same grid in the VR apps setting
+    private val library by lazy {
+        val store = getSharedPreferences("library", Context.MODE_PRIVATE)
+        val saved = store.all
+        Library(App::component, App::label, saved["favorites"] as? String, saved["recent"] as? String) { favorites, recent ->
+            store.edit().putString("favorites", favorites).putString("recent", recent).apply()
+        }
+    }
+    private var appPage = 0 // of the grid in the VR apps setting
     private var opening: App? = null // the VR app that the user is asked about
-    private val appTiles = HashMap<Int, List<Tile>>() // tiles per library page, so icons load once
-    private val appIcons = HashMap<Tile, () -> Drawable>()
+    private val gridApps = HashMap<Tile, App>() // of the current page
+    private val appIcons = HashMap<Tile, () -> Drawable>() // of the current page
     private val custom by lazy { CustomMedia(this) }
     private var picking = Media.IMAGE
     private var folder: File? = null // null lists the storage volumes
@@ -434,6 +441,7 @@ class MainActivity : Activity(), SensorEventListener {
         val on = NoticeService.current != null
         val pages = pageCount(notices.size, ROWS_PER_PAGE)
         noticePage = noticePage.coerceIn(0, pages - 1)
+        appIcons.clear()
         val rows = notices.drop(noticePage * ROWS_PER_PAGE).take(ROWS_PER_PAGE).mapIndexed { i, item ->
             Tile(100f, 136f + i * 152f, 1080f, 138f, item.title.ifEmpty { labelOf(item.pkg) }, kind = Tile.Kind.ROW) {
                 reading = item
@@ -676,9 +684,14 @@ class MainActivity : Activity(), SensorEventListener {
                     pkg in vrPackages || declaredVr.getOrPut(pkg) { declaresVr(pkg) }) { info.loadIcon(packageManager) }
             }
             .sortedBy { it.label.lowercase() }
-        appTiles.clear()
-        appIcons.clear()
+        icons.clear() // an update may have changed them
+        library.load(apps, ::isKnown)
     }
+
+    /** Whether a package is installed, also if it is disabled or on an SD card that is missing now. */
+    private fun isKnown(pkg: String) =
+        try { packageManager.getPackageInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES); true }
+        catch (e: PackageManager.NameNotFoundException) { false }
 
     private fun declaresVr(pkg: String): Boolean {
         val info = try { packageManager.getPackageInfo(pkg, PackageManager.GET_CONFIGURATIONS or PackageManager.GET_META_DATA) }
@@ -765,6 +778,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun open(next: Page) {
         binding = -1
         if (next == Page.LIBRARY || next == Page.VR_APPS) { loadApps(); appPage = 0 }
+        if (next == Page.LIBRARY) library.open()
         if (next == Page.NOTICES) refreshNotices()
         if (next == Page.BROWSER && !openBrowser()) return render()
         go(next)
@@ -790,12 +804,13 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun showSetup(step: SetupStep) { setup = step; render() }
 
-    private fun startBinding() { prefs.edit().clear().apply(); binding = 0; faceMenu(); render() }
+    private fun startBinding() { prefs.edit().clear().apply(); binding = 0; keyboard = null; faceMenu(); render() }
 
     /** Returns every setting to its default and starts setup again. Open apps and downloads are kept. */
     private fun resetSettings() {
         prefs.edit().clear().apply()
         vrChoices.edit().clear().apply()
+        library.reset()
         // Android's storage prompt needs the phone's screen, so having asked for it is remembered.
         settings.edit().clear().putBoolean("askedStorage", settings.getBoolean("askedStorage", false)).apply()
         lens.set(Lens.DEFAULT)
@@ -902,7 +917,8 @@ class MainActivity : Activity(), SensorEventListener {
             "Press the button for ${Action.values()[binding].name.lowercase().replaceFirstChar { it.uppercase() }}")
         setup?.let { return setupSpec(it) }
         return when (page) {
-            Page.LIBRARY, Page.VR_APPS -> library()
+            Page.LIBRARY -> library()
+            Page.VR_APPS -> vrApps()
             Page.VR_OPEN -> confirmVr()
             Page.SETTINGS -> {
                 val gaze = settings.getBoolean("gaze", false)
@@ -928,8 +944,8 @@ class MainActivity : Activity(), SensorEventListener {
             Page.RESET -> WindowSpec("Reset settings", "Settings", listOf(
                 button("Cancel", 660f) { go(Page.SETTINGS) },
                 button("Reset", 320f) { resetSettings() },
-            ), R.drawable.ic_reload, "Reset all settings and run setup again?\n" +
-                "This clears the controller layout, viewer, VR apps and background.\nOpen apps and downloads are kept.")
+            ), R.drawable.ic_reload, "Run setup again? This clears the controller layout, viewer,\n" +
+                "background, VR apps, favorites and recent apps.\nOpen apps and downloads are kept.")
             Page.VIEWER -> viewerSpec()
             Page.BACKGROUND -> background()
             Page.PICKER -> picker()
@@ -941,27 +957,51 @@ class MainActivity : Activity(), SensorEventListener {
         }
     }
 
-    /** All apps, to open them or, in Settings, to choose which ones open in VR. */
+    /** The app grid, with search, favorites and recent apps. */
     private fun library(): WindowSpec {
-        val choosing = page == Page.VR_APPS
+        val wasEditing = library.editing
+        val header = library.header(::openSearch) {
+            if (library.editing && !wasEditing) toast("Select apps to add or remove, then press Back")
+            // Cancel can be selected with the pointer while the keyboard is open.
+            if (keyboard != null && !library.searching) closeSearch() else render()
+        }
+        val tiles = appGrid(library.onPage) { app, _ -> if (wasEditing) toggleFavorite(app) else launchApp(app) }
+        for (tile in tiles) tile.badge = if (library.isFavorite(gridApps.getValue(tile))) R.drawable.ic_favorite
+            else if (wasEditing) R.drawable.ic_favorite_off else 0
+        val status = if (helper == null && !wasEditing && !library.searching) "No helper" else library.status()
+        // The grid comes first, as its first tile gets the highlight.
+        return WindowSpec("Apps", status, tiles + arrows(library.page, library.pages) + header,
+            heroText = library.emptyText(), pages = library.pages, page = library.page)
+    }
+
+    /** All apps, to choose which ones open in VR. */
+    private fun vrApps(): WindowSpec {
         val pages = pageCount(apps.size)
         appPage = appPage.coerceIn(0, pages - 1)
-        val tiles = appTiles.getOrPut(appPage) {
-            apps.drop(appPage * TILES_PER_PAGE).take(TILES_PER_PAGE).mapIndexed { i, app ->
-                lateinit var tile: Tile
-                tile = gridTile(i, app.label, Tile.Kind.APP, active = opensInVr(app)) {
-                    if (choosing) {
-                        tile.active = !tile.active
-                        setOpensInVr(app, tile.active)
-                        repaintWindow()
-                    } else launchApp(app)
-                }
-                tile.also { appIcons[it] = app.icon }
-            }
+        val tiles = appGrid(apps.drop(appPage * TILES_PER_PAGE).take(TILES_PER_PAGE)) { app, tile ->
+            tile.active = !tile.active
+            setOpensInVr(app, tile.active)
+            repaintWindow()
         }
-        val status = if (choosing) "Select the apps that open in VR" else if (helper == null) "Helper not connected: apps cannot be opened" else "${apps.size} apps"
-        return WindowSpec(if (choosing) "VR apps" else "Apps", status, tiles + arrows(appPage, pages),
+        return WindowSpec("VR apps", "Select the apps that open in VR", tiles + arrows(appPage, pages),
             heroText = if (apps.isEmpty()) "No apps found" else "", pages = pages, page = appPage)
+    }
+
+    private fun appGrid(shown: List<App>, select: (App, Tile) -> Unit): List<Tile> {
+        gridApps.clear()
+        appIcons.clear()
+        return shown.mapIndexed { i, app ->
+            lateinit var tile: Tile
+            tile = gridTile(i, app.label, Tile.Kind.APP, active = opensInVr(app)) { select(app, tile) }
+            gridApps[tile] = app
+            appIcons[tile] = { icons.getOrPut(app.component) { app.icon() } }
+            tile
+        }
+    }
+
+    private fun toggleFavorite(app: App) {
+        toast(app.label + if (library.toggle(app)) " added to favorites" else " removed from favorites")
+        render()
     }
 
     private fun pageCount(items: Int, perPage: Int = TILES_PER_PAGE) = maxOf(1, (items + perPage - 1) / perPage)
@@ -982,6 +1022,7 @@ class MainActivity : Activity(), SensorEventListener {
         val (at, pages) = when (page) {
             Page.PICKER -> filePage to pageCount(entries.size)
             Page.NOTICES -> noticePage to pageCount(notices.size, ROWS_PER_PAGE)
+            Page.LIBRARY -> library.page to library.pages
             else -> appPage to pageCount(apps.size)
         }
         val to = at + by
@@ -990,6 +1031,7 @@ class MainActivity : Activity(), SensorEventListener {
         when (page) {
             Page.PICKER -> showFiles(to)
             Page.NOTICES -> { noticePage = to; render() }
+            Page.LIBRARY -> { library.turn(by); render() }
             else -> { appPage = to; render() }
         }
         tiles().firstOrNull { it.label == arrow }?.let { focus(it) } // stay on the arrow to keep turning
@@ -998,10 +1040,12 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** Rebuilds the menus after the page or its contents change. */
     private fun render() {
-        val previous = hover?.label
+        val previous = hover
         windowSpec = spec()
         dockTiles = dock()
-        hover = tiles().firstOrNull { it.label == previous } // keep the focus across a rebuild
+        val tiles = tiles()
+        // Keep the focus across a rebuild. An app can have the same name as a button.
+        hover = tiles.firstOrNull { it === previous } ?: tiles.firstOrNull { it.label == previous?.label && it.kind == previous.kind }
         repaint()
         passKeys(appOpen)
         renderer.screen = when {
@@ -1061,18 +1105,40 @@ class MainActivity : Activity(), SensorEventListener {
                 delete = { key(KeyEvent.KEYCODE_DEL) },
                 enter = { key(KeyEvent.KEYCODE_ENTER) },
                 hide = { toggleKeyboard() },
-                changed = {
-                    val at = shownKeys.indexOf(hover)
-                    shownKeys = keyboard?.keys ?: emptyList()
-                    if (at >= 0) hover = shownKeys.getOrNull(at)
-                    repaintKeyboard()
-                })
+                changed = ::keysChanged)
             checkFocus()
         }
         shownKeys = keyboard?.keys ?: emptyList()
         hover = null
         repaintDock()
         repaintTitles()
+    }
+
+    private fun keysChanged() {
+        val at = shownKeys.indexOf(hover)
+        shownKeys = keyboard?.keys ?: emptyList()
+        if (at >= 0) hover = shownKeys.getOrNull(at)
+        repaintKeyboard()
+    }
+
+    /** Opens the keyboard for the search field of the app grid. */
+    private fun openSearch() {
+        fun showResults() { windowSpec = library(); repaintWindow() }
+        val typing = Keyboard({ library.type(it); showResults() }, { library.delete(); showResults() }, ::closeSearch, ::closeSearch, ::keysChanged)
+        keyboard = typing
+        shownKeys = typing.keys
+        if (hover != null && popup == null) hover = shownKeys.first { it.label == "g" } // the middle; a popup keeps the highlight
+        render()
+    }
+
+    /** Leaves the results in the grid, or ends the search if nothing was typed. */
+    private fun closeSearch() {
+        val highlighted = hover in shownKeys
+        keyboard = null
+        shownKeys = emptyList()
+        if (library.query.isEmpty()) library.show(library.filter)
+        render()
+        if (highlighted) focus(tiles().firstOrNull())
     }
 
     /** Asks the helper to warn if typing would reach another app. */
@@ -1379,7 +1445,7 @@ class MainActivity : Activity(), SensorEventListener {
         windows = windows - window + window
         renderer.panels = windows.map { it.panel }
         window.id?.let { send("F $it") }
-        if (keyboard != null) checkFocus()
+        if (appOpen && keyboard != null) checkFocus()
         repaintTitles()
     }
 
@@ -1400,7 +1466,7 @@ class MainActivity : Activity(), SensorEventListener {
             return if (windows.isEmpty() && helper != null) openVrApp() else go(Page.VR_OPEN)
         }
         val pkg = app.pkg
-        windows.lastOrNull { it.pkg == pkg }?.let { toFront(it); return go(Page.APP) }
+        windows.lastOrNull { it.pkg == pkg }?.let { library.opened(app); toFront(it); return go(Page.APP) }
         if (helper == null) { toast("Start the helper first (see README)"); return repaintDock() }
         if (windows.size >= MAX_WINDOWS) { toast("Close a window first: $MAX_WINDOWS are open"); return repaintDock() }
         withProjection { launch(app) }
@@ -1419,7 +1485,7 @@ class MainActivity : Activity(), SensorEventListener {
             if (windows.isEmpty()) null else "This closes your open app windows.",
             if (helper != null) null else "The helper is not connected, so no controller button\ncan bring you back here.")
         return WindowSpec("Open ${opening?.label}", "VR app",
-            listOf(button("Cancel", 660f) { open(Page.LIBRARY) }, button("Open", 320f) { openVrApp() }),
+            listOf(button("Cancel", 660f) { go(Page.LIBRARY) }, button("Open", 320f) { openVrApp() }),
             R.drawable.ic_vrapp, (notes.ifEmpty { listOf("It takes over the whole screen.") }).joinToString("\n"))
     }
 
@@ -1432,6 +1498,7 @@ class MainActivity : Activity(), SensorEventListener {
             // On a DualSense only PS leaves, as games need the other buttons.
             val buttons = prefs.all.filter { it.value == Action.HOME.name && !it.key.startsWith("ds:") }.keys
             send((listOf("O", app.component, homes.joinToString(",").ifEmpty { "-" }) + buttons).joinToString(" "))
+            library.opened(app)
             windows.forEach { removeWindow(it) } // the helper has closed their apps
             leave() // the VR app must be seen
         } else try {
@@ -1439,6 +1506,7 @@ class MainActivity : Activity(), SensorEventListener {
             startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
                 .setComponent(ComponentName.unflattenFromString(app.component))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
+            library.opened(app)
         } catch (e: RuntimeException) { // gone, or not open to other apps
             toast("${app.label} did not open: ${e.message}")
             away = false
@@ -1459,6 +1527,7 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun launch(app: App) {
+        library.opened(app)
         rowYaw = menuYaw // the menu may have been opened facing another way
         openWindow(app.label, app.component.substringBefore('/')) { id -> send("L $id ${app.component}") }
         go(Page.APP)
@@ -1557,7 +1626,13 @@ class MainActivity : Activity(), SensorEventListener {
             DualSense.token(DualSense.Button.L1) -> return changeVolume(AudioManager.ADJUST_LOWER)
             DualSense.token(DualSense.Button.R1) -> return changeVolume(AudioManager.ADJUST_RAISE)
         }
-        if (appOpen && token == DualSense.token(DualSense.Button.SQUARE) && !prefs.contains(token)) return toggleKeyboard()
+        if (token == DualSense.token(DualSense.Button.SQUARE) && !prefs.contains(token)) {
+            if (appOpen) toggleKeyboard()
+            else if (page == Page.LIBRARY && setup == null && popup == null) {
+                if (keyboard != null) closeSearch() else { library.startSearch(); openSearch() }
+            }
+            return
+        }
         val action = prefs.getString(token, null)?.let { Action.valueOf(it) } ?: preset
             // Unbound R2 selects in the menus and browser.
             ?: (if (token == DualSense.token(DualSense.Button.R2) && !appOpen) Action.SELECT else return)
@@ -1629,7 +1704,8 @@ class MainActivity : Activity(), SensorEventListener {
             Action.SELECT -> if (pointing()) pressPointer(hold = false) else hover?.run?.invoke() ?: focus(tiles().firstOrNull())
             Action.BACK -> if (page != Page.HOME) back()
             Action.HOME -> home()
-            Action.ROTATE -> {}
+            Action.ROTATE -> if (page == Page.LIBRARY && popup == null)
+                gridApps[if (pointing()) tileAt(cursor.direction()) else hover]?.let { toggleFavorite(it) }
             else -> { hidePointer(); move(action) } // back to the highlight
         }
     }
@@ -1637,7 +1713,8 @@ class MainActivity : Activity(), SensorEventListener {
     private fun back() = when (page) {
         Page.PICKER -> folderUp()
         Page.BACKGROUND, Page.VIEWER, Page.RESET, Page.VR_APPS -> go(Page.SETTINGS)
-        Page.VR_OPEN -> open(Page.LIBRARY)
+        Page.VR_OPEN -> go(Page.LIBRARY)
+        Page.LIBRARY -> if (keyboard != null) closeSearch() else if (library.back()) render() else home()
         Page.NOTICE -> open(Page.NOTICES)
         else -> home()
     }
@@ -1646,12 +1723,9 @@ class MainActivity : Activity(), SensorEventListener {
     private fun move(action: Action) {
         if (hover?.kind == Tile.Kind.SLIDER && (action == Action.LEFT || action == Action.RIGHT))
             return lens.press(if (action == Action.LEFT) -1 else 1)
-        val spec = windowSpec
-        // The dock is treated as lying below the window.
         val tiles = tiles()
-        val rects = tiles.mapIndexed { i, t ->
-            floatArrayOf(t.x, t.y + if (popup != null || i < (spec?.tiles?.size ?: 0)) 0 else WINDOW_HEIGHT, t.w, t.h)
-        }
+        // The dock is treated as lying below the window.
+        val rects = tiles.map { floatArrayOf(it.x, it.y + if (it.kind == Tile.Kind.DOCK) WINDOW_HEIGHT else 0, it.w, it.h) }
         val current = tiles.indexOfFirst { it === hover }
         val next = neighbor(rects, current, action)
         if (next == current && (hover?.kind == Tile.Kind.APP || hover?.kind == Tile.Kind.FILE) &&
@@ -1809,7 +1883,7 @@ class MainActivity : Activity(), SensorEventListener {
         else if (step != null || page == Page.HOME && binding < 0) @Suppress("DEPRECATION") super.onBackPressed()
         else if (page == Page.BROWSER) { if (browser?.back() != true) closeBrowser() }
         else if (binding >= 0) home()
-        else if (keyboard != null) toggleKeyboard()
+        else if (appOpen && keyboard != null) toggleKeyboard()
         else if (appOpen) open(Page.LIBRARY)
         else back()
     }

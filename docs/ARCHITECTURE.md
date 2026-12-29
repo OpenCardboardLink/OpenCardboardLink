@@ -19,6 +19,7 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `Ui.kt` | Panel geometry and hit testing, D-pad navigation, dwell timer, address parsing |
 | `Covers.kt` | Invisible and opaque activities that keep keys away from a window |
 | `Keyboard.kt` | Keys and layout of the keyboard for app windows |
+| `Library.kt` | What the app grid shows: filter, search ranking, favorites, recent apps and pages |
 | `Workspace.kt` | Placement, layout and dragging of app windows, the pointer among them, and how the bottom bar follows the view |
 | `Tasks.kt` | Decides which Android tasks need a window |
 | `VrApps.kt` | Which manifests are for VR, which buttons leave a VR app, and when one has ended |
@@ -50,6 +51,9 @@ private storage on a separate file thread. Menus, the browser and apps are on pa
 
 The bottom bar and the menu each have a yaw of their own. The bar (`Follower`) rests until the view passes its side,
 then glides until it is centered. The menu and browser stay where they are, but one that would open out of view opens above the bar.
+
+Favorites and recent apps are kept in the `library` preferences, one component per line. A saved app is dropped only when
+Android no longer knows its package.
 
 Menus are redrawn on the main thread only when something changes, and the GL thread uploads the new bitmap.
 Each app window and the browser draw into their own `SurfaceTexture` through their own virtual display.
@@ -182,6 +186,6 @@ plays only while the activity is resumed and no app window is shown.
 
 ## Tests
 
-JUnit tests in `android/app/src/test/` cover pose math, head prediction, sensor fusion, tracking quality, the pointer, DualSense and Joy-Con detection, lens correction, viewer profiles, bookmarks,
+JUnit tests in `android/app/src/test/` cover pose math, head prediction, sensor fusion, tracking quality, the pointer, DualSense and Joy-Con detection, lens correction, viewer profiles, bookmarks, app search and favorites,
 window layout, the bar that follows the view, the keyboard, the choice of tasks that need a window or a cover, download names and status, the VR app logic in `VrApps.kt`, the popup and notification logic in `Alerts.kt`, the setup logic in `Setup.kt`, the
 file logic in `Files.kt` and the menu logic in `Ui.kt`. Rendering, the browser, the helper and the two Android services have no automated tests.

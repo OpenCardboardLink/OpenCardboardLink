@@ -57,8 +57,20 @@ Recenter** and **Sound**.
   windows are shown they go to the app.
 - **Phone Back button:** leaves a menu page.
 - **Settings:** controller setup, gaze select, background, Exit VR, lens correction, [viewer](#viewer), volume, reset and [VR apps](#vr-apps).
-- **Reset settings** asks first. It returns all settings to their defaults, clears the controller layout, your viewer, your
+- **Reset settings** asks first. It returns all settings to their defaults, clears the controller layout, your viewer, favorites, recent apps, your
   [VR apps](#vr-apps) choices and your background, then starts [setup](#first-run) again. Open apps, downloads and browser data are kept.
+
+### Finding apps
+
+The top of the app grid has **All, Favorites, Recent** and **Search**.
+
+- **Search** looks in all apps and ignores capitals and accents. Enter closes the keyboard and highlights the first
+  result. Back or **Cancel** ends the search. The keyboard types only US letters, so names in other scripts, such as
+  Cyrillic or Chinese, cannot be searched.
+- **Favorites:** select **Edit favorites**, select apps to add or remove, then press Back. Or press Triangle (your Rotate
+  button on other controllers) on an app.
+- **Recent** shows the last 15 apps you opened.
+- Favorites on a removed SD card come back with the card. Uninstalling an app forgets it.
 
 ### Lens correction
 
@@ -214,8 +226,8 @@ Hold Create + PS until the light bar blinks, then pair over Bluetooth. No setup 
 | Cross | Select; in apps, taps at the pointer while it is visible |
 | Circle | Back |
 | Options or PS | Home: switch between app windows and the menu. In a [VR app](#vr-apps), only PS returns |
-| Triangle | In apps: switch between portrait and landscape |
-| Square | In apps: open or close the keyboard |
+| Triangle | In the app grid: add or remove a favorite. In apps: switch between portrait and landscape |
+| Square | In the app grid: open or close search. In apps: open or close the keyboard |
 | Right stick press (R3) | Recenter |
 | L1, R1 | Volume down, up |
 | Touchpad | In Settings: move the lens correction slider (not on older phones, see above) |
@@ -237,7 +249,7 @@ There is no pointer and no motion input.
 
 | Problem | Try |
 | --- | --- |
-| "Helper not connected" | Start the helper; on Android 6 or 7 check that root was granted |
+| "No helper" above the app grid | Start the helper; on Android 6 or 7 check that root was granted |
 | App screen stays blank | Close it with the X and open it again; read any message above the bottom bar |
 | "Old helper running" | Start the helper again, or restart the phone |
 | Taps or typing do nothing | Look for "Touch failed" or "Typing failed" above the bottom bar or keyboard |
@@ -258,7 +270,7 @@ There is no pointer and no motion input.
 - Without the helper, a popup on the phone's screen takes the controller's buttons. Use gaze or tap for it.
 - If the helper is stopped by force, the two services stay on in Android's settings. They do nothing while VR is closed.
 - If Android closes OpenCardboardLink while a VR app runs, opening an app window asks for screen capture again.
-- The menus, file picker, browser, environment, sound, lens correction, viewer profiles and head tracking prediction have only been compiled and unit tested, not run on a device.
+- The menus, app search and favorites, file picker, browser, environment, sound, lens correction, viewer profiles and head tracking prediction have only been compiled and unit tested, not run on a device.
 - Head tracking is rotation only. Without a rotation sensor it combines the gyroscope and accelerometer and slowly drifts
   sideways: recenter when needed. Without a gyroscope it is slow and shaky, and VR says so.
 - Viewer profiles rely on the screen size that the phone reports, which can be wrong. Color fringes are not corrected.

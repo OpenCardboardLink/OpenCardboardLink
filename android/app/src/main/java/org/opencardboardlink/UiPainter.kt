@@ -27,7 +27,6 @@ class UiPainter(private val context: Context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val icons = HashMap<Int, Drawable>()
-    private val appIcons = HashMap<Tile, Drawable>()
 
     fun window(spec: WindowSpec, hover: Tile?, appIcon: (Tile) -> Drawable?): Bitmap {
         val bitmap = Bitmap.createBitmap(PANEL_WIDTH, WINDOW_HEIGHT, Bitmap.Config.ARGB_8888)
@@ -125,14 +124,18 @@ class UiPainter(private val context: Context) {
             }
             Tile.Kind.APP -> {
                 if (hover) card(canvas, tile, true)
-                val icon = appIcons[tile] ?: appIcon(tile)?.also { appIcons[tile] = it }
-                icon?.let {
+                appIcon(tile)?.let {
                     it.setBounds((cx - 55).toInt(), (tile.y + 16).toInt(), (cx + 55).toInt(), (tile.y + 126).toInt())
                     it.draw(canvas)
                 }
                 if (tile.active) { // opens in VR
                     box(canvas, cx + 22, tile.y + 92, 66f, 40f, 20f, ACCENT)
                     write(canvas, "VR", cx + 55, tile.y + 122, 28f, Color.WHITE, Paint.Align.CENTER, bold = true)
+                }
+                if (tile.badge != 0) {
+                    paint.color = PANEL
+                    canvas.drawCircle(cx - 55, tile.y + 34, 26f, paint)
+                    icon(canvas, tile.badge, cx - 55, tile.y + 34, 38f, Color.WHITE)
                 }
                 write(canvas, tile.label, cx, tile.y + 166f, 26f, Color.WHITE, Paint.Align.CENTER, maxWidth = tile.w - 16)
             }
@@ -187,6 +190,9 @@ class UiPainter(private val context: Context) {
             }
             Tile.Kind.BUTTON -> {
                 box(canvas, tile.x, tile.y, tile.w, tile.h, tile.h / 2, if (hover) ACCENT else CARD)
+                if (tile.active) ring(canvas) {
+                    canvas.drawRoundRect(RectF(tile.x, tile.y, tile.x + tile.w, tile.y + tile.h), tile.h / 2, tile.h / 2, it)
+                }
                 write(canvas, tile.label, cx, cy + 11, 32f, Color.WHITE, Paint.Align.CENTER, maxWidth = tile.w - 32)
             }
         }

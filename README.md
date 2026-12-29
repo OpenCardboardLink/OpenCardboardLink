@@ -15,7 +15,7 @@ streaming has been written yet.
 The Android client has:
 
 - A stereo VR home with a 360 environment and ambient sound, or your own JPG and MP3
-- A bottom bar of icon buttons that follows your view, and a paged grid of your installed apps
+- A bottom bar of icon buttons that follows your view, and a paged grid of your installed apps, with search, favorites and recent apps
 - A first-run setup that checks for root and sets up a controller
 - DualSense, Joy-Con and screen tap input, plus optional gaze selection (off by default)
 - A web browser with its own on-screen keyboard, bookmarks and downloads
@@ -42,12 +42,11 @@ See the [Android client guide](android/README.md) for building, installing and c
 
 In rough order. [ROADMAP.md](ROADMAP.md) has the steps for the Android client:
 
-1. Better standalone home: search, favorites, recent apps
-2. Session restore and best-effort startup
-3. Linux USB connection (Android Open Accessory) and a versioned protocol, OCL Protocol
-4. SteamVR virtual headset and PC video streaming
-5. Controller motion input, then Windows support
-6. Research: 6DoF, wireless streaming, OpenXR, Quest app compatibility
+1. Session restore and best-effort startup
+2. Linux USB connection (Android Open Accessory) and a versioned protocol, OCL Protocol
+3. SteamVR virtual headset and PC video streaming
+4. Controller motion input, then Windows support
+5. Research: 6DoF, wireless streaming, OpenXR, Quest app compatibility
 
 ## Limits of an ordinary Android app
 
