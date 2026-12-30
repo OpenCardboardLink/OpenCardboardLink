@@ -48,6 +48,8 @@ struct VideoMeasurements {
     uint64_t arrival_ns = 0, decoded_ns = 0, display_ns = 0;  // sums, from rendering until the phone had done that
     uint32_t arrivals = 0, decodes = 0, displays = 0;
     uint32_t at_once = 0;  // frames that may be on their way to the phone's screen, see FrameGate
+
+    void add(const VideoMeasurements& m);
 };
 
 /**

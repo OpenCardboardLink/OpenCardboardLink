@@ -33,6 +33,12 @@ std::vector<std::string> parse_config(std::string_view text, Config& config);
 /** Reads the file. `missing_is_fine` for the default path, which need not exist. */
 std::vector<std::string> load_config(const std::string& path, bool missing_is_fine, Config& config);
 
+/** The file's text with `key` set to `value`. An empty value takes it out. Everything else stays, comments too. */
+std::string change_config(std::string_view text, std::string_view key, std::string_view value);
+
+/** client.conf in config_home(). Empty if no home directory is known. */
+std::string config_path();
+
 /** $XDG_CONFIG_HOME, or ~/.config. Empty if neither is known. */
 std::string config_home();
 

@@ -305,16 +305,47 @@ void Server::update_status() {
         joycons_checked_at_ = now;
         show(shown_joycons_, "Joy-Cons", joycons_->status());
     }
-    if (verbose_) print_measurements();
+    {
+        const std::lock_guard lock(mutex_);
+        status_.phone = phone;
+        status_.phone_connected = sender != nullptr;
+        status_.steamvr = shown_driver_;
+        status_.steamvr_connected = driver;
+        status_.video = video_text;
+        status_.video_flows = video.flowing;
+        status_.video_problem = !video.encoder_problem.empty() || video.wrong_size;
+        status_.joycons = shown_joycons_;
+    }
+    measure();
 }
 
-void Server::print_measurements() {
+Server::Status Server::status() const {
+    const std::lock_guard lock(mutex_);
+    return status_;
+}
+
+void Server::measure() {
     const uint64_t now = now_ns();
-    if (measured_at_ == 0) measured_at_ = now;
-    if (now - measured_at_ < 5000 * kMs) return;
+    if (measured_at_ == 0) measured_at_ = printed_at_ = now;
+    if (now - measured_at_ < 1000 * kMs) return;
     const double seconds = static_cast<double>(now - measured_at_) / 1e9;
     measured_at_ = now;
     const VideoMeasurements m = pipeline_->take_measurements();
+    {
+        const std::lock_guard lock(mutex_);
+        status_.fps = m.frames / seconds;
+        status_.mbit_per_second = static_cast<double>(m.bytes) * 8 / 1e6 / seconds;
+        status_.delay_ms = m.displays ? static_cast<double>(m.display_ns) / m.displays / 1e6 : 0;
+    }
+    since_print_.add(m);
+    if (now - printed_at_ < 5000 * kMs) return;
+    if (verbose_) print_measurements(static_cast<double>(now - printed_at_) / 1e9);
+    printed_at_ = now;
+    since_print_ = {};
+}
+
+void Server::print_measurements(double seconds) {
+    const VideoMeasurements& m = since_print_;
     if (m.frames == 0) return;
     const auto average = [](uint64_t sum, uint32_t count) {
         return count ? static_cast<double>(sum) / count / 1e6 : 0.0;

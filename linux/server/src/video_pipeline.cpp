@@ -137,6 +137,14 @@ VideoPipeline::State VideoPipeline::state() const {
     return s;
 }
 
+void VideoMeasurements::add(const VideoMeasurements& m) {
+    frames += m.frames, skipped += m.skipped, keyframes += m.keyframes, dropped += m.dropped;
+    bytes += m.bytes, send_ns += m.send_ns, encode_ns += m.encode_ns;
+    arrival_ns += m.arrival_ns, decoded_ns += m.decoded_ns, display_ns += m.display_ns;
+    arrivals += m.arrivals, decodes += m.decodes, displays += m.displays;
+    at_once = m.at_once;
+}
+
 VideoMeasurements VideoPipeline::take_measurements() {
     const std::lock_guard lock(mutex_);
     measured_.at_once = static_cast<uint32_t>(gate_.limit());
