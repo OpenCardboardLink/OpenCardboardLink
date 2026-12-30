@@ -2,13 +2,16 @@
 #include "direct_mode.h"
 
 #include <fcntl.h>
+#include <linux/dma-buf.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <fstream>
+#include <utility>
 
 #include "convert.h"
 #include "ocl/clock.h"
@@ -17,7 +20,10 @@
 namespace ocl::driver {
 namespace {
 
-constexpr uint64_t kWriterTimeoutNs = 100'000'000;
+constexpr uint64_t kWriterTimeoutNs = 500'000'000;  // a slow game's picture is better than none
+constexpr uint64_t kFlowWindowNs = 2'000'000'000;
+constexpr uint32_t kFewPictures = 20;  // in such a window
+constexpr uint32_t kLoggedFlows = 60;
 constexpr uint32_t kLoggedSets = 40;
 constexpr size_t kExplainedTextures = 12;
 
@@ -29,6 +35,17 @@ bool is_dma_buf(int fd) {
     std::snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
     const ssize_t size = readlink(path, target, sizeof target - 1);
     return size > 0 && std::strncmp(target, "/dmabuf:", 8) == 0;
+}
+
+/**
+ * What the GPU has yet to do with this memory at this moment, to be polled like the dma-buf. Polling the dma-buf itself
+ * can go on forever: amdgpu notes work a program submits as writing to the memory that program shares, so a game that
+ * keeps the GPU busy always has something unfinished there. Empty before Linux 6.0.
+ */
+ipc::Fd unfinished_work(int dma_buf) {
+    dma_buf_export_sync_file request{DMA_BUF_SYNC_READ, -1};
+    if (ioctl(dma_buf, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &request) != 0) return {};
+    return ipc::Fd(request.fd);
 }
 
 /** Its short name, such as "vrcompositor". */
@@ -265,6 +282,7 @@ void DirectMode::Present(vr::SharedTextureHandle_t) {
     missed_vsyncs_ =
         last_present_vsync_ != 0 && passed > 1 ? static_cast<uint32_t>(std::min<uint64_t>(passed - 1, 1000)) : 0;
     last_present_vsync_ = vsync;
+    ++flow_.presents;
 
     Frame frame;
     frame.present_ns = now;
@@ -281,14 +299,40 @@ void DirectMode::Present(vr::SharedTextureHandle_t) {
             usable &= good;
         }
         if (usable) {
+            if (frame.layers.empty()) frame.head = orientation_of(layer.pose);
             frame.layers.push_back(eyes);
-        } else if (i == 0) {
+        } else if (i == 0 && (layer.handles[0] || layer.handles[1])) {
             break;  // an application that ends names destroyed textures once more
         }
+        // Without any texture there is no application's picture, but SteamVR's own menus may follow.
     }
-    if (!submitted_.empty()) frame.head = orientation_of(submitted_[0].pose);
     submitted_.clear();
-    if (frame.layers.empty() || disabled_ || stopping_) return;
+    if (frame.layers.empty()) {
+        ++flow_.empty;
+        return;
+    }
+    const Eye& first = frame.layers[0][0];
+    const auto shown = first.set->slots[first.slot].handle;
+    if (shown != last_shown_) ++flow_.fresh;
+    last_shown_ = shown;
+    if (disabled_ || stopping_) return;
+    for (const auto& eyes : frame.layers) {
+        for (int eye = 0; eye < 2; ++eye) {
+            if (eye == 1 && eyes[1].set == eyes[0].set && eyes[1].slot == eyes[0].slot) continue;
+            const int dma_buf = eyes[eye].set->slots[eyes[eye].slot].fence.get();
+            if (dma_buf < 0) {
+                frame.unsynced = true;
+                continue;
+            }
+            // Now, because the application has submitted its drawing, and what comes later is for other pictures.
+            ipc::Fd work = unfinished_work(dma_buf);
+            if (work) {
+                frame.work.push_back(std::move(work));
+            } else {
+                frame.dma_bufs.push_back(dma_buf);
+            }
+        }
+    }
     pending_ = std::move(frame);  // a frame that still waits there is older, and nobody needs it any more
     work_.notify_one();
 }
@@ -296,6 +340,7 @@ void DirectMode::Present(vr::SharedTextureHandle_t) {
 void DirectMode::explain(vr::SharedTextureHandle_t handle, const Eye& eye) {
     if (explained_.size() >= kExplainedTextures || std::ranges::find(explained_, handle) != explained_.end()) return;
     explained_.push_back(handle);
+    if (!handle) return log("SteamVR has shown a layer without a texture");
     const char* why = !eye.set                              ? "it was not made by this driver, or is gone already"
                       : !eye.set->slots[eye.slot].image.view ? "this driver could not read it"
                                                              : "its bounds make no sense";
@@ -303,7 +348,7 @@ void DirectMode::explain(vr::SharedTextureHandle_t handle, const Eye& eye) {
         static_cast<double>(eye.bounds.uMin), static_cast<double>(eye.bounds.vMin),
         static_cast<double>(eye.bounds.uMax), static_cast<double>(eye.bounds.vMax));
     auto* manager = vr::VRIPCResourceManager();
-    if (eye.set || !handle || !manager) return;
+    if (eye.set || !manager) return;
     // On Linux, games are known to show images of their own (openvr issue 1884). Tells whether that is the case here.
     uint64_t ipc_handle = 0;
     if (!manager->RefResource(handle, &ipc_handle)) return log("SteamVR does not know that texture either");
@@ -336,7 +381,14 @@ void DirectMode::GetFrameTiming(vr::DriverDirectMode_FrameTiming* timing) {
 void DirectMode::run() {
     std::unique_lock lock(mutex_);
     for (;;) {
-        work_.wait(lock, [this] { return stopping_ || pending_; });
+        const uint64_t now = now_ns();
+        const uint64_t window_end = flow_.start_ns + kFlowWindowNs;
+        if (now >= window_end) {
+            report_flow();
+            continue;
+        }
+        const auto changed = [this] { return stopping_ || pending_; };
+        if (!work_.wait_for(lock, std::chrono::nanoseconds(window_end - now), changed)) continue;
         if (stopping_) return;
         active_ = std::move(pending_);
         pending_.reset();
@@ -351,13 +403,41 @@ void DirectMode::run() {
 
 void DirectMode::dropped(const char* why) {
     if (dropped_++ == 0) log("First dropped frame: %s", why);
+    std::lock_guard lock(mutex_);
+    ++flow_.dropped;
+    flow_.why = why;
+}
+
+void DirectMode::report_flow() {
+    const Flow flow = std::exchange(flow_, Flow{});
+    flow_.start_ns = now_ns();
+    if (!sink_.wanted() || sent_ == 0 || flow.start_ns == 0) return;  // nobody looks, or it has not begun
+    const char* state = !flow.presents                ? "Picture stopped: SteamVR shows nothing"
+                        : flow.empty == flow.presents ? "Picture stopped: SteamVR names no texture to show"
+                        : !flow.sent && flow.why      ? flow.why
+                        : !flow.sent                  ? "Picture stopped"
+                        : !flow.fresh              ? "Picture stands still: SteamVR shows the same one again and again"
+                        : flow.sent < kFewPictures ? "Few pictures"
+                                                   : "Pictures flow";
+    if (state == flow_state_ || flows_logged_ >= kLoggedFlows) return;
+    flow_state_ = state;
+    ++flows_logged_;
+    log("%s (in %.1f s: shown %u times, %u without a texture, %u new; %u sent, %u dropped, slowest wait %.0f ms)",
+        state, static_cast<double>(flow_.start_ns - flow.start_ns) / 1e9, flow.presents, flow.empty, flow.fresh,
+        flow.sent, flow.dropped, static_cast<double>(flow.slowest_wait_ns) / 1e6);
 }
 
 void DirectMode::process(const Frame& frame, const Gpu& gpu) {
     if (!sink_.wanted()) return;
     const auto lease = sink_.acquire();
     if (!lease) return dropped("the PC client has not finished the previous ones");
-    if (!wait_until_written(frame, gpu)) {
+    const uint64_t waiting_since = now_ns();
+    const bool written = wait_until_written(frame);
+    {
+        std::lock_guard lock(mutex_);
+        flow_.slowest_wait_ns = std::max(flow_.slowest_wait_ns, now_ns() - waiting_since);
+    }
+    if (!written) {
         sink_.cancel(*lease);
         return dropped("the application's GPU work took too long");
     }
@@ -391,25 +471,26 @@ void DirectMode::process(const Frame& frame, const Gpu& gpu) {
     ready.head_orientation = frame.head;
     if (!sink_.publish(*lease, ready)) return dropped("the PC client went away or does not read");
     if (sent_++ == 0) log("First frame sent");
+    std::lock_guard lock(mutex_);
+    ++flow_.sent;
 }
 
-bool DirectMode::wait_until_written(const Frame& frame, const Gpu& gpu) const {
+bool DirectMode::wait_until_written(const Frame& frame) const {
     // SteamVR presents before the GPU has finished the application's drawing.
     const uint64_t deadline = now_ns() + kWriterTimeoutNs;
-    bool unsynced = !gpu.implicit_sync;
-    for (const auto& eyes : frame.layers) {
-        for (const Eye& eye : eyes) {
-            const int fd = eye.set->slots[eye.slot].fence.get();
-            if (fd < 0) {
-                unsynced = true;
-                continue;
-            }
-            pollfd p{fd, POLLIN, 0};  // readable once all writers are done
-            const uint64_t now = now_ns();
-            const int n = poll(&p, 1, now < deadline ? static_cast<int>((deadline - now) / 1'000'000) : 0);
-            if (n == 0) return false;
-            if (n < 0 || (p.revents & (POLLERR | POLLNVAL))) unsynced = true;
-        }
+    bool unsynced = frame.unsynced;
+    const auto wait = [&](int fd) {
+        pollfd p{fd, POLLIN, 0};  // readable once all writers are done
+        const uint64_t now = now_ns();
+        const int n = poll(&p, 1, now < deadline ? static_cast<int>((deadline - now) / 1'000'000) : 0);
+        if (n < 0 || (p.revents & (POLLERR | POLLNVAL))) unsynced = true;
+        return n != 0;
+    };
+    for (const ipc::Fd& work : frame.work) {
+        if (!wait(work.get())) return false;
+    }
+    for (const int dma_buf : frame.dma_bufs) {
+        if (!wait(dma_buf)) return false;
     }
     // Nothing tells when such a writer is done, so this is a guess that a setting can change.
     if (unsynced) sleep_until(frame.present_ns + unsynced_delay_ns_);
