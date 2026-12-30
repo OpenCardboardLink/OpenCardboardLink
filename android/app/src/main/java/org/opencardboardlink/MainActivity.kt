@@ -76,7 +76,7 @@ private const val STATUS_MILLIS = 1000L
 private const val PC_NEWS = "A PC is connected: choose PC VR on the bar"
 private const val HELPER_PATIENCE = 10_000L // before saying that there is none
 
-private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, CONTROLLERS, RESET, VIEWER, VIEWER_TRIAL, BACKGROUND, PICKER, NOTICES, NOTICE, SESSION, QUICK, LAYOUTS, LAYOUT, PCVR, GALLERY, MEDIA, FORMAT, BROWSER, APP }
+private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, CONTROLLERS, JOYCONS, RESET, VIEWER, VIEWER_TRIAL, BACKGROUND, PICKER, NOTICES, NOTICE, SESSION, QUICK, LAYOUTS, LAYOUT, PCVR, GALLERY, MEDIA, FORMAT, BROWSER, APP }
 /** A photo or video stays open on these, so that Back returns to it. */
 private val MEDIA_PAGES = setOf(Page.MEDIA, Page.FORMAT, Page.QUICK, Page.LAYOUTS, Page.LAYOUT)
 /** [declared] is whether the manifest says that the app is for VR. */
@@ -1571,7 +1571,7 @@ class MainActivity : Activity(), SensorEventListener {
                 go(Page.MEDIA)
             } else dockTile(2, if (pc.present && page != Page.PCVR) "PC ready" else "PC VR", R.drawable.ic_pcvr, page == Page.PCVR) { pressPcTile() },
             dockTile(3, "Alerts", R.drawable.ic_alerts, page == Page.NOTICES || page == Page.NOTICE) { open(Page.NOTICES) },
-            dockTile(4, "Settings", R.drawable.ic_settings, page in setOf(Page.SETTINGS, Page.CONTROLLERS, Page.VR_APPS, Page.RESET, Page.VIEWER, Page.BACKGROUND, Page.PICKER)) { open(Page.SETTINGS) },
+            dockTile(4, "Settings", R.drawable.ic_settings, page in setOf(Page.SETTINGS, Page.CONTROLLERS, Page.JOYCONS, Page.VR_APPS, Page.RESET, Page.VIEWER, Page.BACKGROUND, Page.PICKER)) { open(Page.SETTINGS) },
             dockTile(5, "Bring here", R.drawable.ic_bring, false) { bringWindows() },
             dockTile(6, "Recenter", R.drawable.ic_recenter, false) { recenter() },
             if (setup == null) dockTile(7, "Quick", R.drawable.ic_quick, page in setOf(Page.QUICK, Page.LAYOUTS, Page.LAYOUT)) { open(Page.QUICK) }
@@ -1634,9 +1634,16 @@ class MainActivity : Activity(), SensorEventListener {
                         settings.edit().putBoolean("gaze", !gaze).apply(); renderChoice()
                     },
                     card(2, 3, if (motion) "Joy-Con motion: on" else "Joy-Con motion: off", R.drawable.ic_pointer, motion) { setMotion(!motion) },
-                    button("Back") { go(Page.SETTINGS) },
+                ) + if (Build.VERSION.SDK_INT > 23) listOf(button("Back") { go(Page.SETTINGS) }) else listOf(
+                    button("Back", 320f) { go(Page.SETTINGS) },
+                    button("Fix Joy-Cons", 660f) { go(Page.JOYCONS) },
                 ))
             }
+            Page.JOYCONS -> WindowSpec("Fix Joy-Cons", "Controllers", listOf(
+                button("Cancel", 660f) { go(Page.CONTROLLERS) },
+                button("Fix", 320f) { fixJoyCons() },
+            ), R.drawable.ic_controller, "For lost presses and slow motion. This turns Bluetooth off and on,\nso every controller " +
+                "disconnects for some seconds. It changes how\nAndroid saved the pairing of your Joy-Cons, and needs root.")
             // Cancel lies under the button that led here and is the first to be highlighted.
             Page.RESET -> WindowSpec("Reset settings", "Settings", listOf(
                 button("Cancel", 660f) { go(Page.SETTINGS) },
@@ -1829,6 +1836,13 @@ class MainActivity : Activity(), SensorEventListener {
         if (!on) { endBeam(); beam.clear() }
         else if (helper == null) toast("Joy-Con motion needs the helper")
         renderChoice()
+    }
+
+    private fun fixJoyCons() {
+        go(Page.CONTROLLERS)
+        if (helper == null) { toast("Fixing the Joy-Cons needs the helper"); return }
+        toast("Restarting Bluetooth")
+        joyCons.repair({ send("R") }) { if (!it) toast("Android did not restart Bluetooth: turn it on in the phone's settings") }
     }
 
     /** Renders after the highlighted button changed its choice. */
@@ -3004,6 +3018,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun back() = when (page) {
         Page.PICKER -> folderUp()
+        Page.JOYCONS -> go(Page.CONTROLLERS)
         Page.BACKGROUND, Page.VIEWER, Page.RESET, Page.VR_APPS, Page.CONTROLLERS -> go(Page.SETTINGS)
         Page.VR_OPEN -> go(Page.LIBRARY)
         Page.QUICK -> if (viewing != null) go(Page.MEDIA) else home()
@@ -3086,6 +3101,7 @@ class MainActivity : Activity(), SensorEventListener {
                             else if (line.startsWith("R ")) trigger(line.substring(2) != "0")
                             else if (line.startsWith("Z ")) turnedHand(line)
                             else if (line.startsWith("H ")) joyCons.send(line)
+                            else if (line == "K") joyCons.edited()
                             else if (line.startsWith("G ")) grip(line.substring(2) != "0")
                             else if (line.startsWith("N ")) line.split(" ").let { adopt(it[1], it[2]) }
                             else if (line.startsWith("X ")) windows.firstOrNull { it.id == line.substring(2).toInt() }?.let { removeWindow(it) }

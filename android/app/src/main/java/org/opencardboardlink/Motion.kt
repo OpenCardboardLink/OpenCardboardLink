@@ -342,18 +342,23 @@ class JoyConButtons(private val kind: JoyCon, private val pad: Pad) {
 
 /**
  * Spreads reports evenly in time. They carry no usable time and Bluetooth delivers them in bursts, so this follows
- * their average rate.
+ * their average rate. On a connection that loses most reports, each one stands for all the time since the one before.
  */
 class ReportPace {
     private var last = 0L
     private var due = 0.0 // seconds after [last] at which this report was expected, or how early it came
     private var interval = 0.015
+    private var before = 0.0 // seconds between the last two reports
 
     /** Seconds that this report covers. [now] is in nanoseconds. 0 after a pause, as what happened in it is unknown. */
     fun next(now: Long): Double {
         val passed = (now - last) / 1e9
         val first = last == 0L
         last = now
+        // One gap is a delay, after which the rest arrives at once. Gaps in a row mean that reports are lost.
+        val lost = !first && passed > GAP && before > GAP && passed < PAUSE
+        before = if (first) 0.0 else passed
+        if (lost) { due = 0.0; return passed }
         due += passed - interval // now how late it is
         if (first || abs(due) > 0.15) { due = 0.0; return 0.0 }
         val part = due * 0.05
@@ -361,6 +366,11 @@ class ReportPace {
         val covered = interval + part
         interval = (interval + due * 0.002).coerceIn(0.004, 0.04)
         return covered.coerceAtLeast(0.0)
+    }
+
+    private companion object {
+        const val GAP = 0.04
+        const val PAUSE = 0.6
     }
 }
 
@@ -535,6 +545,9 @@ class JoyConLink(private val kind: JoyCon, pad: Pad, remote: Boolean = false) {
 
         /** Ends the blinking with which a controller waits to be told its player's number. */
         fun lights(kind: JoyCon) = command(0xd, 0x30, player(kind))
+
+        /** A vibration of nothing, which has no answer. Only to keep Android from slowing the connection down. */
+        val AWAKE = byteArrayOf(0x10, 0, 0, 1, 0x40, 0x40, 0, 1, 0x40, 0x40)
 
         /** Whether a command makes the controller send full reports, which only the helper understands. */
         fun switchesOn(command: ByteArray) = command.size > 11 && u8(command, 10) == 0x03 && u8(command, 11) == 0x30
