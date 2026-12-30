@@ -243,6 +243,46 @@ TEST(destroyed_textures_are_skipped) {
     CHECK(!s.next(frame, 100));
 }
 
+TEST(menus_are_shown_without_a_game) {
+    Session s;
+    const auto menu = s.create(kWidth, kHeight, VK_FORMAT_R8G8B8A8_SRGB);
+    s.resources->paint(menu.rSharedTextureHandles[0], [](uint32_t, uint32_t) { return Color{50, 60, 70, 255}; });
+    const uint64_t texture = menu.rSharedTextureHandles[0];
+    s.submit(0, {0, 0, 0, 0}, 0, {0, 0, 0, 0});
+    s.submit(texture, kFull, texture, kFull);
+    s.present();
+    ipc::FrameReady frame;
+    CHECK(s.next(frame));
+    check_color("menu", 5, 5, s.pixel(frame.slot, 5, 5), {50, 60, 70, 255}, 0.5);
+    s.submit(0, kFull, 0, kFull);
+    s.present();
+    CHECK(!s.next(frame, 100));
+}
+
+TEST(the_log_tells_why_the_picture_stops) {
+    Session s;
+    const auto set = s.create(kWidth, kHeight, VK_FORMAT_R8G8B8A8_SRGB);
+    for (const uint64_t texture : set.rSharedTextureHandles)
+        s.resources->paint(texture, [](uint32_t, uint32_t) { return Color{1, 2, 3, 255}; });
+    // SteamVR presents 60 times a second until the driver's log says this.
+    const auto until = [&](const char* logged, auto texture) {
+        const uint64_t deadline = now_ns() + 10'000'000'000;
+        for (uint32_t i = 0; now_ns() < deadline; ++i) {
+            if (s.server.logged(logged)) return true;
+            s.submit(texture(i), kFull, texture(i), kFull);
+            s.present();
+            ipc::FrameReady frame;
+            if (s.next(frame, 16)) s.client->send(ipc::FrameDone{frame.slot});
+        }
+        return false;
+    };
+    CHECK(until("Pictures flow", [&](uint32_t i) { return set.rSharedTextureHandles[i % 3]; }));
+    CHECK(until("Picture stands still", [&](uint32_t) { return set.rSharedTextureHandles[0]; }));
+    CHECK(until("names no texture", [](uint32_t) { return uint64_t{0}; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(4500));
+    CHECK(s.server.logged("SteamVR shows nothing"));
+}
+
 TEST(textures_of_others_are_skipped_and_left_alone) {
     Session s;
     vr::SharedTextureHandle_t other = 0;

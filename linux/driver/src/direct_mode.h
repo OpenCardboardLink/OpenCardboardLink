@@ -64,8 +64,17 @@ private:
         std::vector<std::array<Eye, 2>> layers;
         Quat head;
         uint64_t present_ns = 0;
+        std::vector<ipc::Fd> work;  // what to wait for before reading the textures
+        std::vector<int> dma_bufs;  // the same where the kernel cannot tell it; they belong to the slots
+        bool unsynced = false;      // some texture has neither
         bool uses(const Set* set) const;
         bool uses(const Set* set, uint32_t slot) const;
+    };
+    /** What happened to the pictures lately, for the log. */
+    struct Flow {
+        uint64_t start_ns = 0, slowest_wait_ns = 0;
+        uint32_t presents = 0, empty = 0, fresh = 0, sent = 0, dropped = 0;
+        const char* why = nullptr;  // the last drop
     };
     using Sets = std::vector<std::unique_ptr<Set>>;
 
@@ -74,10 +83,12 @@ private:
     bool import(int fd, const SwapTextureSetDesc_t& desc, VkFormat format, SharedImage& out);
     void release(Set& set);
     void destroy(std::unique_lock<std::mutex>& lock, Sets::iterator set);
+    /** Ends a window of time, and logs when the pictures stop, start again or become few. */
+    void report_flow();
 
     void run();
     void process(const Frame& frame, const Gpu& gpu);
-    bool wait_until_written(const Frame& frame, const Gpu& gpu) const;
+    bool wait_until_written(const Frame& frame) const;
     void dropped(const char* why);
     /** Says once for each texture why it cannot be shown. Otherwise the last picture just stays, as if the game hung. */
     void explain(vr::SharedTextureHandle_t handle, const Eye& eye);
@@ -105,6 +116,10 @@ private:
     std::vector<vr::SharedTextureHandle_t> explained_;
     uint32_t created_ = 0;  // sets, for the log
     std::optional<Frame> pending_, active_;
+    Flow flow_;
+    const char* flow_state_ = nullptr;
+    uint32_t flows_logged_ = 0;
+    vr::SharedTextureHandle_t last_shown_ = 0;
     uint64_t last_present_vsync_ = 0;
     uint32_t missed_vsyncs_ = 0;
 

@@ -3,8 +3,9 @@
 SteamVR loads this into its own process. It shows SteamVR the phone as headset and the controllers, and takes the finished
 frames. It does not talk to the phone: that is the PC client's job, which this driver finds by itself.
 
-**State:** shows SteamVR's own picture on a phone with SteamVR 2.19.7 and an AMD Radeon 780M (2026-12-30). Games are not
-confirmed: The Lab stayed on "Waiting" there. Automatic tests use a fake SteamVR and a software GPU.
+**State:** shows SteamVR's own picture on a phone with SteamVR 2.19.7 and an AMD Radeon 780M (2026-12-30). The Lab came
+through for a moment there and then stopped, so games are not confirmed. Automatic tests use a fake SteamVR and a
+software GPU.
 
 ## Build
 

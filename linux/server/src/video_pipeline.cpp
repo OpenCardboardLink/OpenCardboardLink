@@ -60,6 +60,8 @@ void VideoPipeline::set_phone(VideoTarget target) {
         phone_max_kbps_ = 0;
         gate_.reset();
         dropped_total_.reset();
+        last_sent_at_ = 0;
+        encoder_name_.clear();  // the encoder of the phone before
     }
     target_ = std::move(target);
     old = std::exchange(next_, std::nullopt);
@@ -73,6 +75,8 @@ void VideoPipeline::phone_gone() {
     const std::lock_guard lock(mutex_);
     target_.reset();
     streaming_ = false;
+    last_sent_at_ = 0;
+    encoder_name_.clear();
     old = std::exchange(next_, std::nullopt);
     gate_.reset();
     ++session_;
