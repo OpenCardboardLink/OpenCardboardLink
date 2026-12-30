@@ -364,13 +364,31 @@ class MotionTest {
         val neither = Player(JoyConLink(JoyCon.LEFT, leftPad, remote = true), silent = true)
         neither.run(8000)
         assertEquals(11, neither.asked.size)
+        assertEquals("0 answers, 0 simple and 0 full reports", neither.link.received)
         assertNotNull(neither.link.failure)
+    }
+
+    @Test fun survivesLostReplies() {
+        var turn = 0
+        val player = Player(JoyConLink(JoyCon.LEFT, leftPad, remote = true), hears = { turn++ % 5 == 4 })
+        player.motion = shortArrayOf(0, 0, 4096, 0, 0, 0)
+        player.run(25_000)
+        assertTrue(player.link.ready && player.link.remote)
+    }
+
+    @Test fun findsThePadOfARawDevice() {
+        val right = Pad("/dev/input/event8", "Joy-Con_(R)", emptyMap(), -1, -1)
+        val left = Pad("/dev/input/event9", "Joy-Con_(L)", emptyMap(), -1, -1)
+        assertSame(left, padOf(listOf(right, left), JoyCon.LEFT, emptySet())) // Android 6
+        assertSame(right, padOf(listOf(left, right), JoyCon.RIGHT, setOf("/dev/input/event8")))
+        assertNull(padOf(listOf(left, right), JoyCon.RIGHT, setOf("/dev/input/event3")))
+        assertNull(padOf(listOf(left), JoyCon.RIGHT, emptySet()))
     }
 
     @Test fun lightsAreOptional() {
         val player = Player(JoyConLink(JoyCon.RIGHT, leftPad), refuses = 0x30)
         player.motion = shortArrayOf(0, 0, -4096, 0, 0, 0)
-        player.run(3000)
+        player.run(6000)
         assertTrue(player.link.ready)
     }
 

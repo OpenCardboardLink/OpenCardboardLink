@@ -236,7 +236,7 @@ another build.
 | --- | --- | --- |
 | App to helper | `H` | First line. The helper closes a connection that starts with anything else, such as a request from a web page in the VR browser, which has the app's user ID too |
 | App to helper | `Z <0 or 1>` | Joy-Con motion off or on. Off for each new connection |
-| Helper to app | `H <LEFT, RIGHT or PRO> <hex>` | A command for a Joy-Con that the app sends. Up to Android 11 a write to the raw device leaves as SET_REPORT on the control channel, which Joy-Cons may ignore. Without an answer the helper writes it itself |
+| Helper to app | `H <LEFT, RIGHT or PRO> <hex>` | A command for a Joy-Con that the app sends. Up to Android 11 a write to the raw device leaves as SET_REPORT on the control channel, which Joy-Cons may ignore. Without an answer the helper writes it itself. It keeps the raw devices open as long as they exist, as closing one can make Android drop the controller's input |
 | Helper to app | `Z <controller> <yaw> <pitch> <roll>` | Where a Joy-Con points, in radians. Right, up and tilted to the right are positive. Without the angles: its motion ended |
 | | `V <0 or 1>` | VR went out of sight, or came back. Meanwhile new tasks stay on the phone's screen |
 | | `M` | Bring VR to the front |

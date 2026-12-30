@@ -399,6 +399,14 @@ class JoyConLink(private val kind: JoyCon, pad: Pad, remote: Boolean = false) {
     /** Whether the controller sends full reports with motion. */
     val ready get() = full && step == steps.size && failure == null
 
+    private var answers = 0
+    private var simple = 0
+    /** How many full reports have arrived. */
+    var reports = 0
+        private set
+    /** What has arrived so far, for a message about a problem. */
+    val received get() = "$answers answers, $simple simple and $reports full reports"
+
     /** Why there is no motion, or null. After that, stop and send what [end] gives. */
     var failure: String? = null
         private set
@@ -416,7 +424,8 @@ class JoyConLink(private val kind: JoyCon, pad: Pad, remote: Boolean = false) {
         if (waiting) {
             if (now - sentAt < SECOND / 2) return null
             // The app may still be connecting to Android's Bluetooth service.
-            if (tries >= if (remote && !answered) 8 else 3) {
+            // Once it has answered, it listens, but Android 6 may lose replies.
+            if (tries >= if (remote || answered) 8 else 3) {
                 if (!answered && remote) { remote = false; tries = 0 } // Android may have refused
                 else if (!answered) { failure = "the controller does not answer"; return null }
                 else if (step >= SWITCH) { failure = "the controller refused"; return null }
@@ -441,13 +450,18 @@ class JoyConLink(private val kind: JoyCon, pad: Pad, remote: Boolean = false) {
             }
             0x30 -> if (size >= REPORT) {
                 full = true
+                reports++
+                if (waiting && step == steps.size - 1) advance(now) // it did what was asked, and only the reply was lost
                 changed = true
                 buttons.read(bytes, send)
                 if (step == steps.size) move(bytes, now, send)
             }
-            0x3f -> if (full) { // it went back by itself, so the kernel reads the buttons again
-                full = false
-                if (step == steps.size) { step = SWITCH; tries = 0; waiting = false }
+            0x3f -> {
+                simple++
+                if (full) { // it went back by itself, so the kernel reads the buttons again
+                    full = false
+                    if (step == steps.size) { step = SWITCH; tries = 0; waiting = false }
+                }
             }
         }
     }
@@ -460,6 +474,11 @@ class JoyConLink(private val kind: JoyCon, pad: Pad, remote: Boolean = false) {
             if (size < 20 + length || le16(bytes, 15) and 0xffff != asked.address || u8(bytes, 19) != length) return
             calibrate(asked.address, bytes.copyOfRange(20, 20 + length))
         }
+        answers++
+        advance(now)
+    }
+
+    private fun advance(now: Long) {
         answered = true
         waiting = false
         tries = 0
@@ -533,6 +552,11 @@ class JoyConLink(private val kind: JoyCon, pad: Pad, remote: Boolean = false) {
         }
     }
 }
+
+/** The one of [pads] that belongs to a raw device of a [kind], whose input devices are [events] as far as the kernel tells. */
+fun padOf(pads: List<Pad>, kind: JoyCon, events: Set<String>): Pad? = pads.firstOrNull { it.path in events }
+    // Kernels before 3.18, such as Android 6 has, list the input devices of all Bluetooth controllers in one other place.
+    ?: if (events.isEmpty()) pads.firstOrNull { JoyCon.named(it.name?.replace('_', ' ')) == kind } else null
 
 /** A command on its way from the helper to the app, which sends it: "H <controller> <bytes>". */
 object JoyConCommand {

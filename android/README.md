@@ -369,7 +369,8 @@ helper, and on most phones probably root. It is off while a VR app runs. Switch 
 **Joy-Cons on Android 11 and older:** a Joy-Con blinks until it is told which player it is, which Android leaves out. The app
 does that itself, also without the helper: the first light stays on for a left one, the second for a right one. Android 10 and older also save
 Bluetooth power in a way that seems to lose presses. The helper therefore keeps a Joy-Con reporting all the time, also with motion
-switched off. None of this has been tried on a phone.
+switched off. On a Galaxy Note 4 with Android 6 the blinking stops. Motion and the lost presses are still to be confirmed there.
+If something stays wrong, a message says what the helper received from the Joy-Con, and it tries again every 30 seconds.
 
 ## Troubleshooting
 
