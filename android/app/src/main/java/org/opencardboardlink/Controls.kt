@@ -126,7 +126,14 @@ class Pad(val path: String, val name: String?, val ranges: Map<Int, IntRange>, v
         fun parse(getevent: String): List<Pad> = getevent.split("add device").mapNotNull { block ->
             fun id(name: String) = Regex("$name\\s+([0-9a-f]{4})").find(block)?.groupValues?.get(1)?.toInt(16) ?: -1
             val path = Regex("/dev/input/event\\d+").find(block)?.value ?: return@mapNotNull null
-            val name = Regex("name:\\s*\"(.*)\"").find(block)?.groupValues?.get(1) ?: return@mapNotNull null
+            var name = Regex("name:\\s*\"(.*)\"").find(block)?.groupValues?.get(1) ?: return@mapNotNull null
+            // Android may not know the name of a Bluetooth device, and then calls it something else.
+            if ("Joy-Con" !in name && "Pro Controller" !in name && BUTTONS.containsMatchIn(block)) when (JoyCon.of(id("vendor"), id("product"))) {
+                JoyCon.LEFT -> name = "Joy-Con (L)"
+                JoyCon.RIGHT -> name = "Joy-Con (R)"
+                JoyCon.PRO -> name = "Pro Controller"
+                null -> {}
+            }
             val axes = HashMap<Int, IntRange>()
             for (match in AXIS.findAll(block)) {
                 val low = match.groupValues[2].toIntOrNull() ?: continue

@@ -33,7 +33,8 @@ in `linux/` ([guide](linux/README.md)). They talk through OCL Protocol ([docs/PR
   accessibility overlay above everything else Android draws. The helper turns both on while VR is open.
 - First-run setup in VR: root check, controller question, controller layout. It runs with gaze on, and again after
   Settings > Reset settings.
-- Joy-Con motion as a rotation-only laser pointer, through the helper (`Motion.kt`).
+- Joy-Con motion as rotation-only laser pointers, through the helper (`Motion.kt`). Two hands with a ray each and 3D models
+  (`Hands.kt`, `JoyConModel.kt`, `HandScene.kt`), placed by an arm model and not measured. Up to Android 11 the app sends the commands and sets the player lights (`JoyConRadio.kt`).
 - DualSense, Joy-Con and gamepad input, all of which can drive a pointer and move windows; 3DoF tracking with gyroscope prediction, recentering.
 - Lens correction with one strength setting (`Lens.kt`), on by default. Viewer profiles (`Viewer.kt`): Cardboard v1 and v2,
   a Cardboard app's saved file, or a viewer link.
@@ -50,7 +51,7 @@ in `linux/` ([guide](linux/README.md)). They talk through OCL Protocol ([docs/PR
 **Verified on hardware:** only showing an app and pointer taps with a DualSense on a rooted Galaxy Note 4
 (Android 6.0.1), before the current menus. The current menus, app windows, VR apps, popups and notifications, setup, file picker, gaze, browser,
 environment, sound, lens correction, viewer profiles, head tracking prediction, reopening
-windows, battery and heat warnings, ad blocker, theatre, Joy-Con motion, built-in surroundings, browser tabs, quick settings, window sizes and layouts, photos and videos, PC VR, and start with phone have not been run on any device. The phone's PC connection code
+windows, battery and heat warnings, ad blocker, theatre, Joy-Con motion, Joy-Con models, built-in surroundings, browser tabs, quick settings, window sizes and layouts, photos and videos, PC VR, and start with phone have not been run on any device. The phone's PC connection code
 was run against the real Linux client over TCP on one computer. Nothing has been tried with SteamVR.
 
 **Build and test**, from `android/`:
@@ -66,7 +67,7 @@ was run against the real Linux client over TCP on one computer. Nothing has been
 - targetSdk stays 23 (requested by the maintainer). Android 15+ refuses ordinary installation of such apps.
 - Gaze navigation is unimportant (maintainer's call). The existing gaze selection is not a requirement for new features.
 - Menus are drawn with Canvas into textures; Android views are used only inside the browser.
-- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Setup.kt`, `Files.kt`, `Lens.kt`, `Viewer.kt`, `Bookmarks.kt`, `Library.kt`, `Session.kt`, `Status.kt`, `AdBlock.kt`, `Theatre.kt`, `Motion.kt`, `Scenes.kt`, `Tabs.kt`, `Quick.kt`, `Layouts.kt`, `Media.kt`, `Projection.kt`, `Ocl.kt`, `PcTypes.kt`, `PcStream.kt`, `PcLink.kt`, `PcSession.kt`, `PcInput.kt`, `PcPage.kt`, `PcFrames.kt`,
+- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Setup.kt`, `Files.kt`, `Lens.kt`, `Viewer.kt`, `Bookmarks.kt`, `Library.kt`, `Session.kt`, `Status.kt`, `AdBlock.kt`, `Theatre.kt`, `Motion.kt`, `Hands.kt`, `JoyConModel.kt`, `Scenes.kt`, `Tabs.kt`, `Quick.kt`, `Layouts.kt`, `Media.kt`, `Projection.kt`, `Ocl.kt`, `PcTypes.kt`, `PcStream.kt`, `PcLink.kt`, `PcSession.kt`, `PcInput.kt`, `PcPage.kt`, `PcFrames.kt`,
   `Workspace.kt`, `Keyboard.kt`, `Tasks.kt`, `Pointer.kt`, `Tracking.kt`, `DualSense.kt`, `Controls.kt`, `DownloadInfo.kt`, `VrApps.kt`, `Alerts.kt`) with tests.
 - Bundled assets `bg.jpg` and `bg.mp3` are CC0. `adblock.txt` is MIT (Anudeep ND). Only add assets that may be redistributed.
 

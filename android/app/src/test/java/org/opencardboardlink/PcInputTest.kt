@@ -233,6 +233,9 @@ class PcInputTest {
         val to = turn(right.rotation, 0f, 0f, -1f)
         assertArrayEquals(floatArrayOf((sin(0.5) * cos(0.3)).toFloat(), sin(0.3).toFloat(), -(cos(0.5) * cos(0.3)).toFloat()), to, 1e-5f)
         assertEquals(0f, turn(right.rotation, 1f, 0f, 0f)[1], 1e-5f) // level
+        hands.line("Z Joy-Con_(R) 1.0 0.3 0.5") // tilted to the right, and still pointing the same way up
+        assertEquals(sin(0.3).toFloat(), turn(right.rotation, 0f, 0f, -1f)[1], 1e-5f)
+        assertEquals((-sin(0.5) * cos(0.3)).toFloat(), turn(right.rotation, 1f, 0f, 0f)[1], 1e-5f)
         val before = right.rotation.copyOf()
         hands.head(2, floatArrayOf(0f, 0f, 0f, 1f), FloatArray(3))
         assertArrayEquals(before, right.rotation, 0f)

@@ -80,8 +80,8 @@ class VrRenderer(
     @Volatile var menuYaw = 0f
     /** Pointer position in the world, or null when hidden. Replaced, never mutated. */
     @Volatile var pointer: FloatArray? = null
-    /** How far to the right the hand is that a ray comes from to the pointer, in meters, or 0 without a ray. */
-    @Volatile var raySide = 0f
+    /** The Joy-Cons and their rays, the one with the pointer first. Replaced, never mutated. */
+    @Volatile var hands = listOf<HandView>()
     @Volatile var dwell = 0f
     /** The state of the cinema that the browser or a video is shown in, as [Theatre.time]. 0 is the home environment. */
     @Volatile var theatre = 0f
@@ -137,6 +137,7 @@ class VrRenderer(
     // The image each eye is drawn into before lens correction. One is enough: the eyes are drawn in turn.
     private var eyeTexture = 0
     private var eyeBuffer = 0
+    private var eyeDepth = 0 // only for the models of the controllers
     private var eyeWidth = 0
     private var eyeHeight = 0
     @Volatile private var eyeFailed = false // written on the GL thread
@@ -199,7 +200,8 @@ class VrRenderer(
         return Mesh(buffer(data.toFloatArray()), GL_TRIANGLE_FAN, 26)
     }
     private val rayData = FloatArray(20)
-    private val rayMesh = Mesh(buffer(rayData), GL_TRIANGLE_STRIP, 4) // changed every frame
+    private val rayMeshes = List(2) { Mesh(buffer(rayData), GL_TRIANGLE_STRIP, 4) } // changed every frame
+    private val handScene = HandScene()
     // The dwell progress ring, clockwise from the top.
     private val ring = Mesh(buffer((0..48).flatMap { i ->
         val a = i * 2 * PI.toFloat() / 48
@@ -217,7 +219,7 @@ class VrRenderer(
         roomBuffer = 0
         for (slot in listOf(sky, windowSlot, dockSlot, keyboardSlot, popupSlot)) { slot.texture = 0; slot.source = null }
         shownBackdrop = null
-        eyeTexture = 0; eyeBuffer = 0; eyeWidth = 0; eyeHeight = 0; eyeFailed = false
+        eyeTexture = 0; eyeBuffer = 0; eyeDepth = 0; eyeWidth = 0; eyeHeight = 0; eyeFailed = false
         pace.pause()
         browserTexture = externalTexture()
         val browser = SurfaceTexture(browserTexture).apply { setDefaultBufferSize(BROWSER_WIDTH, BROWSER_HEIGHT) }
@@ -225,6 +227,7 @@ class VrRenderer(
         browserReady(Surface(browser))
         media.created(::program)
         pc.created(::program)
+        handScene.created(::program)
         // After a lost context the open windows need new textures too.
         for (panel in panels) { panel.frames?.release(); panel.titleSlot.texture = 0; panel.titleSlot.source = null; attach(panel) }
     }
@@ -322,11 +325,19 @@ class VrRenderer(
             eyeTexture = id[0]
             glGenFramebuffers(1, id, 0)
             eyeBuffer = id[0]
+            glGenRenderbuffers(1, id, 0)
+            eyeDepth = id[0]
         }
         parameters(GL_TEXTURE_2D, eyeTexture)
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, null)
         glBindFramebuffer(GL_FRAMEBUFFER, eyeBuffer)
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, eyeTexture, 0)
+        glBindRenderbuffer(GL_RENDERBUFFER, eyeDepth)
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h)
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, eyeDepth)
+        // Lens correction matters more than the parts of a controller that should be hidden.
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0)
         eyeFailed = glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE
         if (eyeFailed) Log.w("VrRenderer", "No lens correction: the eye image is not supported")
         glBindFramebuffer(GL_FRAMEBUFFER, 0)
@@ -410,7 +421,7 @@ class VrRenderer(
 
         glViewport(0, 0, width, height)
         glClearColor(0f, 0f, 0f, 1f)
-        glClear(GL_COLOR_BUFFER_BIT)
+        glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
         glEnable(GL_BLEND)
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
         val half = width / 2
@@ -431,11 +442,11 @@ class VrRenderer(
         view = current
 
         val spot = if (dotsHidden) null else pointer
-        val side = raySide
-        if (spot != null && side != 0f) {
-            rayStrip(side, barYaw, spot, rayData)
-            rayMesh.data.position(0)
-            rayMesh.data.put(rayData)
+        val held = if (dotsHidden) emptyList() else hands
+        for ((hand, mesh) in held.zip(rayMeshes)) hand.end?.let {
+            rayStrip(hand.tip, it, rayData)
+            mesh.data.position(0)
+            mesh.data.put(rayData)
         }
 
         for (eye in 0..1) {
@@ -454,7 +465,7 @@ class VrRenderer(
             if (strength > 0f) {
                 glBindFramebuffer(GL_FRAMEBUFFER, eyeBuffer)
                 glViewport(0, 0, eyeWidth, eyeHeight)
-                glClear(GL_COLOR_BUFFER_BIT)
+                glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
                 // A black border, which clamping repeats wherever the correction reaches past the image.
                 glViewport(1, 1, eyeWidth - 2, eyeHeight - 2)
             } else glViewport(eye * half, 0, half, height)
@@ -487,17 +498,12 @@ class VrRenderer(
 
             if (card != null) draw(flat, curved(POPUP_SHAPE), placed(vp, popupYaw, popupY), popupSlot.texture)
 
-            if (spot != null && side != 0f) draw(flat, rayMesh, vp, red = 0.45f, green = 0.72f, blue = 1f, alpha = 0.6f)
-            spot?.let { // white dot with a dark rim, turned to face the viewer
-                val model = FloatArray(16)
-                Matrix.setRotateM(model, 0, -Math.toDegrees(atan2(it[0], -it[2]).toDouble()).toFloat(), 0f, 1f, 0f)
-                model[12] = it[0] * 0.98f; model[13] = it[1] * 0.98f; model[14] = it[2] * 0.98f
-                val size = (hypot(it[0], it[2]) / WORKSPACE_RADIUS).coerceAtLeast(1f) // on the far cinema screen
-                Matrix.scaleM(model, 0, size, size, 1f)
-                val mvp = FloatArray(16)
-                Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
-                dots(mvp)
+            for ((hand, mesh) in held.zip(rayMeshes)) hand.end?.let {
+                draw(flat, mesh, vp, red = 0.45f, green = 0.72f, blue = 1f, alpha = if (hand.active) 0.6f else 0.25f)
+                if (!hand.active) draw(flat, dot, facing(vp, it), alpha = 0.4f)
             }
+            spot?.let { dots(facing(vp, it)) } // white dot with a dark rim
+            handScene.draw(vp, held, if (inTheatre) 0.3f + 0.7f * Theatre.lights(scene) else 1f)
             // Fixed straight ahead of the head.
             val model = FloatArray(16)
             Matrix.multiplyMM(model, 0, projection, 0, offset, 0)
@@ -548,6 +554,16 @@ class VrRenderer(
         val model = FloatArray(16)
         Matrix.setRotateM(model, 0, -Math.toDegrees(yaw.toDouble()).toFloat(), 0f, 1f, 0f)
         model[13] = y
+        return FloatArray(16).also { Matrix.multiplyMM(it, 0, vp, 0, model, 0) }
+    }
+
+    /** [vp] for a dot at a place of the world, turned to face the viewer. */
+    private fun facing(vp: FloatArray, at: FloatArray): FloatArray {
+        val model = FloatArray(16)
+        Matrix.setRotateM(model, 0, -Math.toDegrees(atan2(at[0], -at[2]).toDouble()).toFloat(), 0f, 1f, 0f)
+        for (i in 0..2) model[12 + i] = at[i] * 0.98f
+        val size = (hypot(at[0], at[2]) / WORKSPACE_RADIUS).coerceAtLeast(1f) // on the far cinema screen
+        Matrix.scaleM(model, 0, size, size, 1f)
         return FloatArray(16).also { Matrix.multiplyMM(it, 0, vp, 0, model, 0) }
     }
 

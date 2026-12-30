@@ -226,13 +226,16 @@ object Helper {
             refused.retainAll(paths)
             checked.retainAll(paths)
             val wanted = motionOn && vrApp == null
+            // Before Android 11, Bluetooth saves power in a way that loses presses of a Joy-Con that only reports those.
+            // One that reports all the time stays awake. The app ignores its motion if that is off.
+            val raw = (motionOn || Build.VERSION.SDK_INT < 30) && vrApp == null
             val sensors = MotionDevice.parse(info)
             if (wanted) for (sensor in sensors) if (sensor.path !in controllers)
                 open(sensor.path, exclusive = false, counted = false, motion = sensor.name) { MotionReader(sensor)::event }
             for (device in devices) {
                 if (device.hasDriver || device.path in controllers) continue
                 val pad = nintendo.firstOrNull { it.path in device.events } ?: continue
-                if (!wanted || device.path in refused) { if (checked.add(device.path)) simplify(device) }
+                if (!raw || device.path in refused) { if (checked.add(device.path)) simplify(device) }
                 else openRaw(device, pad)
             }
             if (wanted && devices.isEmpty() && sensors.isEmpty()) noMotion("this phone gives no access to it")
@@ -241,7 +244,7 @@ object Helper {
 
     /** Says once that there is no motion. Everything else goes on as without it. */
     private fun noMotion(why: String) {
-        if (toldNoMotion) return
+        if (toldNoMotion || !motionOn) return
         toldNoMotion = true
         report("Pointing by turning the controller is not possible: $why. Buttons and sticks still work")
     }
@@ -286,19 +289,27 @@ object Helper {
         fun wanted() = synchronized(controllers) { controllers[device.path] === controller }
         fun send(line: String) { if (vrApp == null) out?.println(line) }
         controller.reader = Thread {
-            val link = JoyConLink(device.kind, pad)
+            val link = JoyConLink(device.kind, pad, remote = Build.VERSION.SDK_INT <= JoyConRadio.LAST)
+            var told = false
             val poll = pollFor(fd)
             val bytes = ByteArray(RAW_BYTES)
             var problem: String? = null
             try {
                 while (wanted() && link.failure == null) {
-                    link.write(SystemClock.elapsedRealtimeNanos())?.let { Os.write(fd, it, 0, it.size) }
+                    link.write(SystemClock.elapsedRealtimeNanos())?.let {
+                        if (link.remote) out?.println(JoyConCommand.line(device.kind, it)) else Os.write(fd, it, 0, it.size)
+                    }
+                    if (link.ready && !told) {
+                        told = true
+                        send("S ${pad.name.orEmpty().replace('_', ' ')} is ready" + if (motionOn) ": swing it to point" else "")
+                    }
                     if (Os.poll(poll, 50) == 0) continue
                     link.read(bytes, Os.read(fd, bytes, 0, bytes.size), SystemClock.elapsedRealtimeNanos(), ::send)
                 }
                 problem = link.failure
             } catch (e: Exception) { problem = e.message ?: e.toString() }
-            try { restore(fd, link.end()) } catch (e: Exception) { println(e) }
+            if (link.remote) for (command in link.end()) { out?.println(JoyConCommand.line(device.kind, command)); Thread.sleep(60) }
+            else try { restore(fd, link.end()) } catch (e: Exception) { println(e) }
             try { Os.close(fd) } catch (e: ErrnoException) { println(e) }
             send("P 0 0") // what was held cannot be followed any further
             send("U")

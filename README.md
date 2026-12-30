@@ -26,7 +26,7 @@ The Android client has:
 - Photos and videos from the phone: flat, 3D, 180 and 360, with flat videos in the theatre
 - Quick settings: brightness, volume, music buttons and a timer
 - Saved window layouts, and four built-in surroundings
-- A Joy-Con as a laser pointer (rotation only)
+- One or two Joy-Cons as laser pointers with 3D models (rotation only; the place of the hands is a guess)
 - PC VR from the [Linux client](linux/README.md) over USB: picture, head rotation and controllers
 - 3DoF head tracking (rotation only, not position) and recentering
 - Lens correction with an adjustable strength, and viewer profiles

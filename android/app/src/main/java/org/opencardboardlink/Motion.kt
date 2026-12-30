@@ -1,5 +1,6 @@
 package org.opencardboardlink
 
+import java.util.Locale
 import kotlin.math.*
 
 /*
@@ -12,10 +13,21 @@ import kotlin.math.*
  * Controller axes are x to the end with L, R, ZL and ZR, y to the left and z out of the buttons.
  */
 
-enum class JoyCon(private val product: Int) {
-    LEFT(0x2006), RIGHT(0x2007), PRO(0x2009);
+enum class JoyCon(private val product: Int, val title: String) {
+    LEFT(0x2006, "Left Joy-Con"), RIGHT(0x2007, "Right Joy-Con"), PRO(0x2009, "Pro Controller");
 
     companion object {
+        /** The controller with these numbers of a maker and product, or null. */
+        fun of(vendor: Int, product: Int) = values().firstOrNull { vendor == 0x057e && it.product == product }
+
+        /** The controller with this Bluetooth name, or null. */
+        fun named(name: String?): JoyCon? = when (name) {
+            "Joy-Con (L)" -> LEFT
+            "Joy-Con (R)" -> RIGHT
+            "Pro Controller" -> PRO
+            else -> null
+        }
+
         /**
          * The controller that a HID device's uevent file describes, or null if it is none of ours. Only these may be
          * written to. Bluetooth only (bus 5), as they need another greeting over USB.
@@ -49,9 +61,12 @@ class MotionRay(private val name: String) {
     private var speed = 0.0
     private var yaw = 0f
     private var pitch = 0f
+    private var tilt = 0f
+    private var tilting = 0.0 // its speed
     private var smooth = false
     private var sentYaw = Float.NaN
     private var sentPitch = 0f
+    private var sentTilt = 0f
 
     /** Rotation in rad/s and acceleration in g, over the last [seconds]. */
     fun sample(gx: Double, gy: Double, gz: Double, ax: Double, ay: Double, az: Double, seconds: Double) {
@@ -65,6 +80,7 @@ class MotionRay(private val name: String) {
         var ry = if (still) 0.0 else gy - bias[1]
         var rz = if (still) 0.0 else gz - bias[2]
         speed = hypot(ry, rz) // turning around x does not move the ray
+        tilting = speed + abs(rx)
 
         // Gravity slowly corrects which way is up, less so while the hand accelerates. It says nothing about yaw.
         val trust = (1 - abs(pull - 1) / 0.15).coerceAtLeast(0.0) / (1 + speed)
@@ -133,17 +149,22 @@ class MotionRay(private val name: String) {
         val nextPitch = asin(up).toFloat()
         // Pointing straight up or down has no yaw.
         val nextYaw = if (abs(up) > 0.98 && smooth) yaw else -atan2(2 * (x * y + w * z), 1 - 2 * (y * y + z * z)).toFloat()
+        val nextTilt = if (abs(up) > 0.98 && smooth) tilt else atan2(2 * (y * z + w * x), 1 - 2 * (x * x + y * y)).toFloat()
         // As in a "one euro" filter: steady while it is slow, without delay while it is fast.
-        val part = if (smooth) (1 - exp(-2 * PI * (SLOWEST + QUICKER * speed) * pending)).toFloat() else 1f
+        val part = part(speed)
         yaw = wrap(yaw + wrap(nextYaw - yaw) * part)
         pitch += (nextPitch - pitch) * part
+        tilt = wrap(tilt + wrap(nextTilt - tilt) * part(tilting))
         smooth = true
         pending = 0.0
-        if (abs(wrap(yaw - sentYaw)) < 5e-4f && abs(pitch - sentPitch) < 5e-4f) return null
+        if (abs(wrap(yaw - sentYaw)) < 5e-4f && abs(pitch - sentPitch) < 5e-4f && abs(wrap(tilt - sentTilt)) < 5e-3f) return null
         sentYaw = yaw
         sentPitch = pitch
-        return "Z $name ${step(yaw)} ${step(pitch)}"
+        sentTilt = tilt
+        return "Z $name ${step(yaw)} ${step(pitch)} ${step(tilt)}"
     }
+
+    private fun part(speed: Double) = if (smooth) (1 - exp(-2 * PI * (SLOWEST + QUICKER * speed) * pending)).toFloat() else 1f
 
     private fun step(angle: Float) = Math.round(angle * 10000) / 10000f
 
@@ -347,11 +368,16 @@ class ReportPace {
  * Talks to a controller through its raw HID device: reads its calibration, switches its motion sensors and full reports
  * on, and turns those into lines for the app. Until full reports arrive the kernel reads the buttons, afterwards this
  * does. Times are in nanoseconds of a monotonic clock. Not thread safe.
+ *
+ * [remote] is whether to try [JoyConRadio] first.
  */
-class JoyConLink(private val kind: JoyCon, pad: Pad) {
+class JoyConLink(private val kind: JoyCon, pad: Pad, remote: Boolean = false) {
     /** [address] is what to read from flash memory, or 0. */
     private class Step(val command: Int, val address: Int, vararg val data: Int)
 
+    // Reading comes first: a controller that does not answer is left as it is.
+    private val steps = listOf(flash(MOTION, 24), flash(MOTION_CUSTOM, 26), flash(STICKS, 18), flash(STICKS_CUSTOM, 22),
+        Step(0x30, 0, player(kind)), Step(0x40, 0, 1), Step(0x03, 0, 0x30)) // lights, motion sensors on, full reports
     private val buttons = JoyConButtons(kind, pad)
     private val ray = MotionRay(pad.name.orEmpty())
     private val pace = ReportPace()
@@ -367,6 +393,12 @@ class JoyConLink(private val kind: JoyCon, pad: Pad) {
     private var restarts = 0
     private var counter = 0
 
+    /** Whether commands go through the app and Android, and not to the raw device. */
+    var remote = remote
+        private set
+    /** Whether the controller sends full reports with motion. */
+    val ready get() = full && step == steps.size && failure == null
+
     /** Why there is no motion, or null. After that, stop and send what [end] gives. */
     var failure: String? = null
         private set
@@ -374,7 +406,7 @@ class JoyConLink(private val kind: JoyCon, pad: Pad) {
     /** What to write now, or null. Call this at least every 50 ms. */
     fun write(now: Long): ByteArray? {
         if (failure != null) return null
-        if (step == STEPS.size) {
+        if (step == steps.size) {
             if (now - movedAt < 2 * SECOND) return null
             if (restarts++ == 2) { failure = "the controller sends none"; return null }
             step = SWITCH
@@ -383,14 +415,15 @@ class JoyConLink(private val kind: JoyCon, pad: Pad) {
         }
         if (waiting) {
             if (now - sentAt < SECOND / 2) return null
-            if (tries == 3) {
-                if (!answered) { failure = "the controller does not answer"; return null }
-                if (step >= SWITCH) { failure = "the controller refused"; return null }
-                step++ // the usual calibration will do
-                tries = 0
+            // The app may still be connecting to Android's Bluetooth service.
+            if (tries >= if (remote && !answered) 8 else 3) {
+                if (!answered && remote) { remote = false; tries = 0 } // Android may have refused
+                else if (!answered) { failure = "the controller does not answer"; return null }
+                else if (step >= SWITCH) { failure = "the controller refused"; return null }
+                else { step++; tries = 0 } // the usual calibration will do
             }
         } else if (sentAt != 0L && now - sentAt < SECOND / 20) return null // it cannot take them any faster
-        val next = STEPS[step]
+        val next = steps[step]
         tries++
         sentAt = now
         waiting = true
@@ -410,17 +443,17 @@ class JoyConLink(private val kind: JoyCon, pad: Pad) {
                 full = true
                 changed = true
                 buttons.read(bytes, send)
-                if (step == STEPS.size) move(bytes, now, send)
+                if (step == steps.size) move(bytes, now, send)
             }
             0x3f -> if (full) { // it went back by itself, so the kernel reads the buttons again
                 full = false
-                if (step == STEPS.size) { step = SWITCH; tries = 0; waiting = false }
+                if (step == steps.size) { step = SWITCH; tries = 0; waiting = false }
             }
         }
     }
 
     private fun reply(bytes: ByteArray, size: Int, now: Long) {
-        val asked = STEPS.getOrNull(step) ?: return
+        val asked = steps.getOrNull(step) ?: return
         if (!waiting || u8(bytes, 13) and 0x80 == 0 || u8(bytes, 14) != asked.command) return
         if (asked.address != 0) {
             val length = asked.data[4]
@@ -476,10 +509,16 @@ class JoyConLink(private val kind: JoyCon, pad: Pad) {
         private const val STICKS_CUSTOM = 0x8010
 
         private fun flash(address: Int, size: Int) = Step(0x10, address, address and 0xff, address shr 8, 0, 0, size)
-        // Reading comes first: a controller that does not answer is left as it is.
-        private val STEPS = listOf(flash(MOTION, 24), flash(MOTION_CUSTOM, 26), flash(STICKS, 18), flash(STICKS_CUSTOM, 22),
-            Step(0x40, 0, 1), Step(0x03, 0, 0x30)) // motion sensors on, full reports
-        private const val SWITCH = 4 // the first step that changes something
+        private const val SWITCH = 5 // the first step that matters to the kernel and the battery
+
+        /** The light that stays on: the first, or the second for a right Joy-Con. */
+        private fun player(kind: JoyCon) = if (kind == JoyCon.RIGHT) 2 else 1
+
+        /** Ends the blinking with which a controller waits to be told its player's number. */
+        fun lights(kind: JoyCon) = command(0xd, 0x30, player(kind))
+
+        /** Whether a command makes the controller send full reports, which only the helper understands. */
+        fun switchesOn(command: ByteArray) = command.size > 11 && u8(command, 10) == 0x03 && u8(command, 11) == 0x30
 
         /** Simple reports, which the generic driver understands, and motion sensors off. */
         val RESTORE = listOf(command(0xe, 0x03, 0x3f), command(0xf, 0x40, 0))
@@ -495,15 +534,44 @@ class JoyConLink(private val kind: JoyCon, pad: Pad) {
     }
 }
 
+/** A command on its way from the helper to the app, which sends it: "H <controller> <bytes>". */
+object JoyConCommand {
+    private const val LONGEST = 64 // bytes
+
+    fun hex(bytes: ByteArray) = bytes.joinToString("") { String.format(Locale.ROOT, "%02X", it) }
+
+    fun line(kind: JoyCon, bytes: ByteArray) = "H ${kind.name} ${hex(bytes)}"
+
+    fun parse(line: String): Pair<JoyCon, ByteArray>? {
+        val parts = line.split(" ")
+        val kind = JoyCon.values().firstOrNull { it.name == parts.getOrNull(1) } ?: return null
+        val text = parts.getOrNull(2) ?: return null
+        if (parts.size != 3 || text.isEmpty() || text.length % 2 != 0 || text.length > 2 * LONGEST ||
+            text.any { it !in '0'..'9' && it !in 'A'..'F' }) return null
+        return kind to ByteArray(text.length / 2) { text.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+    }
+}
+
+/** When to set the lights of a controller that has connected. Nothing tells whether it listened, so this repeats a few times. */
+class PlayerLights {
+    private var checks = 0
+
+    /** Call once a second. */
+    fun due() = checks < 10 && ++checks in TIMES
+
+    private companion object { val TIMES = setOf(1, 3, 9) }
+}
+
 /**
  * Aims with the rays of one or two controllers. A ray counts from a deliberate swing until [dismiss] or a few seconds
  * without movement, so that a controller on a table, or in a hand that uses the stick, does nothing. Left and right
  * drift slowly, as nothing measures them: [recenter] makes a ray point where the user looks. Main thread only.
  */
 class Beam {
-    private class Hand(val left: Boolean) {
+    private class Hand(val name: String, val left: Boolean) {
         var yaw = 0f
         var pitch = 0f
+        var roll = 0f
         var offset = 0f // from the controller's yaw to the scene's
         var used = false
         var fromYaw = 0f // where a possible swing began
@@ -527,8 +595,6 @@ class Beam {
     /** Where it points, as for the pointer among the windows: yaw in radians and height on the workspace, in meters. */
     val yaw get() = if (steady) touchYaw else handYaw
     val height get() = if (steady) touchHeight else handHeight
-    /** Whether it comes from the left hand. */
-    val left get() = active?.left == true
     private val handYaw get() = active?.let { wrap(it.yaw + it.offset) } ?: 0f
     private val handHeight get() = active?.let { tan(it.pitch.coerceIn(-1.2f, 1.2f)) * WORKSPACE_RADIUS } ?: 0f
 
@@ -543,21 +609,43 @@ class Beam {
         }
         val yaw = parts[2].toFloatOrNull()?.takeIf { abs(it) <= 4 } ?: return false
         val pitch = parts.getOrNull(3)?.toFloatOrNull()?.takeIf { abs(it) <= 2 } ?: return false
-        val hand = hands.getOrPut(name) { Hand("(L)" in name || "Left" in name).also { it.fromYaw = yaw; it.fromPitch = pitch; it.since = now } }
+        val hand = hands.getOrPut(name) {
+            // Until it is swung, assume that it points where the user looks.
+            Hand(name, "(L)" in name || "Left" in name).also { it.fromYaw = yaw; it.fromPitch = pitch; it.since = now; it.offset = wrap(look - yaw) }
+        }
+        val slept = !awake(hand, now)
         hand.yaw = yaw
         hand.pitch = pitch
+        hand.roll = parts.getOrNull(4)?.toFloatOrNull()?.takeIf { abs(it) <= 4 } ?: 0f // an older helper sends none
         if (away(hand, hand.movedYaw, hand.movedPitch) > 0.01f) { hand.movedAt = now; hand.movedYaw = yaw; hand.movedPitch = pitch }
         val swung = away(hand, hand.fromYaw, hand.fromPitch) > SWING
         if (swung || now - hand.since > SWING_MILLIS) { hand.fromYaw = yaw; hand.fromPitch = pitch; hand.since = now }
         val busy = active?.let { it !== hand && now - it.movedAt < 1000 } == true // the other hand is pointing
-        if (swung && hand !== active && now >= quietUntil && !busy) {
-            // The first time, and when it has drifted far off, assume that it points where the user looks.
-            if (!hand.used || abs(wrap(yaw + hand.offset - look)) > 1.2f) hand.offset = wrap(look - yaw)
+        if (swung && now >= quietUntil) {
+            // The first time, and when it has drifted far off unseen, assume that it points where the user looks.
+            if (!hand.used || (slept || active == null) && abs(wrap(yaw + hand.offset - look)) > 1.2f) hand.offset = wrap(look - yaw)
             hand.used = true
-            active = hand
+            if (!busy) active = hand
         }
         return hand === active
     }
+
+    private fun awake(hand: Hand, now: Long) = hand.used && now - hand.movedAt < REST_MILLIS
+
+    /** A button of a controller was pressed: if its ray is shown, the pointer goes there. Returns whether it changed hands. */
+    fun take(name: String, now: Long): Boolean {
+        val hand = hands[name] ?: return false
+        if (active == null || hand === active || !awake(hand, now)) return false
+        hand.movedAt = now
+        active = hand
+        steady = false
+        return true
+    }
+
+    /** The controllers to draw, the active one first. Those that have not been moved for a while are left out. */
+    fun rays(now: Long): List<HandRay> = hands.values.filter { it.movedAt != 0L && now - it.movedAt < GONE_MILLIS }
+        .sortedByDescending { it === active }
+        .map { HandRay(it.name, it.left, wrap(it.yaw + it.offset), it.pitch, it.roll, it === active, active != null && awake(it, now)) }
 
     private fun away(hand: Hand, yaw: Float, pitch: Float) = hypot(wrap(hand.yaw - yaw) * cos(hand.pitch), hand.pitch - pitch)
 
@@ -575,15 +663,15 @@ class Beam {
     }
 
     /**
-     * Call once per frame. Returns true when the ray goes, because the controller was put down. While [busy], as with
-     * something held, it stays.
+     * Call once per frame. When the controller was put down, the other one takes over. Returns true if there is none, so
+     * that the ray goes. While [busy], as with something held, it stays.
      */
     fun update(now: Long, busy: Boolean = false): Boolean {
         val hand = active ?: return false
         if (busy) hand.movedAt = now
         if (now - hand.movedAt < REST_MILLIS) return false
-        active = null
-        return true
+        active = hands.values.firstOrNull { awake(it, now) }
+        return active == null
     }
 
     /** The user went on with the stick or D-pad. */
@@ -603,36 +691,7 @@ class Beam {
         const val SWING = 0.4f // radians, about 23 degrees
         const val SWING_MILLIS = 600L
         const val REST_MILLIS = 6000L
+        const val GONE_MILLIS = 30_000L
         const val SHAKE = 0.07f // meters on the workspace, about 1.6 degrees
     }
 }
-
-/**
- * The visible ray as a thin strip of 4 vertices (x, y, z, u, v), into [out]. Nothing tells where the controller is, so it
- * begins at a likely place for a hand: [side] meters to the right, for a viewer who faces the yaw [facing]. It ends at [to].
- */
-fun rayStrip(side: Float, facing: Float, to: FloatArray, out: FloatArray) {
-    val x = side * cos(facing) + HAND_AHEAD * sin(facing)
-    val z = side * sin(facing) - HAND_AHEAD * cos(facing)
-    val dx = to[0] - x
-    val dy = to[1] - HAND_Y
-    val dz = to[2] - z
-    // Across both the ray and the line of sight, so that its flat side is seen.
-    val ax = dy * z - dz * HAND_Y
-    val ay = dz * x - dx * z
-    val az = dx * HAND_Y - dy * x
-    val length = sqrt(ax * ax + ay * ay + az * az).coerceAtLeast(1e-6f)
-    val far = sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2])
-    for (i in 0..3) {
-        val end = i >= 2
-        val half = (if (i % 2 == 0) 1 else -1) * (if (end) far * 0.001f else 0.003f) / length
-        out[i * 5] = (if (end) to[0] else x) + ax * half
-        out[i * 5 + 1] = (if (end) to[1] else HAND_Y) + ay * half
-        out[i * 5 + 2] = (if (end) to[2] else z) + az * half
-        out[i * 5 + 3] = 0f
-        out[i * 5 + 4] = 0f
-    }
-}
-
-private const val HAND_Y = -0.35f // meters from the eyes
-private const val HAND_AHEAD = 0.3f

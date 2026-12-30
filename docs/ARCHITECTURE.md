@@ -54,7 +54,10 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `Bookmarks.kt` | Bookmarks and history lists, their limits and file format, and which web addresses are this phone itself |
 | `AdBlock.kt` | Ad and tracker list, and what a page may load |
 | `Theatre.kt` | Cinema for full-screen web video: scene change, bottom bar and dots, room geometry |
-| `Motion.kt` | Joy-Con motion: reading reports, calibration, fusion, the pointing (`Beam`) and the drawn ray (`rayStrip`). `MainActivity.followBeam` places the pointer once per frame while `Beam.on` |
+| `Motion.kt` | Joy-Con motion: reading reports, calibration, fusion, and the pointing of all Joy-Cons (`Beam`). `MainActivity.followBeam` places the pointer once per frame while `Beam.on` |
+| `JoyConRadio.kt` | Commands to Joy-Cons through Android's hidden `sendData`, up to Android 11, and their player lights |
+| `Hands.kt` | Where the hands are drawn: an assumed arm (`Arms`, like `linux/joycon/src/arms.cpp`), the turn of the models and the rays |
+| `JoyConModel.kt`, `HandScene.kt` | The shape of the Joy-Con models, and drawing them with the only depth buffer in use |
 | `Downloads.kt` | Saves browser files with Android's DownloadManager, and shows finished ones with Android's own views. Redirects of downloads with cookies are followed in the app first, as DownloadManager would send the cookies to every site on the way |
 | `DownloadInfo.kt` | Download file names and status text |
 | `Helper.kt` | Privileged process |
@@ -233,7 +236,8 @@ another build.
 | --- | --- | --- |
 | App to helper | `H` | First line. The helper closes a connection that starts with anything else, such as a request from a web page in the VR browser, which has the app's user ID too |
 | App to helper | `Z <0 or 1>` | Joy-Con motion off or on. Off for each new connection |
-| Helper to app | `Z <controller> <yaw> <pitch>` | Where a Joy-Con points, in radians, right and up positive. Without the angles: its motion ended |
+| Helper to app | `H <LEFT, RIGHT or PRO> <hex>` | A command for a Joy-Con that the app sends. Up to Android 11 a write to the raw device leaves as SET_REPORT on the control channel, which Joy-Cons may ignore. Without an answer the helper writes it itself |
+| Helper to app | `Z <controller> <yaw> <pitch> <roll>` | Where a Joy-Con points, in radians. Right, up and tilted to the right are positive. Without the angles: its motion ended |
 | | `V <0 or 1>` | VR went out of sight, or came back. Meanwhile new tasks stay on the phone's screen |
 | | `M` | Bring VR to the front |
 | | `L <display> <component>` | Launch an app |
