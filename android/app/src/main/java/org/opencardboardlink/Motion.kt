@@ -1,0 +1,638 @@
+package org.opencardboardlink
+
+import kotlin.math.*
+
+/*
+ * Pointing with a Joy-Con or Pro Controller. Rotation only: a gyroscope and gravity give no position. The helper reads
+ * the controller and sends rays, and the app aims with them ([Beam]). No Android dependencies, so it is unit tested.
+ *
+ * What the controllers send and accept is described by dekuNukem's Nintendo_Switch_Reverse_Engineering notes, and was
+ * compared with Linux's hid-nintendo and SDL.
+ *
+ * Controller axes are x to the end with L, R, ZL and ZR, y to the left and z out of the buttons.
+ */
+
+enum class JoyCon(private val product: Int) {
+    LEFT(0x2006), RIGHT(0x2007), PRO(0x2009);
+
+    companion object {
+        /**
+         * The controller that a HID device's uevent file describes, or null if it is none of ours. Only these may be
+         * written to. Bluetooth only (bus 5), as they need another greeting over USB.
+         */
+        fun of(uevent: String): JoyCon? {
+            val id = Regex("^HID_ID=0005:0000057E:0000([0-9A-F]{4})$", setOf(RegexOption.MULTILINE, RegexOption.IGNORE_CASE))
+                .find(uevent)?.groupValues?.get(1)?.toInt(16)
+            return values().firstOrNull { it.product == id }
+        }
+
+        /** Whether the kernel's own driver has the device. It reads motion itself and must not be disturbed. */
+        fun hasDriver(uevent: String) = Regex("^DRIVER=.*nintendo", RegexOption.MULTILINE).containsMatchIn(uevent)
+    }
+}
+
+/** Turns samples of one controller into the line "Z name yaw pitch": radians, right and up are positive. Not thread safe. */
+class MotionRay(private val name: String) {
+    private var w = 1.0 // the rotation from controller axes to a world with z up
+    private var x = 0.0
+    private var y = 0.0
+    private var z = 0.0
+    private var ready = false
+    private var age = 0.0
+
+    private val mean = DoubleArray(3)
+    private val spread = DoubleArray(3)
+    private val bias = DoubleArray(3) // what the gyroscope reports at rest
+    private var calm = 0.0 // seconds without movement
+
+    private var pending = 0.0 // seconds since the last smoothing
+    private var speed = 0.0
+    private var yaw = 0f
+    private var pitch = 0f
+    private var smooth = false
+    private var sentYaw = Float.NaN
+    private var sentPitch = 0f
+
+    /** Rotation in rad/s and acceleration in g, over the last [seconds]. */
+    fun sample(gx: Double, gy: Double, gz: Double, ax: Double, ay: Double, az: Double, seconds: Double) {
+        if (seconds <= 0 || seconds > 0.2) return // nothing is known about a longer gap
+        val pull = sqrt(ax * ax + ay * ay + az * az)
+        if (!ready) { if (pull > 0.5) level(ax / pull, ay / pull, az / pull); return }
+        age += seconds
+        pending += seconds
+        val still = rest(gx, gy, gz, pull, seconds)
+        var rx = if (still) 0.0 else gx - bias[0]
+        var ry = if (still) 0.0 else gy - bias[1]
+        var rz = if (still) 0.0 else gz - bias[2]
+        speed = hypot(ry, rz) // turning around x does not move the ray
+
+        // Gravity slowly corrects which way is up, less so while the hand accelerates. It says nothing about yaw.
+        val trust = (1 - abs(pull - 1) / 0.15).coerceAtLeast(0.0) / (1 + speed)
+        if (trust > 0) {
+            val gain = trust * (if (age < 1) 5.0 else 0.7) / pull
+            val ux = 2 * (x * z - w * y)
+            val uy = 2 * (y * z + w * x)
+            val uz = 1 - 2 * (x * x + y * y)
+            rx += (ay * uz - az * uy) * gain
+            ry += (az * ux - ax * uz) * gain
+            rz += (ax * uy - ay * ux) * gain
+        }
+        turn(rx, ry, rz, seconds)
+    }
+
+    private fun level(ax: Double, ay: Double, az: Double) {
+        if (az > -0.99) { w = 1 + az; x = ay; y = -ax; z = 0.0 } else { w = 0.0; x = 1.0; y = 0.0; z = 0.0 }
+        normalize()
+        ready = true
+    }
+
+    private fun turn(rx: Double, ry: Double, rz: Double, seconds: Double) {
+        val rate = sqrt(rx * rx + ry * ry + rz * rz)
+        if (rate < 1e-9) return
+        val half = rate * seconds / 2
+        val s = sin(half) / rate
+        val c = cos(half)
+        val a = rx * s
+        val b = ry * s
+        val d = rz * s
+        val nw = w * c - x * a - y * b - z * d
+        val nx = w * a + x * c + y * d - z * b
+        val ny = w * b - x * d + y * c + z * a
+        val nz = w * d + x * b - y * a + z * c
+        w = nw; x = nx; y = ny; z = nz
+        normalize()
+    }
+
+    private fun normalize() {
+        val length = sqrt(w * w + x * x + y * y + z * z)
+        w /= length; x /= length; y /= length; z /= length
+    }
+
+    /** Whether the controller lies still. Then the gyroscope's error is what it reports, and is learned. */
+    private fun rest(gx: Double, gy: Double, gz: Double, pull: Double, seconds: Double): Boolean {
+        val part = 1 - exp(-seconds / 0.3)
+        var steady = abs(pull - 1) < 0.1
+        for (i in 0..2) {
+            val rate = if (i == 0) gx else if (i == 1) gy else gz
+            val off = rate - mean[i]
+            mean[i] += off * part
+            spread[i] += (off * off - spread[i]) * part
+            if (spread[i] > STEADY * STEADY || abs(off) > 4 * STEADY || abs(mean[i]) > MAX_BIAS) steady = false
+        }
+        calm = if (steady) calm + seconds else 0.0
+        if (calm < 1) return false
+        val learned = 1 - exp(-seconds)
+        for (i in 0..2) bias[i] += (mean[i] - bias[i]) * learned
+        return true
+    }
+
+    /** The line to send, or null if the ray has not moved or the last one was sent just now. */
+    fun line(): String? {
+        if (!ready || pending < INTERVAL) return null
+        val up = (2 * (x * z - w * y)).coerceIn(-1.0, 1.0)
+        val nextPitch = asin(up).toFloat()
+        // Pointing straight up or down has no yaw.
+        val nextYaw = if (abs(up) > 0.98 && smooth) yaw else -atan2(2 * (x * y + w * z), 1 - 2 * (y * y + z * z)).toFloat()
+        // As in a "one euro" filter: steady while it is slow, without delay while it is fast.
+        val part = if (smooth) (1 - exp(-2 * PI * (SLOWEST + QUICKER * speed) * pending)).toFloat() else 1f
+        yaw = wrap(yaw + wrap(nextYaw - yaw) * part)
+        pitch += (nextPitch - pitch) * part
+        smooth = true
+        pending = 0.0
+        if (abs(wrap(yaw - sentYaw)) < 5e-4f && abs(pitch - sentPitch) < 5e-4f) return null
+        sentYaw = yaw
+        sentPitch = pitch
+        return "Z $name ${step(yaw)} ${step(pitch)}"
+    }
+
+    private fun step(angle: Float) = Math.round(angle * 10000) / 10000f
+
+    private companion object {
+        const val STEADY = 0.01 // rad/s, about half a degree per second
+        const val MAX_BIAS = 0.09 // rad/s: more than that is slow movement
+        const val INTERVAL = 0.012 // seconds: every report of a Joy-Con, every second one of a Pro Controller
+        const val SLOWEST = 1.5 // Hz
+        const val QUICKER = 8.0 // Hz per rad/s
+    }
+}
+
+/** The motion sensors of a Nintendo controller, as an input device of the kernel's hid-nintendo driver. */
+class MotionDevice(val path: String, val name: String, val perDegree: Double, val perG: Double) {
+    companion object {
+        /** Those in `getevent -pil` output. */
+        fun parse(getevent: String): List<MotionDevice> = getevent.split("add device").mapNotNull { block ->
+            val path = Regex("/dev/input/event\\d+").find(block)?.value ?: return@mapNotNull null
+            val name = Regex("name:\\s*\"(.*?)\\s*\\(?IMU\\)?\"").find(block)?.groupValues?.get(1) ?: return@mapNotNull null
+            if (!Regex("vendor\\s+057e").containsMatchIn(block)) return@mapNotNull null
+            fun resolution(axis: String) =
+                Regex("\\b$axis\\s*:.*resolution (\\d+)").find(block)?.groupValues?.get(1)?.toDoubleOrNull()?.takeIf { it > 0 }
+            MotionDevice(path, name.replace(' ', '_'), resolution("ABS_RX") ?: 14247.0, resolution("ABS_X") ?: 4096.0)
+        }
+    }
+}
+
+/** Reads the evdev events of a [MotionDevice]. The driver has calibrated them and turned the axes. Not thread safe. */
+class MotionReader(private val device: MotionDevice) {
+    private val ray = MotionRay(device.name)
+    private val values = IntArray(6) // acceleration, then rotation
+    private var stamp = 0
+    private var last = 0
+    private var stamped = false
+    private var started = false
+
+    fun event(type: Int, code: Int, value: Int): String? {
+        if (type == 3 && code in 0..5) values[code] = value
+        else if (type == 4 && code == 5) { stamp = value; stamped = true } // MSC_TIMESTAMP, in microseconds
+        else if (type == 0 && code == 0) {
+            // The difference is right when the counter wraps around, too.
+            val seconds = if (!stamped) 0.005 else if (started) (stamp - last) / 1e6 else 0.0
+            last = stamp
+            started = true
+            val spin = Math.toRadians(1 / device.perDegree)
+            ray.sample(values[3] * spin, values[4] * spin, values[5] * spin,
+                values[0] / device.perG, values[1] / device.perG, values[2] / device.perG, seconds)
+            return ray.line()
+        }
+        return null
+    }
+}
+
+/** Zero point and scale of a controller's motion sensors, from its flash memory. */
+class MotionCalibration private constructor(private val block: ByteArray?) {
+    // Four groups of three numbers: acceleration zero and scale, rotation zero and scale.
+    private fun number(group: Int, axis: Int) = le16(block!!, (group * 3 + axis) * 2)
+    val gyroZero = IntArray(3) { if (block == null) 0 else number(2, it) }
+    /** rad/s and g per step. */
+    val gyroScale = DoubleArray(3) { Math.toRadians(936.0 / if (block == null) 13371 else number(3, it) - number(2, it)) }
+    val pullScale = DoubleArray(3) { 4.0 / if (block == null) 16384 else number(1, it) - number(0, it) }
+
+    companion object {
+        val DEFAULT = MotionCalibration(null)
+
+        /** Null if the 24 bytes at [from] make no sense, as in erased memory. */
+        fun parse(bytes: ByteArray, from: Int): MotionCalibration? {
+            if (bytes.size < from + 24) return null
+            fun number(group: Int, axis: Int) = le16(bytes, from + (group * 3 + axis) * 2)
+            for (axis in 0..2) {
+                if (number(1, axis) - number(0, axis) !in 12000..21000 || abs(number(2, axis)) > 1500 ||
+                    number(3, axis) - number(2, axis) !in 10000..17000) return null
+            }
+            return MotionCalibration(bytes.copyOfRange(from, from + 24))
+        }
+    }
+}
+
+/** Middle and reach of an analog stick, from the controller's flash memory. */
+class StickCalibration(private val x: IntArray, private val y: IntArray) { // each lowest, middle and highest
+    fun horizontal(raw: Int) = position(raw, x)
+    fun vertical(raw: Int) = position(raw, y)
+
+    private fun position(raw: Int, axis: IntArray): Float {
+        val reach = if (raw > axis[1]) axis[2] - axis[1] else axis[1] - axis[0]
+        return ((raw - axis[1]).toFloat() / reach).coerceIn(-1f, 1f)
+    }
+
+    companion object {
+        val DEFAULT = StickCalibration(intArrayOf(500, 2000, 3500), intArrayOf(500, 2000, 3500))
+
+        /** Null if the 9 bytes at [from] make no sense. The two sticks order them differently. */
+        fun parse(bytes: ByteArray, from: Int, right: Boolean): StickCalibration? {
+            if (bytes.size < from + 9) return null
+            val middle = if (right) from else from + 3
+            val below = if (right) from + 3 else from + 6
+            val above = if (right) from + 6 else from
+            fun axis(read: (ByteArray, Int) -> Int): IntArray? {
+                val at = read(bytes, middle)
+                val low = at - read(bytes, below)
+                val high = at + read(bytes, above)
+                return intArrayOf(low, at, high).takeIf { at in 1000..3100 && at - low in 300..2500 && high - at in 300..2500 }
+            }
+            return StickCalibration(axis(::low12) ?: return null, axis(::high12) ?: return null)
+        }
+    }
+}
+
+private fun u8(bytes: ByteArray, at: Int) = bytes[at].toInt() and 0xff
+private fun le16(bytes: ByteArray, at: Int) = (u8(bytes, at) or (u8(bytes, at + 1) shl 8)).toShort().toInt()
+/** The two 12-bit numbers in three bytes. */
+private fun low12(bytes: ByteArray, at: Int) = u8(bytes, at) or ((u8(bytes, at + 1) and 0xf) shl 8)
+private fun high12(bytes: ByteArray, at: Int) = (u8(bytes, at + 1) shr 4) or (u8(bytes, at + 2) shl 4)
+
+/**
+ * Turns the buttons and sticks of a full report into the evdev events that the generic driver makes of a simple one, as
+ * it makes none of full reports. So a layout works with and without motion. In simple reports a Joy-Con's buttons
+ * and stick are meant for holding it sideways.
+ */
+class JoyConButtons(private val kind: JoyCon, private val pad: Pad) {
+    private val reader = PadReader(pad)
+    private var before = 0
+    private var started = false
+    private var hatX = 0
+    private var hatY = 0
+    var left = StickCalibration.DEFAULT
+    var right = StickCalibration.DEFAULT
+
+    /** [bytes] must have the first 12 of a full report. What is held in the first report is noted, but not sent. */
+    fun read(bytes: ByteArray, send: (String) -> Unit) {
+        val quiet = !started
+        started = true
+        fun event(type: Int, code: Int, value: Int) { reader.event(type, code, value)?.let { if (!quiet) send(it) } }
+        val now = u8(bytes, 3) or (u8(bytes, 4) shl 8) or (u8(bytes, 5) shl 16)
+        val changed = now xor before
+        before = now
+        if (changed != 0) for ((bit, code) in BUTTONS.getValue(kind)) if (changed and bit != 0) event(1, code, if (now and bit != 0) 1 else 0)
+        if (kind == JoyCon.PRO) {
+            event(3, 16, (if (now and 0x040000 != 0) 1 else 0) - (if (now and 0x080000 != 0) 1 else 0))
+            event(3, 17, (if (now and 0x010000 != 0) 1 else 0) - (if (now and 0x020000 != 0) 1 else 0))
+            fun axis(code: Int, position: Float) {
+                val range = pad.ranges[code] ?: return
+                event(3, code, (range.first + (position + 1) / 2 * (range.last - range.first)).roundToInt())
+            }
+            axis(0, left.horizontal(low12(bytes, 6)))
+            axis(1, -left.vertical(high12(bytes, 6)))
+            axis(3, right.horizontal(low12(bytes, 9)))
+            axis(4, -right.vertical(high12(bytes, 9)))
+            return
+        }
+        val at = if (kind == JoyCon.LEFT) 6 else 9
+        val stick = if (kind == JoyCon.LEFT) left else right
+        val turned = if (kind == JoyCon.LEFT) -1 else 1 // the way it is held sideways
+        hatX = DualSense.stick(hatX, turned * stick.vertical(high12(bytes, at)))
+        hatY = DualSense.stick(hatY, turned * stick.horizontal(low12(bytes, at)))
+        event(3, 16, hatX)
+        event(3, 17, hatY)
+    }
+
+    private companion object {
+        // Bits of bytes 3 (right half), 4 (shared) and 5 (left half), and the generic driver's codes.
+        val BUTTONS = mapOf(
+            JoyCon.LEFT to listOf(0x080000 to 304, 0x010000 to 305, 0x020000 to 306, 0x040000 to 307, // left, down, up, right
+                0x200000 to 308, 0x100000 to 309, 0x000100 to 312, 0x000800 to 314, 0x002000 to 317, // SL, SR, -, stick, Capture
+                0x400000 to 318, 0x800000 to 319), // L, ZL
+            JoyCon.RIGHT to listOf(0x000008 to 304, 0x000002 to 305, 0x000004 to 306, 0x000001 to 307, // A, X, B, Y
+                0x000020 to 308, 0x000010 to 309, 0x000200 to 313, 0x000400 to 315, 0x001000 to 316, // SL, SR, +, stick, Home
+                0x000040 to 318, 0x000080 to 319), // R, ZR
+            JoyCon.PRO to listOf(0x000004 to 304, 0x000008 to 305, 0x000001 to 306, 0x000002 to 307, // B, A, Y, X
+                0x400000 to 308, 0x000040 to 309, 0x800000 to 310, 0x000080 to 311, // L, R, ZL, ZR
+                0x000100 to 312, 0x000200 to 313, 0x000800 to 314, 0x000400 to 315, 0x001000 to 316, 0x002000 to 317),
+        )
+    }
+}
+
+/**
+ * Spreads reports evenly in time. They carry no usable time and Bluetooth delivers them in bursts, so this follows
+ * their average rate.
+ */
+class ReportPace {
+    private var last = 0L
+    private var due = 0.0 // seconds after [last] at which this report was expected, or how early it came
+    private var interval = 0.015
+
+    /** Seconds that this report covers. [now] is in nanoseconds. 0 after a pause, as what happened in it is unknown. */
+    fun next(now: Long): Double {
+        val passed = (now - last) / 1e9
+        val first = last == 0L
+        last = now
+        due += passed - interval // now how late it is
+        if (first || abs(due) > 0.15) { due = 0.0; return 0.0 }
+        val part = due * 0.05
+        due -= part
+        val covered = interval + part
+        interval = (interval + due * 0.002).coerceIn(0.004, 0.04)
+        return covered.coerceAtLeast(0.0)
+    }
+}
+
+/**
+ * Talks to a controller through its raw HID device: reads its calibration, switches its motion sensors and full reports
+ * on, and turns those into lines for the app. Until full reports arrive the kernel reads the buttons, afterwards this
+ * does. Times are in nanoseconds of a monotonic clock. Not thread safe.
+ */
+class JoyConLink(private val kind: JoyCon, pad: Pad) {
+    /** [address] is what to read from flash memory, or 0. */
+    private class Step(val command: Int, val address: Int, vararg val data: Int)
+
+    private val buttons = JoyConButtons(kind, pad)
+    private val ray = MotionRay(pad.name.orEmpty())
+    private val pace = ReportPace()
+    private var motion = MotionCalibration.DEFAULT
+    private var step = 0
+    private var tries = 0
+    private var sentAt = 0L
+    private var waiting = false // for a reply
+    private var answered = false
+    private var changed = false // the controller may be in another mode than it was
+    private var full = false // it sends full reports
+    private var movedAt = 0L // when the last motion arrived, or was asked for
+    private var restarts = 0
+    private var counter = 0
+
+    /** Why there is no motion, or null. After that, stop and send what [end] gives. */
+    var failure: String? = null
+        private set
+
+    /** What to write now, or null. Call this at least every 50 ms. */
+    fun write(now: Long): ByteArray? {
+        if (failure != null) return null
+        if (step == STEPS.size) {
+            if (now - movedAt < 2 * SECOND) return null
+            if (restarts++ == 2) { failure = "the controller sends none"; return null }
+            step = SWITCH
+            tries = 0
+            waiting = false
+        }
+        if (waiting) {
+            if (now - sentAt < SECOND / 2) return null
+            if (tries == 3) {
+                if (!answered) { failure = "the controller does not answer"; return null }
+                if (step >= SWITCH) { failure = "the controller refused"; return null }
+                step++ // the usual calibration will do
+                tries = 0
+            }
+        } else if (sentAt != 0L && now - sentAt < SECOND / 20) return null // it cannot take them any faster
+        val next = STEPS[step]
+        tries++
+        sentAt = now
+        waiting = true
+        if (step >= SWITCH) changed = true
+        return command(counter++, next.command, *next.data)
+    }
+
+    /** Takes one report of [size] bytes. */
+    fun read(bytes: ByteArray, size: Int, now: Long, send: (String) -> Unit) {
+        if (size < 1 || size > bytes.size) return
+        when (u8(bytes, 0)) {
+            0x21 -> if (size >= 15) {
+                if (full) buttons.read(bytes, send)
+                reply(bytes, size, now)
+            }
+            0x30 -> if (size >= REPORT) {
+                full = true
+                changed = true
+                buttons.read(bytes, send)
+                if (step == STEPS.size) move(bytes, now, send)
+            }
+            0x3f -> if (full) { // it went back by itself, so the kernel reads the buttons again
+                full = false
+                if (step == STEPS.size) { step = SWITCH; tries = 0; waiting = false }
+            }
+        }
+    }
+
+    private fun reply(bytes: ByteArray, size: Int, now: Long) {
+        val asked = STEPS.getOrNull(step) ?: return
+        if (!waiting || u8(bytes, 13) and 0x80 == 0 || u8(bytes, 14) != asked.command) return
+        if (asked.address != 0) {
+            val length = asked.data[4]
+            if (size < 20 + length || le16(bytes, 15) and 0xffff != asked.address || u8(bytes, 19) != length) return
+            calibrate(asked.address, bytes.copyOfRange(20, 20 + length))
+        }
+        answered = true
+        waiting = false
+        tries = 0
+        step++
+        movedAt = now
+    }
+
+    private fun calibrate(address: Int, block: ByteArray) {
+        fun custom(at: Int) = u8(block, at) == 0xb2 && u8(block, at + 1) == 0xa1 // the user has calibrated it on a Switch
+        when (address) {
+            MOTION -> MotionCalibration.parse(block, 0)?.let { motion = it }
+            MOTION_CUSTOM -> if (custom(0)) MotionCalibration.parse(block, 2)?.let { motion = it }
+            STICKS -> {
+                StickCalibration.parse(block, 0, false)?.let { buttons.left = it }
+                StickCalibration.parse(block, 9, true)?.let { buttons.right = it }
+            }
+            STICKS_CUSTOM -> {
+                if (custom(0)) StickCalibration.parse(block, 2, false)?.let { buttons.left = it }
+                if (custom(11)) StickCalibration.parse(block, 13, true)?.let { buttons.right = it }
+            }
+        }
+    }
+
+    /** Three samples, oldest first, each with acceleration and then rotation. */
+    private fun move(bytes: ByteArray, now: Long, send: (String) -> Unit) {
+        val seconds = pace.next(now) / 3
+        if ((13 until REPORT).all { bytes[it].toInt() == 0 }) return // the sensors are off
+        movedAt = now
+        restarts = 0
+        val side = if (kind == JoyCon.RIGHT) -1 else 1 // its sensor is mounted the other way up
+        fun pull(at: Int, axis: Int) = le16(bytes, at + axis * 2) * motion.pullScale[axis]
+        fun spin(at: Int, axis: Int) = (le16(bytes, at + 6 + axis * 2) - motion.gyroZero[axis]) * motion.gyroScale[axis]
+        for (at in 13 until REPORT step 12) ray.sample(spin(at, 0), side * spin(at, 1), side * spin(at, 2),
+            pull(at, 0), side * pull(at, 1), side * pull(at, 2), seconds)
+        ray.line()?.let(send)
+    }
+
+    /** What to write, with a short pause after each, to leave the controller as it was. */
+    fun end(): List<ByteArray> = if (changed) RESTORE else emptyList()
+
+    companion object {
+        private const val SECOND = 1_000_000_000L
+        private const val REPORT = 49 // bytes of a full report
+        private const val MOTION = 0x6020
+        private const val MOTION_CUSTOM = 0x8026
+        private const val STICKS = 0x603d
+        private const val STICKS_CUSTOM = 0x8010
+
+        private fun flash(address: Int, size: Int) = Step(0x10, address, address and 0xff, address shr 8, 0, 0, size)
+        // Reading comes first: a controller that does not answer is left as it is.
+        private val STEPS = listOf(flash(MOTION, 24), flash(MOTION_CUSTOM, 26), flash(STICKS, 18), flash(STICKS_CUSTOM, 22),
+            Step(0x40, 0, 1), Step(0x03, 0, 0x30)) // motion sensors on, full reports
+        private const val SWITCH = 4 // the first step that changes something
+
+        /** Simple reports, which the generic driver understands, and motion sensors off. */
+        val RESTORE = listOf(command(0xe, 0x03, 0x3f), command(0xf, 0x40, 0))
+
+        /** Whether a report is one that the generic driver makes no buttons of, as after a helper that was killed. */
+        fun isFull(bytes: ByteArray, size: Int) = size >= REPORT && u8(bytes, 0) == 0x30
+
+        /** An output report with a subcommand, and a vibration part that does nothing. */
+        private fun command(counter: Int, id: Int, vararg data: Int): ByteArray {
+            val head = intArrayOf(0x01, counter and 0xf, 0, 1, 0x40, 0x40, 0, 1, 0x40, 0x40, id)
+            return ByteArray(head.size + data.size) { (if (it < head.size) head[it] else data[it - head.size]).toByte() }
+        }
+    }
+}
+
+/**
+ * Aims with the rays of one or two controllers. A ray counts from a deliberate swing until [dismiss] or a few seconds
+ * without movement, so that a controller on a table, or in a hand that uses the stick, does nothing. Left and right
+ * drift slowly, as nothing measures them: [recenter] makes a ray point where the user looks. Main thread only.
+ */
+class Beam {
+    private class Hand(val left: Boolean) {
+        var yaw = 0f
+        var pitch = 0f
+        var offset = 0f // from the controller's yaw to the scene's
+        var used = false
+        var fromYaw = 0f // where a possible swing began
+        var fromPitch = 0f
+        var since = 0L
+        var movedAt = 0L
+        var movedYaw = 0f
+        var movedPitch = 0f
+    }
+
+    private val hands = HashMap<String, Hand>()
+    private var active: Hand? = null
+    private var quietUntil = 0L
+    private var touching = false
+    private var steady = false // the touch has not become a drag yet
+    private var touchYaw = 0f
+    private var touchHeight = 0f
+
+    /** Whether there is a ray to point with. */
+    val on get() = active != null
+    /** Where it points, as for the pointer among the windows: yaw in radians and height on the workspace, in meters. */
+    val yaw get() = if (steady) touchYaw else handYaw
+    val height get() = if (steady) touchHeight else handHeight
+    /** Whether it comes from the left hand. */
+    val left get() = active?.left == true
+    private val handYaw get() = active?.let { wrap(it.yaw + it.offset) } ?: 0f
+    private val handHeight get() = active?.let { tan(it.pitch.coerceIn(-1.2f, 1.2f)) * WORKSPACE_RADIUS } ?: 0f
+
+    /** A "Z" [line] from the helper. [look] is the yaw of the view and [now] in milliseconds. Returns whether to aim there. */
+    fun ray(line: String, look: Float, now: Long): Boolean {
+        val parts = line.split(" ")
+        val name = parts.getOrNull(1) ?: return false
+        if (parts.size == 2) { // the controller is gone
+            val gone = hands.remove(name)
+            if (gone != null && gone === active) active = null
+            return false
+        }
+        val yaw = parts[2].toFloatOrNull()?.takeIf { abs(it) <= 4 } ?: return false
+        val pitch = parts.getOrNull(3)?.toFloatOrNull()?.takeIf { abs(it) <= 2 } ?: return false
+        val hand = hands.getOrPut(name) { Hand("(L)" in name || "Left" in name).also { it.fromYaw = yaw; it.fromPitch = pitch; it.since = now } }
+        hand.yaw = yaw
+        hand.pitch = pitch
+        if (away(hand, hand.movedYaw, hand.movedPitch) > 0.01f) { hand.movedAt = now; hand.movedYaw = yaw; hand.movedPitch = pitch }
+        val swung = away(hand, hand.fromYaw, hand.fromPitch) > SWING
+        if (swung || now - hand.since > SWING_MILLIS) { hand.fromYaw = yaw; hand.fromPitch = pitch; hand.since = now }
+        val busy = active?.let { it !== hand && now - it.movedAt < 1000 } == true // the other hand is pointing
+        if (swung && hand !== active && now >= quietUntil && !busy) {
+            // The first time, and when it has drifted far off, assume that it points where the user looks.
+            if (!hand.used || abs(wrap(yaw + hand.offset - look)) > 1.2f) hand.offset = wrap(look - yaw)
+            hand.used = true
+            active = hand
+        }
+        return hand === active
+    }
+
+    private fun away(hand: Hand, yaw: Float, pitch: Float) = hypot(wrap(hand.yaw - yaw) * cos(hand.pitch), hand.pitch - pitch)
+
+    /** Whether the hand moved just now. */
+    fun moving(now: Long) = active?.let { now - it.movedAt < 500 } == true
+
+    /**
+     * Call once per frame, with where the pointer is. A touch stays there until the hand clearly moves, as pressing a
+     * button shakes the controller and would turn a tap into a drag.
+     */
+    fun touch(on: Boolean, atYaw: Float, atHeight: Float) {
+        if (on && !touching && active != null) { steady = true; touchYaw = atYaw; touchHeight = atHeight }
+        touching = on
+        if (!on || hypot(wrap(handYaw - touchYaw) * WORKSPACE_RADIUS, handHeight - touchHeight) > SHAKE) steady = false
+    }
+
+    /**
+     * Call once per frame. Returns true when the ray goes, because the controller was put down. While [busy], as with
+     * something held, it stays.
+     */
+    fun update(now: Long, busy: Boolean = false): Boolean {
+        val hand = active ?: return false
+        if (busy) hand.movedAt = now
+        if (now - hand.movedAt < REST_MILLIS) return false
+        active = null
+        return true
+    }
+
+    /** The user went on with the stick or D-pad. */
+    fun dismiss(now: Long) {
+        active = null
+        quietUntil = now + 1000
+        for (hand in hands.values) { hand.fromYaw = hand.yaw; hand.fromPitch = hand.pitch; hand.since = quietUntil }
+    }
+
+    /** Makes the rays point to a yaw of the scene: where the user looks. */
+    fun recenter(look: Float) { for (hand in hands.values) { hand.offset = wrap(look - hand.yaw); hand.used = true } }
+
+    /** The helper is gone, or motion was switched off. */
+    fun clear() { hands.clear(); active = null }
+
+    private companion object {
+        const val SWING = 0.4f // radians, about 23 degrees
+        const val SWING_MILLIS = 600L
+        const val REST_MILLIS = 6000L
+        const val SHAKE = 0.07f // meters on the workspace, about 1.6 degrees
+    }
+}
+
+/**
+ * The visible ray as a thin strip of 4 vertices (x, y, z, u, v), into [out]. Nothing tells where the controller is, so it
+ * begins at a likely place for a hand: [side] meters to the right, for a viewer who faces the yaw [facing]. It ends at [to].
+ */
+fun rayStrip(side: Float, facing: Float, to: FloatArray, out: FloatArray) {
+    val x = side * cos(facing) + HAND_AHEAD * sin(facing)
+    val z = side * sin(facing) - HAND_AHEAD * cos(facing)
+    val dx = to[0] - x
+    val dy = to[1] - HAND_Y
+    val dz = to[2] - z
+    // Across both the ray and the line of sight, so that its flat side is seen.
+    val ax = dy * z - dz * HAND_Y
+    val ay = dz * x - dx * z
+    val az = dx * HAND_Y - dy * x
+    val length = sqrt(ax * ax + ay * ay + az * az).coerceAtLeast(1e-6f)
+    val far = sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2])
+    for (i in 0..3) {
+        val end = i >= 2
+        val half = (if (i % 2 == 0) 1 else -1) * (if (end) far * 0.001f else 0.003f) / length
+        out[i * 5] = (if (end) to[0] else x) + ax * half
+        out[i * 5 + 1] = (if (end) to[1] else HAND_Y) + ay * half
+        out[i * 5 + 2] = (if (end) to[2] else z) + az * half
+        out[i * 5 + 3] = 0f
+        out[i * 5 + 4] = 0f
+    }
+}
+
+private const val HAND_Y = -0.35f // meters from the eyes
+private const val HAND_AHEAD = 0.3f

@@ -2,6 +2,7 @@ package org.opencardboardlink
 
 import android.Manifest
 import android.app.Activity
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -18,11 +19,15 @@ import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.net.ConnectivityManager
 import android.os.BatteryManager
+import android.os.PowerManager
 import android.os.SystemClock
+import android.util.DisplayMetrics
 import android.hardware.*
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.hardware.input.InputManager
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.opengl.GLSurfaceView
@@ -31,6 +36,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.HandlerThread
+import android.provider.Settings
 import android.view.*
 import android.widget.FrameLayout
 import java.io.File
@@ -46,36 +52,65 @@ import kotlin.math.hypot
 
 private const val APP_DPI = 240
 private const val TOAST_MILLIS = 5000L
-private const val TILES_PER_PAGE = 15
+private const val TILES_PER_PAGE = APPS_PER_PAGE
 private const val ROWS_PER_PAGE = 4
+private const val TRIAL_MILLIS = 10_000L // to keep a viewer that a link described
+private const val SLIDER_MILLIS = 100L // between drawings of a moving slider
+private const val HELPER_WAIT = 10_000 // milliseconds for its first line: it may still be closing the last session
+private const val SILENT_TRIES = 3
 private const val NOTICE_MILLIS = 10_000L
+private const val HEALTH_NANOS = 250_000_000L // between checks of head tracking
 // One prompt covers both.
 private val STORAGE = arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
 private const val STORAGE_AT_START = 2
 private const val STORAGE_FOR_PICKER = 3
+private const val STORAGE_FOR_VIEWER = 4
+private const val STATUS_MILLIS = 1000L
+private const val HAND_SIDE = 0.2f // meters, for drawing a Joy-Con's ray
+private const val HELPER_PATIENCE = 10_000L // before saying that there is none
 
-private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, RESET, BACKGROUND, PICKER, NOTICES, NOTICE, PCVR, BROWSER, APP }
+private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, CONTROLLERS, RESET, VIEWER, VIEWER_TRIAL, BACKGROUND, PICKER, NOTICES, NOTICE, SESSION, PCVR, BROWSER, APP }
 /** [declared] is whether the manifest says that the app is for VR. */
 private class App(val label: String, val component: String, val declared: Boolean, val icon: () -> Drawable) {
     val pkg get() = component.substringBefore('/')
 }
 /** Where the gaze rests on a web or app surface; a new one starts when the gaze moves away. */
 private class Spot(val x: Float, val y: Float)
-private class AppWindow(val label: String, val pkg: String, val panel: AppPanel,
-                        onClose: (AppWindow) -> Unit, onKeyboard: (AppWindow) -> Unit) {
+/** [component] is what started it, or empty if another app did. */
+private class AppWindow(val label: String, val pkg: String, val component: String, val panel: AppPanel,
+                        onClose: (AppWindow) -> Unit, onKeyboard: (AppWindow) -> Unit,
+                        onMove: (AppWindow) -> Unit, onPointer: () -> Unit) {
     var display: VirtualDisplay? = null
     val id get() = display?.display?.displayId
     val at get() = panel.placement
     val close = Tile(TITLE_WIDTH - 84f, 0f, 84f, TITLE_HEIGHT.toFloat(), "Close", R.drawable.ic_close) { onClose(this) }
     private val keyboard = Tile(TITLE_WIDTH - 168f, 0f, 84f, TITLE_HEIGHT.toFloat(), "Keyboard", R.drawable.ic_keyboard) { onKeyboard(this) }
-    val buttons = listOf(keyboard, close)
+    private val move = Tile(TITLE_WIDTH - 252f, 0f, 84f, TITLE_HEIGHT.toFloat(), "Move", R.drawable.ic_move) { onMove(this) }
+    val pointer = Tile(TITLE_WIDTH - 336f, 0f, 84f, TITLE_HEIGHT.toFloat(), "Pointer", R.drawable.ic_pointer) { onPointer() }
+    val buttons = listOf(pointer, move, keyboard, close)
 }
 
 class MainActivity : Activity(), SensorEventListener {
     private lateinit var view: GLSurfaceView
     private lateinit var renderer: VrRenderer
     private lateinit var sensors: SensorManager
+    private val tracker = Tracker()
+    private val health = TrackingHealth()
+    private var healthChecked = 0L
+    private val sensorRestart = SensorRestart()
+    private val status = PhoneStatus()
+    private var statusChecked = 0L
+    private var shownStatus: StatusLine? = null
+    private var battery = BatteryReading.UNKNOWN
+    private var controllers: Int? = null // that the helper reads, or null without it
+    private var online: Boolean? = null // looked at only for the browser
+    private var startedAt = 0L // when it began to connect to the helper
     private var projection: MediaProjection? = null
+    private var asking = false // Android's prompt for it is showing
+    // From Android 14 on a projection is good for one window and Android asks again for the next. It also makes the
+    // display mirror the phone's screen until an app is on it. A display with only its own content needs none.
+    private val needsProjection = Build.VERSION.SDK_INT < 34
+    private val canOpenWindows get() = !needsProjection || projection != null
     private var browserSurface: Surface? = null
     private var browser: Browser? = null
     /** What waits for screen access, each with what to do if that is refused. */
@@ -84,13 +119,17 @@ class MainActivity : Activity(), SensorEventListener {
     private val cursor = Cursor() // the pointer while app windows are shown
     private val browserPointer = Pointer(BROWSER_WIDTH, BROWSER_HEIGHT)
     private var pointerShown = false
+    private val beam = Beam() // the ray of a Joy-Con, which places both pointers
+    private var aimed = false // it moved since the last frame
+    private var beside = false // it points at something else than the web page
     private var touching = false
     private var touched: AppWindow? = null // the app window a held touch began in
-    private var held: AppWindow? = null // the window being dragged with L2
+    private var held: AppWindow? = null // the window being dragged with L2 or its Move button
+    private val steering = Steering() // the directions, while they drive the pointer or move a window
     private var heldYaw = 0f // from the pointer to the held window's center
     private var heldY = 0f
     private var lastAim = 0f to 0f
-    private var keyboard: Keyboard? = null // types into the front app window
+    private var keyboard: Keyboard? = null // types into the front app window, or the search of the app grid
     private val bar = Follower(DOCK_SHAPE.arc / 2) // where the bottom bar or keyboard is
     private var menuYaw = 0f // where the menu and browser are, or are gliding to
     private var menuGlide: Glide? = null
@@ -113,15 +152,22 @@ class MainActivity : Activity(), SensorEventListener {
     private var notices = listOf<Notice>() // on the notifications page
     private var noticePage = 0
     private var reading: Notice? = null
-    private val icons = HashMap<String, Drawable>() // by package
+    private val icons = HashMap<String, Drawable>() // by package, or by component in the app grid
 
     private var page = Page.LIBRARY
     private val appOpen get() = page == Page.APP
     private var apps = listOf<App>()
-    private var appPage = 0 // of the app grid, or of the same grid in the VR apps setting
+    private val library by lazy {
+        val store = getSharedPreferences("library", Context.MODE_PRIVATE)
+        val saved = store.all
+        Library(App::component, App::label, saved["favorites"] as? String, saved["recent"] as? String) { favorites, recent ->
+            store.edit().putString("favorites", favorites).putString("recent", recent).apply()
+        }
+    }
+    private var appPage = 0 // of the grid in the VR apps setting
     private var opening: App? = null // the VR app that the user is asked about
-    private val appTiles = HashMap<Int, List<Tile>>() // tiles per library page, so icons load once
-    private val appIcons = HashMap<Tile, () -> Drawable>()
+    private val gridApps = HashMap<Tile, App>() // of the current page
+    private val appIcons = HashMap<Tile, () -> Drawable>() // of the current page
     private val custom by lazy { CustomMedia(this) }
     private var picking = Media.IMAGE
     private var folder: File? = null // null lists the storage volumes
@@ -134,18 +180,30 @@ class MainActivity : Activity(), SensorEventListener {
     private var hover: Tile? = null
     private var message = ""
     private var messageUntil = 0L
-    private var binding = -1 // index of the action being bound, or -1
+    private var making: LayoutMaker? = null // the button layout being made
+    private val binding get() = making != null
     private var setup: SetupStep? = null // the first-run setup step shown, or null when it is done
     private var root = Root.MISSING // main thread only
     private val prefs by lazy { getSharedPreferences("controls", Context.MODE_PRIVATE) }
     private val vrChoices by lazy { getSharedPreferences("vrApps", Context.MODE_PRIVATE) } // by package, only where changed
     private val declaredVr = HashMap<String, Boolean>() // by package, as reading manifests is slow
     private val settings by lazy { getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    private val session by lazy {
+        val store = getSharedPreferences("session", Context.MODE_PRIVATE)
+        SessionKeeper(store.getString("windows", null)) { store.edit().putString("windows", it).apply() }
+    }
     private val painter by lazy { UiPainter(this) }
 
     private val lens by lazy { Slider(settings.getFloat("lens", Lens.DEFAULT)) }
     private var lensChanged = 0L // when the slider last moved, until that is saved
+    private var sliderDrawn = 0L
+    private var viewerBefore: Viewer? = null // to return to if a viewer from a link is not kept
+    private var trialUntil = 0L // when that happens, or 0
     private var gazeX = 0f // where the gaze meets the window, in panel pixels
+
+    private val theatre = Theatre()
+    /** Whether the browser is on the cinema screen now. A menu over it is shown at home. */
+    private val inTheatre get() = page == Page.BROWSER && windowSpec == null && Theatre.inside(theatre.time)
 
     private val dwell = Dwell()
     private var spot: Spot? = null
@@ -162,61 +220,90 @@ class MainActivity : Activity(), SensorEventListener {
         if (running) {
             onFrame(if (lastFrame == 0L) 0f else ((now - lastFrame) / 1e9f).coerceAtMost(0.1f))
             lastFrame = now
-            nextFrame()
+            if (running) nextFrame()
         }
     }
 
     // Drawing the menus takes long enough to hold up head tracking, so that has a thread of its own.
     private val trackingThread = HandlerThread("head-tracking", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
     private val tracking by lazy { trackingThread.start(); Handler(trackingThread.looper) }
+    private val displays by lazy { getSystemService(Context.DISPLAY_SERVICE) as DisplayManager }
+    // Turning from one landscape to the other tells the activity nothing.
+    private val displayChanges = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(id: Int) {}
+        override fun onDisplayRemoved(id: Int) {}
+        override fun onDisplayChanged(id: Int) { if (id == Display.DEFAULT_DISPLAY) readDisplay() }
+    }
+    private val inputs by lazy { getSystemService(Context.INPUT_SERVICE) as InputManager }
+    private val inputChanges = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(id: Int) {}
+        override fun onInputDeviceChanged(id: Int) {}
+        override fun onInputDeviceRemoved(id: Int) { // its releases may never come
+            hatX = 0; hatY = 0; stickX = 0; stickY = 0
+            letGo("")
+            stickMoved(0f, 0f)
+        }
+    }
     private val io = Executors.newSingleThreadExecutor()
     private val files = Executors.newSingleThreadExecutor() // listing, reading and copying the user's files
     @Volatile private var previewRound = 0 // a new round abandons the previews still being read
     @Volatile private var helper: PrintWriter? = null
     @Volatile private var socket: Socket? = null
+    @Volatile private var reached = false // a helper took the connection, though it may not have answered yet
     @Volatile private var active = false
     @Volatile private var generation = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val booted = intent.getBooleanExtra(BOOTED, false)
+        // Only a lock screen without PIN or pattern goes away by this.
+        @Suppress("DEPRECATION")
+        if (booted) window.addFlags(WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(BOOT_NOTICE)
         volumeControlStream = AudioManager.STREAM_MUSIC
         sensors = getSystemService(Context.SENSOR_SERVICE) as SensorManager
-        renderer = VrRenderer { web ->
+        renderer = VrRenderer(tracker) { web ->
             runOnUiThread {
                 browserSurface = web
                 browser?.setSurface(web)
             }
         }
         renderer.lens = lens.value
+        renderer.viewer = Viewer.load(settings.getString("viewer", null))
         view = GLSurfaceView(this)
         view.setEGLContextClientVersion(2)
         view.preserveEGLContextOnPause = true
         view.setRenderer(renderer)
         // A screen tap is the Cardboard viewer's button: press what you look at, otherwise recenter.
-        view.setOnClickListener { if (gazed != null) { dwell.consume(); gazeClick() } else recenter() }
+        view.setOnClickListener { if (steering.moving) drop() else if (gazed != null) { dwell.consume(); gazeClick() } else recenter() }
         view.setOnTouchListener { _, event -> touchpadMouse(event) } // the activity gets no events for the overlay
         view.setOnGenericMotionListener { _, event -> touchpadMouse(event) }
         stage = FrameLayout(this).apply { setBackgroundColor(Color.BLACK); addView(view) }
         setContentView(stage)
         PopupService.client = alerts
+        inputs.registerInputDeviceListener(inputChanges, null)
         registerReceiver(leaving, IntentFilter(Intent.ACTION_CLOSE_SYSTEM_DIALOGS).apply { addAction(Intent.ACTION_SCREEN_OFF) })
         loadBackdrop()
+        if (prefs.all.isNotEmpty() && !LayoutMaker.usable(prefs.all.values)) prefs.edit().clear().apply()
         if (!settings.getBoolean("setup", false)) setup = SetupStep.WELCOME
         startAmbient()
         loadApps()
+        if (setup == null && toReopen().isNotEmpty()) page = Page.SESSION
         render()
         // Answer these before putting the phone in the viewer. Storage is asked for once, for the file picker and downloads.
         // When only reading is allowed, Android adds saving without asking again.
         val asked = settings.getBoolean("askedStorage", false)
-        // Coming back from a VR app the phone is in the viewer. Opening an app window asks when it must.
-        if (intent.getBooleanExtra(RETURNING, false)) return
+        // Coming back from a VR app, when the phone starts, or when Android had closed this, it may be in the viewer.
+        // Opening an app window asks when it must.
+        if (booted || savedInstanceState != null || intent.getBooleanExtra(RETURNING, false)) return
         if (if (canReadFiles()) canSaveFiles() else asked) askProjection()
         else requestPermissions(STORAGE, STORAGE_AT_START)
     }
 
+    private fun later(run: () -> Unit) = runOnUiThread { if (!isDestroyed) run() }
+
     private val alerts = object : AlertClient {
-        private fun later(run: () -> Unit) = runOnUiThread { if (!isDestroyed) run() }
         override fun servicesChanged() = later { overlayFailed = false; updateOverlay() }
         override fun popup(popup: Popup?) = later { showPopup(popup) }
         override fun launcherShown() = later { if (stopped) leave() }
@@ -235,7 +322,29 @@ class MainActivity : Activity(), SensorEventListener {
         }
     }
 
-    private fun leave() { away = true; updateOverlay() }
+    /** Only registered while [active]. */
+    private val batteryChanges = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = readBattery(intent)
+    }
+
+    private fun readBattery(intent: Intent) {
+        battery = BatteryReading.of(intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1),
+            intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1),
+            intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE),
+            intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0),
+            intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1) == BatteryManager.BATTERY_STATUS_CHARGING)
+    }
+
+    private fun leave() { setAway(true); updateOverlay() }
+
+    /** The helper must know: while VR is not in sight, new tasks belong on the phone's screen. */
+    private fun setAway(now: Boolean) {
+        if (away == now) return
+        away = now
+        tellSight()
+    }
+
+    private fun tellSight() = send(if (away) "V 0" else "V 1")
 
     /**
      * Puts the view above everything on the phone's screen, or back into the activity. Popups must not be hidden
@@ -314,6 +423,8 @@ class MainActivity : Activity(), SensorEventListener {
         if (next?.id != old?.id) {
             popupPage = 0
             releaseTouch()
+            drop()
+            steering.stop()
             // The browser's own pointer cannot reach a popup, so the stick changes over.
             if (page == Page.BROWSER) { cursor.stick(0f, 0f); browserPointer.stick(0f, 0f); hidePointer() }
         }
@@ -420,6 +531,7 @@ class MainActivity : Activity(), SensorEventListener {
         val on = NoticeService.current != null
         val pages = pageCount(notices.size, ROWS_PER_PAGE)
         noticePage = noticePage.coerceIn(0, pages - 1)
+        appIcons.clear()
         val rows = notices.drop(noticePage * ROWS_PER_PAGE).take(ROWS_PER_PAGE).mapIndexed { i, item ->
             Tile(100f, 136f + i * 152f, 1080f, 138f, item.title.ifEmpty { labelOf(item.pkg) }, kind = Tile.Kind.ROW) {
                 reading = item
@@ -459,13 +571,19 @@ class MainActivity : Activity(), SensorEventListener {
             askProjection()
         } else if (requestCode == STORAGE_FOR_PICKER) {
             if (canReadFiles()) openPicker(picking)
-            else { toast("Allow storage in Android's settings for this app"); repaintDock() }
+            else storageRefused()
+        } else if (requestCode == STORAGE_FOR_VIEWER) {
+            if (canReadFiles()) importViewer() else storageRefused()
         }
     }
 
+    private fun storageRefused() { toast("Allow storage in Android's settings for this app"); repaintDock() }
+
     private fun askProjection() {
+        if (!needsProjection) return
         val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        startActivityForResult(manager.createScreenCaptureIntent(), 1) // needed for a public virtual display
+        asking = true
+        startActivityForResult(manager.createScreenCaptureIntent(), 1)
     }
 
     private fun startAmbient() {
@@ -486,11 +604,11 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** Runs [work] on the file thread, then [done] with its result on the main thread. */
     private fun <T> inBackground(failure: String, work: () -> T, done: (T) -> Unit) {
-        fun report(why: String?) = runOnUiThread { if (!isDestroyed) { toast("$failure: $why"); repaintDock() } }
+        fun report(why: String?) = later { toast("$failure: $why"); repaintDock() }
         files.execute {
             try {
                 val result = work()
-                runOnUiThread { if (!isDestroyed) done(result) }
+                later { done(result) }
             } catch (e: Exception) { report(e.message) } catch (e: OutOfMemoryError) { report("not enough memory") }
         }
     }
@@ -565,6 +683,57 @@ class MainActivity : Activity(), SensorEventListener {
         }
     }
 
+    /** Uses a viewer from now on, or the standard lens for null. */
+    private fun useViewer(viewer: Viewer?) {
+        trialUntil = 0L
+        val edit = settings.edit()
+        if (viewer == null) edit.remove("viewer") else edit.putString("viewer", viewer.save())
+        edit.apply()
+        renderer.viewer = viewer
+        val name = viewer?.name ?: "Standard"
+        toast(if (viewer == null || renderer.fits(viewer)) "Viewer: $name" else "$name does not fit this screen: Standard is used")
+        render()
+    }
+
+    /** Shows a viewer from a link. It can make the picture unusable, so it is only kept if the user says so in time. */
+    private fun tryViewer(viewer: Viewer) {
+        if (!renderer.fits(viewer)) return useViewer(viewer)
+        if (trialUntil == 0L) viewerBefore = renderer.viewer
+        trialUntil = SystemClock.uptimeMillis() + TRIAL_MILLIS
+        renderer.viewer = viewer
+        go(Page.VIEWER_TRIAL)
+    }
+
+    private fun endTrial(keep: Boolean) {
+        useViewer(if (keep) renderer.viewer else viewerBefore)
+        if (page == Page.VIEWER_TRIAL) open(Page.BROWSER)
+    }
+
+    /** Uses the viewer that a Cardboard app saved on the phone. */
+    private fun importViewer() {
+        if (!canReadFiles()) return requestPermissions(STORAGE, STORAGE_FOR_VIEWER)
+        inBackground("The saved viewer cannot be read", {
+            val file = File(Environment.getExternalStorageDirectory(), Viewer.FILE)
+            if (file.isFile && file.length() <= Viewer.MAX_FILE) Viewer.fromFile(file.readBytes()) else null
+        }) { found ->
+            if (found != null) useViewer(found)
+            else { toast("No viewer saved by a Cardboard app was found"); repaintDock() }
+        }
+    }
+
+    private fun viewerSpec(): WindowSpec {
+        val current = renderer.viewer
+        fun choice(i: Int, label: String, viewer: Viewer?) =
+            card(i, 4, label, R.drawable.ic_viewer, viewer == current, 150f, 220f) { useViewer(viewer) }
+        val cards = listOf(choice(0, "Standard", null)) +
+            Viewer.PRESETS.mapIndexed { i, viewer -> choice(i + 1, viewer.name, viewer) } +
+            card(3, 4, "Cardboard app", R.drawable.ic_folder, y = 150f, h = 220f) { importViewer() }
+        return WindowSpec("Viewer", current?.name ?: "Standard", cards, heroText =
+            if (current != null && !renderer.fits(current)) "This viewer does not fit this screen, so Standard is used."
+            else "Choose the viewer whose picture looks right.\n\"Cardboard app\" uses the one saved by Google's app.\n" +
+                "A viewer's own link also works, in the browser.")
+    }
+
     private fun background(): WindowSpec {
         val cards = ArrayList<Triple<String, Int, () -> Unit>>()
         cards.add(Triple("Choose image", R.drawable.ic_image) { openPicker(Media.IMAGE) })
@@ -599,7 +768,7 @@ class MainActivity : Activity(), SensorEventListener {
     /** The ambience plays in the home environment, quietly behind the browser and not over apps. */
     private fun updateAmbient() {
         val player = ambient ?: return
-        val play = resumed && !appOpen && settings.getBoolean("sound", true)
+        val play = resumed && !appOpen && !theatre.open && settings.getBoolean("sound", true)
         val volume = if (page == Page.BROWSER) 0.2f else 0.8f
         player.setVolume(volume, volume)
         if (play != player.isPlaying) { if (play) player.start() else player.pause() }
@@ -622,9 +791,14 @@ class MainActivity : Activity(), SensorEventListener {
                     pkg in vrPackages || declaredVr.getOrPut(pkg) { declaresVr(pkg) }) { info.loadIcon(packageManager) }
             }
             .sortedBy { it.label.lowercase() }
-        appTiles.clear()
-        appIcons.clear()
+        icons.clear() // an update may have changed them
+        library.load(apps, ::isKnown)
     }
+
+    /** Whether a package is installed, also if it is disabled or on an SD card that is missing now. */
+    private fun isKnown(pkg: String) =
+        try { packageManager.getPackageInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES); true }
+        catch (e: PackageManager.NameNotFoundException) { false }
 
     private fun declaresVr(pkg: String): Boolean {
         val info = try { packageManager.getPackageInfo(pkg, PackageManager.GET_CONFIGURATIONS or PackageManager.GET_META_DATA) }
@@ -656,6 +830,7 @@ class MainActivity : Activity(), SensorEventListener {
         placePopup(0f)
         rowYaw = 0f
         arrange(ordered(), center = rowYaw)
+        beam.recenter(0f)
     }
 
     private fun placeMenu(yaw: Float) {
@@ -677,16 +852,19 @@ class MainActivity : Activity(), SensorEventListener {
         placePopup(bar.yaw)
         if (windows.isEmpty() && page == Page.HOME && layout == null) { toast("No windows are open"); return repaintDock() }
         releaseTouch()
-        held = null
+        drop()
         menuYaw = bar.yaw
-        menuGlide = Glide(renderer.menuYaw, 0f, menuYaw, 0f)
+        if (inTheatre) placeMenu(bar.yaw) // a whole room gliding around the viewer would be unpleasant
+        else menuGlide = Glide(renderer.menuYaw, 0f, menuYaw, 0f)
         rowYaw = bar.yaw
         gather(ordered(), rowYaw)
+        session.changed()
     }
 
     private fun go(next: Page) {
         releaseTouch()
-        held = null
+        drop()
+        steering.stop()
         keyboard = null
         // The stick's release will reach the next page only.
         cursor.stick(0f, 0f)
@@ -695,22 +873,25 @@ class MainActivity : Activity(), SensorEventListener {
         if (page == Page.BROWSER && next != Page.BROWSER) browser?.pause()
         if (next != Page.PICKER) { previewRound++; previews.clear() }
         page = next
+        if (next != Page.BROWSER) { theatre.close(); showTheatre() }
         if (next != Page.APP) faceMenu()
         if (next == Page.APP) windows.lastOrNull()?.id?.let { send("F $it") }
         hidePointer()
         render()
     }
 
-    /** Closes the menus: shows the app windows if there are any. */
+    /** Closes the menus: shows the app windows if there are any, or else the offer to reopen earlier ones. */
     private fun home() {
-        binding = -1
-        go(if (windows.isEmpty()) Page.HOME else Page.APP)
+        making = null
+        if (session.offered != null) loadApps() // some may be back, such as those on an SD card
+        go(if (windows.isNotEmpty()) Page.APP else if (page != Page.SESSION && toReopen().isNotEmpty()) Page.SESSION else Page.HOME)
     }
 
     /** A dock button. App windows stay open behind the menus. */
     private fun open(next: Page) {
-        binding = -1
+        making = null
         if (next == Page.LIBRARY || next == Page.VR_APPS) { loadApps(); appPage = 0 }
+        if (next == Page.LIBRARY) library.open()
         if (next == Page.NOTICES) refreshNotices()
         if (next == Page.BROWSER && !openBrowser()) return render()
         go(next)
@@ -719,9 +900,36 @@ class MainActivity : Activity(), SensorEventListener {
     private fun openBrowser(): Boolean {
         val surface = browserSurface ?: run { toast("The browser is not ready yet"); return false }
         return try {
-            browser?.resume() ?: run { browser = Browser(this, surface, { toast(it); repaintDock() }) { closeBrowser() } }
+            browser?.resume() ?: run { browser = Browser(this, surface, { toast(it); repaintDock() }, { tryViewer(it) }, { switchPointer() }) { closeBrowser() }
+                .also { it.onFullScreen = ::fullScreen } }
+            browser?.showPointerOn(steering.pointer)
             true
         } catch (e: RuntimeException) { toast("Browser unavailable: ${e.message}"); false }
+    }
+
+    /** A video on a page fills the browser, or no longer does. */
+    private fun fullScreen(on: Boolean) {
+        if (on && page == Page.BROWSER && settings.getBoolean("theatre", true)) theatre.enter()
+        else if (!theatre.active) return
+        else if (stopped && overlay == null) theatre.close() // nobody sees the lights go up
+        else theatre.leave()
+        showTheatre()
+        if (!isDestroyed) render()
+    }
+
+    private fun updateTheatre(seconds: Float) {
+        if (!theatre.active) return
+        val before = inTheatre
+        val busy = browserPointer.moving || touching || layout != null || beam.moving(SystemClock.uptimeMillis())
+        theatre.update(seconds, aim(Pose.forward(renderer.view)), busy, message.isNotEmpty())
+        showTheatre()
+        if (inTheatre != before && pointerShown) showPointer()
+    }
+
+    private fun showTheatre() {
+        renderer.theatre = theatre.time
+        renderer.barAlpha = if (inTheatre) theatre.bar else 1f
+        renderer.dotsHidden = inTheatre && theatre.still
     }
 
     private fun closeBrowser() {
@@ -736,24 +944,61 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun showSetup(step: SetupStep) { setup = step; render() }
 
-    private fun startBinding() { prefs.edit().clear().apply(); binding = 0; faceMenu(); render() }
+    /** Asks for a new button layout. The one from before is used again if this is not finished. */
+    private fun startBinding() {
+        releaseTouch()
+        drop()
+        steering.stop()
+        // A stick that is not bound yet moves no pointer, so its release would be missed.
+        cursor.stick(0f, 0f)
+        browserPointer.stick(0f, 0f)
+        lens.release()
+        making = LayoutMaker()
+        keyboard = null
+        faceMenu()
+        render()
+    }
+
+    /** A press while a layout is made. */
+    private fun bind(maker: LayoutMaker, token: String) {
+        when (maker.press(token)) {
+            Made.SAME -> {}
+            Made.USED -> {
+                toast("That button is already ${maker.layout[token]?.label}" +
+                    if (maker.optional) ". Press it again to go without ${maker.action.label}" else "")
+                repaintDock()
+            }
+            Made.NEXT -> render()
+            Made.DONE -> {
+                val edit = prefs.edit().clear()
+                maker.layout.forEach { (button, action) -> edit.putString(button, action.name) }
+                edit.apply()
+                making = null
+                if (setup != null) finishSetup(true) else render()
+            }
+        }
+    }
 
     /** Returns every setting to its default and starts setup again. Open apps and downloads are kept. */
     private fun resetSettings() {
         prefs.edit().clear().apply()
         vrChoices.edit().clear().apply()
+        library.reset()
         // Android's storage prompt needs the phone's screen, so having asked for it is remembered.
         settings.edit().clear().putBoolean("askedStorage", settings.getBoolean("askedStorage", false)).apply()
         lens.set(Lens.DEFAULT)
+        renderer.viewer = null
+        trialUntil = 0L
         if (custom.hasImage) { custom.removeImage(); loadBackdrop() }
         if (custom.hasAudio) { custom.removeAudio(); startAmbient() }
+        send("Z 1")
         setup = SetupStep.WELCOME
         go(Page.HOME)
         checkRoot()
     }
 
-    /** Drops the partial layout, so the controller's next press asks for a new one. */
-    private fun cancelBinding() { prefs.edit().clear().apply(); binding = -1; render() }
+    /** Goes back to the layout from before. If there was none, the controller's next press asks for one again. */
+    private fun cancelBinding() { making = null; render() }
 
     /** Without a controller layout, gaze stays on: it may be the only way to select. */
     private fun finishSetup(layoutMade: Boolean) {
@@ -761,7 +1006,7 @@ class MainActivity : Activity(), SensorEventListener {
         if (!layoutMade) edit.putBoolean("gaze", true)
         edit.apply()
         setup = null
-        toast(if (gazeOn()) "Setup done. Gaze select is on: change it in Settings" else "Setup done. Use your controller to select")
+        toast(if (gazeOn()) "Setup done. Gaze select is on: see Settings > Controllers" else "Setup done. Use your controller to select")
         render()
     }
 
@@ -798,7 +1043,7 @@ class MainActivity : Activity(), SensorEventListener {
                 su.outputStream.close()
                 isRootId(su.inputStream.bufferedReader().readText())
             } catch (e: IOException) { false } // no su: not rooted, the helper can be started over adb
-            if (granted && helper == null) startHelper()
+            if (granted && helper == null && !reached) startHelper()
             runOnUiThread {
                 root = if (granted) Root.GRANTED else Root.MISSING
                 if (setup == SetupStep.ROOT && !isDestroyed) render()
@@ -820,10 +1065,13 @@ class MainActivity : Activity(), SensorEventListener {
             Tile(236f + i * 129f, 78f, 125f, 176f, label, icon, Tile.Kind.DOCK, active, run)
         val tiles = listOf(
             tile(0, "Apps", R.drawable.ic_apps, page == Page.LIBRARY || page == Page.VR_OPEN || appOpen) { open(Page.LIBRARY) },
-            tile(1, "Browser", R.drawable.ic_browser, page == Page.BROWSER) { open(Page.BROWSER) },
-            tile(2, "PC VR", R.drawable.ic_pcvr, page == Page.PCVR) { open(Page.PCVR) },
+            if (theatre.open) tile(1, "Leave", R.drawable.ic_theatre, true) { browser?.back() }
+            else tile(1, "Browser", R.drawable.ic_browser, page == Page.BROWSER) { open(Page.BROWSER) },
+            // Most players show their buttons or pause by this. Gaze alone does not press the cinema screen.
+            if (theatre.open) tile(2, "Tap video", R.drawable.ic_pointer, false) { click(BROWSER_WIDTH / 2f, BROWSER_HEIGHT / 2f) }
+            else tile(2, "PC VR", R.drawable.ic_pcvr, page == Page.PCVR) { open(Page.PCVR) },
             tile(3, "Alerts", R.drawable.ic_alerts, page == Page.NOTICES || page == Page.NOTICE) { open(Page.NOTICES) },
-            tile(4, "Settings", R.drawable.ic_settings, page in setOf(Page.SETTINGS, Page.VR_APPS, Page.RESET, Page.BACKGROUND, Page.PICKER)) { open(Page.SETTINGS) },
+            tile(4, "Settings", R.drawable.ic_settings, page in setOf(Page.SETTINGS, Page.CONTROLLERS, Page.VR_APPS, Page.RESET, Page.VIEWER, Page.BACKGROUND, Page.PICKER)) { open(Page.SETTINGS) },
             tile(5, "Bring here", R.drawable.ic_bring, false) { bringWindows() },
             tile(6, "Recenter", R.drawable.ic_recenter, false) { recenter() },
             tile(7, if (sound) "Sound on" else "Sound off",
@@ -834,73 +1082,153 @@ class MainActivity : Activity(), SensorEventListener {
         return if (setup != null) tiles.takeLast(2) else tiles // setup keeps only Recenter and Sound
     }
 
-    private fun card(i: Int, count: Int, label: String, icon: Int, active: Boolean = false, run: () -> Unit) =
-        Tile((PANEL_WIDTH - count * 290f + 30f) / 2 + i * 290f, 250f, 260f, 260f, label, icon, Tile.Kind.CARD, active, run)
+    private fun card(i: Int, count: Int, label: String, icon: Int, active: Boolean = false, y: Float = 250f, h: Float = 260f,
+                     run: () -> Unit) =
+        Tile((PANEL_WIDTH - count * 290f + 30f) / 2 + i * 290f, y, 260f, h, label, icon, Tile.Kind.CARD, active, run)
 
     private fun button(label: String, x: Float = 490f, run: () -> Unit) =
         Tile(x, 640f, 300f, 80f, label, kind = Tile.Kind.BUTTON, run = run)
 
     private fun spec(): WindowSpec? {
-        if (binding >= 0) return WindowSpec("Controller setup", "Step ${binding + 1} of ${Action.values().size}",
+        making?.let { maker -> return WindowSpec("Controller setup", "Step ${maker.number} of ${Action.values().size}",
             listOf(button("Cancel") { cancelBinding() }), R.drawable.ic_controller,
-            "Press the button for ${Action.values()[binding].name.lowercase().replaceFirstChar { it.uppercase() }}")
+            "Press the button for ${maker.action.label}") }
         setup?.let { return setupSpec(it) }
         return when (page) {
-            Page.LIBRARY, Page.VR_APPS -> library()
+            Page.LIBRARY -> library()
+            Page.VR_APPS -> vrApps()
             Page.VR_OPEN -> confirmVr()
             Page.SETTINGS -> {
-                val gaze = settings.getBoolean("gaze", false)
+                val boot = settings.getBoolean("boot", false)
+                val cinema = settings.getBoolean("theatre", true)
+                fun card(i: Int, label: String, icon: Int, run: () -> Unit) =
+                    card(i, 3, label, icon, false, 150f, 220f, run)
                 WindowSpec("Settings", "OpenCardboardLink " + packageManager.getPackageInfo(packageName, 0).versionName, listOf(
-                    card(0, 4, "Controller setup", R.drawable.ic_controller) { startBinding() },
-                    card(1, 4, if (gaze) "Gaze select: on" else "Gaze select: off", R.drawable.ic_gaze, gaze) {
-                        settings.edit().putBoolean("gaze", !gaze).apply(); render()
+                    card(0, "Controllers", R.drawable.ic_controller) { go(Page.CONTROLLERS) },
+                    card(1, "Background", R.drawable.ic_image) { go(Page.BACKGROUND) },
+                    card(2, "Exit VR", R.drawable.ic_exit) { finish() },
+                    Tile(220f, 392f, 840f, 140f, "Lens correction", kind = Tile.Kind.SLIDER) {}.also { it.value = lens.value },
+                    Tile(90f, 564f, 356f, 76f, "Viewer: " + (renderer.viewer?.name ?: "Standard"), kind = Tile.Kind.BUTTON) { go(Page.VIEWER) },
+                    Tile(462f, 564f, 356f, 76f, if (boot) "Start with phone: on" else "Start with phone: off", kind = Tile.Kind.BUTTON) {
+                        setBoot(!boot)
                     },
-                    card(2, 4, "Background", R.drawable.ic_image) { go(Page.BACKGROUND) },
-                    card(3, 4, "Exit VR", R.drawable.ic_exit) { finish() },
-                    Tile(220f, 535f, 840f, 140f, "Lens correction", kind = Tile.Kind.SLIDER) {}.also { it.value = lens.value },
-                    Tile(90f, 692f, 260f, 76f, "Volume down", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_LOWER) },
-                    Tile(370f, 692f, 260f, 76f, "Volume up", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_RAISE) },
-                    Tile(650f, 692f, 260f, 76f, "Reset settings", kind = Tile.Kind.BUTTON) { go(Page.RESET) },
-                    Tile(930f, 692f, 260f, 76f, "VR apps", kind = Tile.Kind.BUTTON) { open(Page.VR_APPS) },
+                    Tile(834f, 564f, 356f, 76f, if (cinema) "Theatre: on" else "Theatre: off", kind = Tile.Kind.BUTTON) {
+                        settings.edit().putBoolean("theatre", !cinema).apply(); render()
+                    },
+                    Tile(90f, 666f, 260f, 76f, "Volume down", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_LOWER) },
+                    Tile(370f, 666f, 260f, 76f, "Volume up", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_RAISE) },
+                    Tile(650f, 666f, 260f, 76f, "Reset settings", kind = Tile.Kind.BUTTON) { go(Page.RESET) },
+                    Tile(930f, 666f, 260f, 76f, "VR apps", kind = Tile.Kind.BUTTON) { open(Page.VR_APPS) },
+                ))
+            }
+            Page.CONTROLLERS -> {
+                val gaze = settings.getBoolean("gaze", false)
+                WindowSpec("Controllers", "Settings", listOf(
+                    card(0, 3, "Controller setup", R.drawable.ic_controller) { startBinding() },
+                    card(1, 3, if (gaze) "Gaze select: on" else "Gaze select: off", R.drawable.ic_gaze, gaze) {
+                        settings.edit().putBoolean("gaze", !gaze).apply(); renderChoice()
+                    },
+                    card(2, 3, if (motion) "Joy-Con motion: on" else "Joy-Con motion: off", R.drawable.ic_pointer, motion) { setMotion(!motion) },
+                    button("Back") { go(Page.SETTINGS) },
                 ))
             }
             // Cancel lies under the button that led here and is the first to be highlighted.
             Page.RESET -> WindowSpec("Reset settings", "Settings", listOf(
                 button("Cancel", 660f) { go(Page.SETTINGS) },
                 button("Reset", 320f) { resetSettings() },
-            ), R.drawable.ic_reload, "Reset all settings and run setup again?\n" +
-                "This clears the controller layout, VR apps and your background.\nOpen apps and downloads are kept.")
+            ), R.drawable.ic_reload, "Run setup again? This clears the controller layout, viewer,\n" +
+                "background, VR apps, favorites and recent apps.\nOpen apps and downloads are kept.")
+            Page.VIEWER -> viewerSpec()
+            Page.VIEWER_TRIAL -> WindowSpec("Keep this viewer?", "Viewer", listOf(
+                button("Keep", 320f) { endTrial(true) },
+                button("Go back", 660f) { endTrial(false) },
+            ), R.drawable.ic_viewer, "${renderer.viewer?.name}\nWithout an answer the viewer from before\nreturns after ${TRIAL_MILLIS / 1000} seconds.")
             Page.BACKGROUND -> background()
             Page.PICKER -> picker()
             Page.NOTICES -> noticesSpec()
             Page.NOTICE -> reading?.let { noticeSpec(it) }
+            Page.SESSION -> toReopen().takeIf { it.isNotEmpty() }?.let { found ->
+                WindowSpec("Reopen apps", "", listOf(
+                    button("Open again", 320f) { reopen(found) },
+                    button("No", 660f) { session.discard(); go(Page.HOME) },
+                ), R.drawable.ic_reload, reopenNote(found.size, helper != null, canOpenWindows))
+            }
             Page.PCVR -> WindowSpec("PC VR", "Not available yet", listOf(button("Close") { home() }),
                 R.drawable.ic_pcvr, "Streaming from a PC is planned but not built yet.")
             else -> null
         }
     }
 
-    /** All apps, to open them or, in Settings, to choose which ones open in VR. */
+    private fun setBoot(on: Boolean) {
+        settings.edit().putBoolean("boot", on).apply()
+        if (bootStart(on, Build.VERSION.SDK_INT, Settings.canDrawOverlays(this)) == BootStart.NOTIFY)
+            toast("Android allows only a notification that starts VR")
+        renderChoice()
+    }
+
+    /** Whether a Joy-Con's motion moves the pointer. */
+    private val motion get() = settings.getBoolean("motion", true)
+
+    private fun setMotion(on: Boolean) {
+        settings.edit().putBoolean("motion", on).apply()
+        send(if (on) "Z 1" else "Z 0")
+        if (!on) endBeam()
+        else if (helper == null) toast("Joy-Con motion needs the helper")
+        renderChoice()
+    }
+
+    /** Renders after the highlighted button changed its choice. */
+    private fun renderChoice() {
+        val at = windowSpec?.tiles.orEmpty().indexOf(hover)
+        render()
+        windowSpec?.tiles?.getOrNull(at)?.let { focus(it) } // its label is new, so the highlight does not stay by itself
+    }
+
+    /** The app grid, with search, favorites and recent apps. */
     private fun library(): WindowSpec {
-        val choosing = page == Page.VR_APPS
+        val wasEditing = library.editing
+        val header = library.header(::openSearch) {
+            if (library.editing && !wasEditing) toast("Select apps to add or remove, then press Back")
+            // Cancel can be selected with the pointer while the keyboard is open.
+            if (keyboard != null && !library.searching) closeSearch() else render()
+        }
+        val tiles = appGrid(library.onPage) { app, _ -> if (wasEditing) toggleFavorite(app) else launchApp(app) }
+        for (tile in tiles) tile.badge = if (library.isFavorite(gridApps.getValue(tile))) R.drawable.ic_favorite
+            else if (wasEditing) R.drawable.ic_favorite_off else 0
+        val status = if (helper == null && !wasEditing && !library.searching) "No helper" else library.status()
+        // The grid comes first, as its first tile gets the highlight.
+        return WindowSpec("Apps", status, tiles + arrows(library.page, library.pages) + header,
+            heroText = library.emptyText(), pages = library.pages, page = library.page)
+    }
+
+    /** All apps, to choose which ones open in VR. */
+    private fun vrApps(): WindowSpec {
         val pages = pageCount(apps.size)
         appPage = appPage.coerceIn(0, pages - 1)
-        val tiles = appTiles.getOrPut(appPage) {
-            apps.drop(appPage * TILES_PER_PAGE).take(TILES_PER_PAGE).mapIndexed { i, app ->
-                lateinit var tile: Tile
-                tile = gridTile(i, app.label, Tile.Kind.APP, active = opensInVr(app)) {
-                    if (choosing) {
-                        tile.active = !tile.active
-                        setOpensInVr(app, tile.active)
-                        repaintWindow()
-                    } else launchApp(app)
-                }
-                tile.also { appIcons[it] = app.icon }
-            }
+        val tiles = appGrid(apps.drop(appPage * TILES_PER_PAGE).take(TILES_PER_PAGE)) { app, tile ->
+            tile.active = !tile.active
+            setOpensInVr(app, tile.active)
+            repaintWindow()
         }
-        val status = if (choosing) "Select the apps that open in VR" else if (helper == null) "Helper not connected: apps cannot be opened" else "${apps.size} apps"
-        return WindowSpec(if (choosing) "VR apps" else "Apps", status, tiles + arrows(appPage, pages),
+        return WindowSpec("VR apps", "Select the apps that open in VR", tiles + arrows(appPage, pages),
             heroText = if (apps.isEmpty()) "No apps found" else "", pages = pages, page = appPage)
+    }
+
+    private fun appGrid(shown: List<App>, select: (App, Tile) -> Unit): List<Tile> {
+        gridApps.clear()
+        appIcons.clear()
+        return shown.mapIndexed { i, app ->
+            lateinit var tile: Tile
+            tile = gridTile(i, app.label, Tile.Kind.APP, active = opensInVr(app)) { select(app, tile) }
+            gridApps[tile] = app
+            appIcons[tile] = { icons.getOrPut(app.component) { app.icon() } }
+            tile
+        }
+    }
+
+    private fun toggleFavorite(app: App) {
+        toast(app.label + if (library.toggle(app)) " added to favorites" else " removed from favorites")
+        render()
     }
 
     private fun pageCount(items: Int, perPage: Int = TILES_PER_PAGE) = maxOf(1, (items + perPage - 1) / perPage)
@@ -921,6 +1249,7 @@ class MainActivity : Activity(), SensorEventListener {
         val (at, pages) = when (page) {
             Page.PICKER -> filePage to pageCount(entries.size)
             Page.NOTICES -> noticePage to pageCount(notices.size, ROWS_PER_PAGE)
+            Page.LIBRARY -> library.page to library.pages
             else -> appPage to pageCount(apps.size)
         }
         val to = at + by
@@ -929,6 +1258,7 @@ class MainActivity : Activity(), SensorEventListener {
         when (page) {
             Page.PICKER -> showFiles(to)
             Page.NOTICES -> { noticePage = to; render() }
+            Page.LIBRARY -> { library.turn(by); render() }
             else -> { appPage = to; render() }
         }
         tiles().firstOrNull { it.label == arrow }?.let { focus(it) } // stay on the arrow to keep turning
@@ -937,14 +1267,16 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** Rebuilds the menus after the page or its contents change. */
     private fun render() {
-        val previous = hover?.label
+        val previous = hover
         windowSpec = spec()
         dockTiles = dock()
-        hover = tiles().firstOrNull { it.label == previous } // keep the focus across a rebuild
+        val tiles = tiles()
+        // Keep the focus across a rebuild. An app can have the same name as a button.
+        hover = tiles.firstOrNull { it === previous } ?: tiles.firstOrNull { it.label == previous?.label && it.kind == previous.kind }
         repaint()
         passKeys(appOpen)
         renderer.screen = when {
-            binding >= 0 -> Screen.NONE
+            binding -> Screen.NONE
             page == Page.APP -> Screen.APPS
             page == Page.BROWSER -> Screen.BROWSER
             else -> Screen.NONE
@@ -975,13 +1307,10 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun repaintDock() {
-        val battery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let {
-            val level = it.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-            val scale = it.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
-            if (level >= 0 && scale > 0) "Battery ${level * 100 / scale}%" else null
-        } ?: ""
+        val line = statusLine()
+        shownStatus = line
         minute = now()
-        renderer.dock = painter.dock(dockTiles, hover, minute, battery, message)
+        renderer.dock = painter.dock(dockTiles, hover, minute, line, message)
         repaintKeyboard()
     }
 
@@ -1000,18 +1329,40 @@ class MainActivity : Activity(), SensorEventListener {
                 delete = { key(KeyEvent.KEYCODE_DEL) },
                 enter = { key(KeyEvent.KEYCODE_ENTER) },
                 hide = { toggleKeyboard() },
-                changed = {
-                    val at = shownKeys.indexOf(hover)
-                    shownKeys = keyboard?.keys ?: emptyList()
-                    if (at >= 0) hover = shownKeys.getOrNull(at)
-                    repaintKeyboard()
-                })
+                changed = ::keysChanged)
             checkFocus()
         }
         shownKeys = keyboard?.keys ?: emptyList()
         hover = null
         repaintDock()
         repaintTitles()
+    }
+
+    private fun keysChanged() {
+        val at = shownKeys.indexOf(hover)
+        shownKeys = keyboard?.keys ?: emptyList()
+        if (at >= 0) hover = shownKeys.getOrNull(at)
+        repaintKeyboard()
+    }
+
+    /** Opens the keyboard for the search field of the app grid. */
+    private fun openSearch() {
+        fun showResults() { windowSpec = library(); repaintWindow() }
+        val typing = Keyboard({ library.type(it); showResults() }, { library.delete(); showResults() }, ::closeSearch, ::closeSearch, ::keysChanged)
+        keyboard = typing
+        shownKeys = typing.keys
+        if (hover != null && popup == null) hover = shownKeys.first { it.label == "g" } // the middle; a popup keeps the highlight
+        render()
+    }
+
+    /** Leaves the results in the grid, or ends the search if nothing was typed. */
+    private fun closeSearch() {
+        val highlighted = hover in shownKeys
+        keyboard = null
+        shownKeys = emptyList()
+        if (library.query.isEmpty()) library.show(library.filter)
+        render()
+        if (highlighted) focus(tiles().firstOrNull())
     }
 
     /** Asks the helper to warn if typing would reach another app. */
@@ -1024,7 +1375,7 @@ class MainActivity : Activity(), SensorEventListener {
         ?: keyboard?.keys ?: (windowSpec?.tiles ?: emptyList()) + dockTiles
 
     /** The stick moves the browser's own pointer. */
-    private val onWeb get() = page == Page.BROWSER && popup == null
+    private val onWeb get() = page == Page.BROWSER && popup == null && !beside
 
     private fun focus(tile: Tile?) {
         if (tile === hover) return
@@ -1039,10 +1390,47 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun nextFrame() { Choreographer.getInstance().postFrameCallback(frame) }
 
+    /** Checks the battery, heat and connections once a second. */
+    private fun watchStatus() {
+        val time = SystemClock.uptimeMillis()
+        if (time - statusChecked < STATUS_MILLIS) return
+        statusChecked = time
+        val thermal = if (Build.VERSION.SDK_INT < 29) 0
+            else (getSystemService(Context.POWER_SERVICE) as PowerManager).currentThermalStatus
+        status.update(time, battery, thermal, helper != null, connectedControllers())
+        renderer.heat = status.heat
+        if (page == Page.BROWSER) {
+            @Suppress("DEPRECATION")
+            online = (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).activeNetworkInfo?.isConnected == true
+        }
+        if (statusLine() != shownStatus || now() != minute) repaintDock()
+    }
+
+    private fun statusLine(): StatusLine {
+        // Starting the helper takes a moment, and the user may have to allow root first.
+        val starting = SystemClock.uptimeMillis() - startedAt < HELPER_PATIENCE || root == Root.CHECKING
+        return statusLine(battery, status.charge, status.heat, health.state,
+            if (helper != null) true else if (starting) null else false,
+            if (gazeOn()) null else connectedControllers(),
+            if (page == Page.BROWSER) online else null)
+    }
+
+    /** Null if unknown. Android itself handles gamepads that the helper does not read. */
+    private fun connectedControllers(): Int? {
+        val read = controllers
+        if (read != null && read > 0) return read
+        val gamepad = InputDevice.getDeviceIds().any { id ->
+            InputDevice.getDevice(id)?.let { !it.isVirtual && it.sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD } == true
+        }
+        return if (gamepad) 1 else read
+    }
+
     /** Moves the stick pointer and follows the gaze. */
     private fun onFrame(seconds: Float) {
         followView(seconds)
         glideWindows(seconds)
+        if (steering.update(seconds)) stickMoved(steering.x, steering.y)
+        followBeam()
         if (!onWeb) moveCursor(seconds)
         else if (browserPointer.moving) {
             browserPointer.move(seconds)
@@ -1050,10 +1438,17 @@ class MainActivity : Activity(), SensorEventListener {
             showPointer()
             if (touching) browser?.touch(MotionEvent.ACTION_MOVE, browserPointer.x, browserPointer.y)
         }
+        updateTheatre(seconds)
         lens.update(seconds)
         updateLens()
+        if (trialUntil != 0L && SystemClock.uptimeMillis() > trialUntil) endTrial(false)
+        checkTracking()
+        watchStatus()
+        if (session.due(seconds)) session.flush(snapshot())
+        if (session.reopening) reopenNext(session.update(seconds, helper != null, canOpenWindows))
         if (message.isNotEmpty() && SystemClock.uptimeMillis() > messageUntil) { message = ""; repaintDock() }
-        else if (now() != minute) repaintDock()
+        // The user should not miss these, so they wait until VR is in sight and other messages are gone.
+        if (message.isEmpty() && inSight) status.next()?.let { toast(it); repaintDock() }
         gaze()
         if (notice?.urgent == false) {
             val time = SystemClock.uptimeMillis()
@@ -1064,7 +1459,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** Moves the bottom bar after the view, and the pointer along with it if it is on the bar. */
     private fun followView(seconds: Float) {
-        val carried = pointerShown && !onWeb && held == null && !touching && hitBar(cursor.direction()) != null
+        val carried = pointerShown && !beam.on && !onWeb && held == null && !touching && hitBar(cursor.direction()) != null
         val moved = bar.update(aim(Pose.forward(renderer.view)), seconds)
         if (moved == 0f) return
         renderer.barYaw = bar.yaw
@@ -1084,17 +1479,65 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     /** Where a direction meets the bottom bar, or the keyboard in its place. */
-    private fun hitBar(direction: FloatArray) = (if (keyboard != null) KEYBOARD_SHAPE else DOCK_SHAPE)
-        .hit(direction[0], direction[1], direction[2], bar.yaw)
+    private fun hitBar(direction: FloatArray) = if (inTheatre && theatre.bar < 0.5f) null
+        else (if (keyboard != null) KEYBOARD_SHAPE else DOCK_SHAPE).hit(direction[0], direction[1], direction[2], bar.yaw)
+
+    /** What the menu or browser is shown on. */
+    private val menuShape get() = if (inTheatre) THEATRE_SCREEN else WINDOW_SHAPE
 
     /** Where a direction meets the menu or browser. */
-    private fun hitMenu(direction: FloatArray) = WINDOW_SHAPE.hit(direction[0], direction[1], direction[2], renderer.menuYaw)
+    private fun hitMenu(direction: FloatArray) = menuShape.hit(direction[0], direction[1], direction[2], renderer.menuYaw)
+
+    /** A line about the motion of a Joy-Con. */
+    private fun turnedHand(line: String) {
+        if (!motion) return // sent before it was switched off
+        val was = beam.on
+        if (beam.ray(line, aim(Pose.forward(renderer.view)).first, SystemClock.uptimeMillis())) aimed = true
+        else if (was && !beam.on) { releaseTouch(); endBeam() } // it disconnected
+    }
+
+    /** Puts the pointer where a Joy-Con points, if one does. */
+    private fun followBeam() {
+        if (!beam.on) return
+        if (cursor.moving || browserPointer.moving) return dismissBeam()
+        if (binding || hidden || beam.update(SystemClock.uptimeMillis(), busy = touching || held != null)) return endBeam()
+        beam.touch(touching, cursor.yaw, cursor.y)
+        cursor.set(beam.yaw, beam.height)
+        pointerShown = true
+        renderer.raySide = if (beam.left) -HAND_SIDE else HAND_SIDE
+        val direction = cursor.direction()
+        val dragged = touching && aimed
+        aimed = false
+        if (!touching) beside = page == Page.BROWSER && popup == null &&
+            (hitPopup(direction) != null || hitBar(direction) != null || hitMenu(direction) == null)
+        if (onWeb) {
+            val (u, v) = menuShape.locate(wrap(cursor.yaw - renderer.menuYaw), cursor.y / WORKSPACE_RADIUS)
+            browserPointer.set(u * BROWSER_WIDTH, v * BROWSER_HEIGHT)
+            if (dragged) browser?.touch(MotionEvent.ACTION_MOVE, browserPointer.x, browserPointer.y)
+        } else if (dragged) touched?.let { touchApp(it, MotionEvent.ACTION_MOVE) }
+        showPointer()
+        if (!touching && held == null) focus(tileAt(direction))
+    }
+
+    /** The user went on with a stick or D-pad. The pointer stays where it is. */
+    private fun dismissBeam() {
+        beam.dismiss(SystemClock.uptimeMillis())
+        beside = false
+        renderer.raySide = 0f
+    }
+
+    private fun endBeam() {
+        dismissBeam()
+        if (held == null && !steering.pointer) hidePointer()
+        // A highlighted notification stays, and nobody points at it any more.
+        if (popup == null && layout?.tiles.orEmpty().any { it === hover }) focus(null)
+    }
 
     private fun moveCursor(seconds: Float) {
         val look = aim(Pose.forward(renderer.view))
         val window = held
-        if (window != null) { // it follows both the stick and the head
-            cursor.set(cursor.yaw + wrap(look.first - lastAim.first), cursor.y + look.second - lastAim.second)
+        if (window != null) { // it follows both the stick and the head, or a Joy-Con's ray
+            if (!beam.on) cursor.set(cursor.yaw + wrap(look.first - lastAim.first), cursor.y + look.second - lastAim.second)
             cursor.move(seconds)
             window.at.drag(cursor.yaw + heldYaw, cursor.y + heldY)
             showPointer()
@@ -1154,8 +1597,14 @@ class MainActivity : Activity(), SensorEventListener {
         if (lens.value != renderer.lens) {
             renderer.lens = lens.value
             lensChanged = time
-            lensTile()?.let { it.value = lens.value; repaintWindow() }
-        } else if (lensChanged != 0L && time - lensChanged > 500) saveLens()
+        }
+        if (lensChanged == 0L) return
+        if (time - sliderDrawn >= SLIDER_MILLIS) lensTile()?.takeIf { it.value != lens.value }?.let {
+            it.value = lens.value
+            sliderDrawn = time
+            repaintWindow()
+        }
+        if (time - lensChanged > 500) saveLens()
     }
 
     private fun saveLens() {
@@ -1187,6 +1636,7 @@ class MainActivity : Activity(), SensorEventListener {
         }
         if (tile != null) target = tile
         gazed = target
+        renderer.dotFar = inTheatre && hitBar(direction) == null && hitPopup(direction) == null
         val useGaze = gazeOn()
         // Focus follows the gaze when it moves, so it does not override the controller while the head is still.
         val focusable = if (useGaze) tile else null
@@ -1195,12 +1645,15 @@ class MainActivity : Activity(), SensorEventListener {
         val last = clicked
         if (last != null && tile?.covers(last) != true) clicked = null
         // While a system prompt covers the menus the activity is paused, and gaze must not select behind it.
-        val canDwell = useGaze && clicked == null && (resumed || overlay != null || windows.isNotEmpty())
+        // Nor should it press a video that is only being watched.
+        val watching = inTheatre && target is Spot
+        val canDwell = useGaze && !watching && clicked == null && !away && (resumed || overlay != null || windows.isNotEmpty())
         if (dwell.update(if (canDwell) target else null, SystemClock.uptimeMillis())) gazeClick()
         renderer.dwell = dwell.progress
     }
 
     private fun gazeClick() {
+        theatre.wake()
         when (val target = gazed) {
             is Tile -> {
                 if (target.kind != Tile.Kind.ARROW) clicked = target // resting on an arrow keeps turning pages
@@ -1222,18 +1675,19 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun showPointer() {
         renderer.pointer = if (!onWeb) onSurface(cursor.direction())
-            else WINDOW_SHAPE.point(browserPointer.x / BROWSER_WIDTH, browserPointer.y / BROWSER_HEIGHT, renderer.menuYaw)
+            else menuShape.point(browserPointer.x / BROWSER_WIDTH, browserPointer.y / BROWSER_HEIGHT, renderer.menuYaw)
     }
 
     /** The pointer's direction, moved nearer to lie on the menu or window under it, as wide ones curve toward the viewer. */
     private fun onSurface(direction: FloatArray): FloatArray {
         val away = if (hitPopup(direction) != null) POPUP_SHAPE.distance(wrap(cursor.yaw - renderer.popupYaw))
             else if (hitBar(direction) != null) return direction
-            else if (!appOpen) { if (hitMenu(direction) == null) return direction else WINDOW_SHAPE.distance(wrap(cursor.yaw - renderer.menuYaw)) }
+            else if (!appOpen) { if (hitMenu(direction) == null) return direction else menuShape.distance(wrap(cursor.yaw - renderer.menuYaw)) }
             else windowAt(direction)?.at?.let { it.shape.distance(wrap(cursor.yaw - it.yaw)) } ?: return direction
         return FloatArray(3) { direction[it] * away / WORKSPACE_RADIUS }
     }
 
+    /** While a Joy-Con points, it is back in the next frame. */
     private fun hidePointer() { pointerShown = false; renderer.pointer = null }
 
     /** Touches an app window at the pointer. */
@@ -1255,24 +1709,50 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun stickMoved(x: Float, y: Float) {
+        if (x != 0f || y != 0f) theatre.wake()
+        if (stickSpeed(x, y) != 0f to 0f) dismissBeam()
         if (!onWeb) cursor.stick(x, y) else browserPointer.stick(x, y)
     }
 
     /** R2 touches at the pointer, and holding it while moving drags. A saved R2 binding takes priority. */
     private fun trigger(down: Boolean) {
         val token = DualSense.token(DualSense.Button.R2)
-        if (!down) releaseTouch(MotionEvent.ACTION_UP)
-        else if (binding >= 0 || prefs.contains(token)) press(token)
-        else if (appOpen || popup != null) {
-            if (held != null) return
-            if (!pointing()) summon() // the first pull only shows where it would touch
-            else pressPointer(hold = true)
-        }
-        else if (page == Page.BROWSER && pointerShown) {
+        if (!down) { releaseTouch(MotionEvent.ACTION_UP); letGo(token) }
+        else if (hidden || binding || prefs.contains(token)) press(token)
+        else if (appOpen || popup != null || page == Page.BROWSER && pointerShown) pointerDown()
+        else press(token) // browser without a pointer: click where you look
+    }
+
+    /** Touches at the pointer until [releaseTouch]. If it is hidden, this only shows where it would touch. */
+    private fun pointerDown() {
+        theatre.wake()
+        if (held != null) return
+        if (!onWeb) { if (pointing()) pressPointer(hold = true) else summon() }
+        else if (!pointerShown) { pointerShown = true; showPointer() }
+        else {
             touching = true
             browser?.touch(MotionEvent.ACTION_DOWN, browserPointer.x, browserPointer.y)
         }
-        else press(token) // browser without a pointer: click where you look
+    }
+
+    /** Switches between the directions driving the pointer, and moving a highlight or scrolling. */
+    private fun switchPointer() {
+        val on = !steering.pointer
+        steering.pointer = on
+        windows.forEach { it.pointer.active = on }
+        browser?.showPointerOn(on)
+        if (!on) hidePointer() else if (onWeb) { pointerShown = true; showPointer() } else summon()
+        toast(if (on) "Pointer on: move it with the directions, press with Select" else "Pointer off")
+        repaintDock()
+        repaintTitles()
+    }
+
+    /** A button, D-pad or stick was released: its token without the value, or empty for all of them. */
+    private fun letGo(name: String) {
+        lens.release()
+        making?.release(name)
+        if (steering.release(name)) releaseTouch(MotionEvent.ACTION_UP)
+        if (name.isEmpty() && steering.moving) drop()
     }
 
     /** Presses the menu button or app window under the pointer. */
@@ -1296,16 +1776,40 @@ class MainActivity : Activity(), SensorEventListener {
     /** L2 holds the window under the pointer, or the one you look at. A saved L2 binding takes priority. */
     private fun grip(down: Boolean) {
         val token = DualSense.token(DualSense.Button.L2)
-        if (!down) { held = null; return }
-        if (binding >= 0 || prefs.contains(token) || !appOpen) return press(token)
-        val window = target() ?: return
+        if (!down) {
+            letGo(token)
+            if (!prefs.contains(token)) drop() // else it may have been a direction that moves the window
+            return
+        }
+        if (hidden || binding || prefs.contains(token) || !appOpen) return press(token)
+        hold(target() ?: return)
+    }
+
+    /** The window now follows the pointer and the head, until [drop]. */
+    private fun hold(window: AppWindow) {
         releaseTouch()
         toFront(window)
-        summon()
+        if (!beam.on) summon()
         heldYaw = wrap(window.at.yaw - cursor.yaw)
         heldY = window.at.y - cursor.y
         lastAim = aim(Pose.forward(renderer.view))
         held = window
+    }
+
+    private fun drop() {
+        if (held != null) session.changed()
+        held = null
+        if (!steering.moving) return
+        steering.stop()
+        if (!steering.pointer) hidePointer() // else Select would press the Move button again
+    }
+
+    /** The Move button in a window's title. */
+    private fun pickUp(window: AppWindow) {
+        hold(window)
+        steering.grab()
+        toast("Move it with the directions or your head, then press Select")
+        repaintDock()
     }
 
     /** The window that buttons act on: under the pointer or, with no pointer, where you look. Otherwise the front one. */
@@ -1315,9 +1819,10 @@ class MainActivity : Activity(), SensorEventListener {
     private fun toFront(window: AppWindow) {
         if (windows.lastOrNull() === window) return
         windows = windows - window + window
+        session.changed()
         renderer.panels = windows.map { it.panel }
         window.id?.let { send("F $it") }
-        if (keyboard != null) checkFocus()
+        if (appOpen && keyboard != null) checkFocus()
         repaintTitles()
     }
 
@@ -1327,6 +1832,7 @@ class MainActivity : Activity(), SensorEventListener {
         window.panel.rotate(!window.at.landscape)
         window.display?.resize(window.panel.width, window.panel.height, APP_DPI)
         arrange(ordered(), center = rowYaw)
+        session.changed()
     }
 
     private var opened = listOf<AppWindow>() // in the order they were opened, for the layout
@@ -1338,17 +1844,17 @@ class MainActivity : Activity(), SensorEventListener {
             return if (windows.isEmpty() && helper != null) openVrApp() else go(Page.VR_OPEN)
         }
         val pkg = app.pkg
-        windows.lastOrNull { it.pkg == pkg }?.let { toFront(it); return go(Page.APP) }
+        windows.lastOrNull { it.pkg == pkg }?.let { library.opened(app); toFront(it); return go(Page.APP) }
         if (helper == null) { toast("Start the helper first (see README)"); return repaintDock() }
         if (windows.size >= MAX_WINDOWS) { toast("Close a window first: $MAX_WINDOWS are open"); return repaintDock() }
         withProjection { launch(app) }
     }
 
-    /** Runs [run] once this app may show others, which Android asks the user about. */
+    /** Runs [run] once this app may show others, which Android asks the user about before Android 14. */
     private fun withProjection(failed: () -> Unit = {}, run: () -> Unit) {
-        if (projection != null) return run()
+        if (canOpenWindows) return run()
         pending.add(run to failed)
-        if (pending.size == 1) askProjection() // otherwise the prompt is showing
+        if (!asking) askProjection()
     }
 
     /** Asked when opening a VR app costs something. */
@@ -1357,7 +1863,7 @@ class MainActivity : Activity(), SensorEventListener {
             if (windows.isEmpty()) null else "This closes your open app windows.",
             if (helper != null) null else "The helper is not connected, so no controller button\ncan bring you back here.")
         return WindowSpec("Open ${opening?.label}", "VR app",
-            listOf(button("Cancel", 660f) { open(Page.LIBRARY) }, button("Open", 320f) { openVrApp() }),
+            listOf(button("Cancel", 660f) { go(Page.LIBRARY) }, button("Open", 320f) { openVrApp() }),
             R.drawable.ic_vrapp, (notes.ifEmpty { listOf("It takes over the whole screen.") }).joinToString("\n"))
     }
 
@@ -1370,6 +1876,8 @@ class MainActivity : Activity(), SensorEventListener {
             // On a DualSense only PS leaves, as games need the other buttons.
             val buttons = prefs.all.filter { it.value == Action.HOME.name && !it.key.startsWith("ds:") }.keys
             send((listOf("O", app.component, homes.joinToString(",").ifEmpty { "-" }) + buttons).joinToString(" "))
+            library.opened(app)
+            if (session.reopening) session.discard()
             windows.forEach { removeWindow(it) } // the helper has closed their apps
             leave() // the VR app must be seen
         } else try {
@@ -1377,57 +1885,132 @@ class MainActivity : Activity(), SensorEventListener {
             startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
                 .setComponent(ComponentName.unflattenFromString(app.component))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
+            library.opened(app)
         } catch (e: RuntimeException) { // gone, or not open to other apps
             toast("${app.label} did not open: ${e.message}")
-            away = false
+            setAway(false)
             updateOverlay()
         }
         go(Page.LIBRARY)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        asking = false
         val waiting = pending.toList()
         pending.clear()
         if (resultCode != RESULT_OK || data == null) { waiting.forEach { it.second() }; toast("Screen permission denied"); return render() }
         try {
             val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            projection = manager.getMediaProjection(resultCode, data)
+            projection = manager.getMediaProjection(resultCode, data)?.also { watchProjection(it) }
         } catch (e: Exception) { waiting.forEach { it.second() }; toast("No screen access: ${e.message}"); return render() }
         waiting.forEach { it.first() }
     }
 
+    /** Android ends screen access when another app starts to record or cast. The windows' displays end with it. */
+    private fun watchProjection(watched: MediaProjection) = watched.registerCallback(object : MediaProjection.Callback() {
+        override fun onStop() {
+            if (projection !== watched) return
+            projection = null
+            if (windows.isEmpty()) return
+            toast("Android ended screen access: app windows closed")
+            repaintDock()
+            windows.forEach { window -> window.id?.let { send("C $it") } }
+            loseWindows()
+        }
+    }, null)
+
+    /** Takes out all windows because their apps cannot be shown any more, and offers to open them again. */
+    private fun loseWindows() {
+        val before = snapshot()
+        windows.forEach { removeWindow(it) }
+        session.lost(before)
+        offerAgain()
+    }
+
     private fun launch(app: App) {
+        library.opened(app)
+        session.moveOn()
         rowYaw = menuYaw // the menu may have been opened facing another way
-        openWindow(app.label, app.component.substringBefore('/')) { id -> send("L $id ${app.component}") }
+        openWindow(app.label, app.pkg, app.component) { id -> send("L $id ${app.component}") }
         go(Page.APP)
     }
 
+    /** The app windows as they are now. */
+    private fun snapshot() = sessionOf(
+        opened.map { SavedWindow(it.pkg, it.component, it.at.landscape, it.at.moved, it.at.yaw, it.at.y) },
+        windows.lastOrNull()?.pkg ?: "")
+
+    /** The windows to offer again that can be opened now. */
+    private fun toReopen(): List<SavedWindow> {
+        val offered = session.offered ?: return emptyList()
+        return reopenable(offered, apps.filter { !opensInVr(it) }.groupBy({ it.pkg }, { it.component }),
+            windows.map { it.pkg }.toSet(), MAX_WINDOWS - windows.size)
+    }
+
+    private fun reopen(found: List<SavedWindow>) {
+        rowYaw = menuYaw
+        session.reopen(found)
+        toast(if (helper == null) "Waiting for the helper" else "Opening your apps")
+        go(Page.HOME)
+    }
+
+    private fun reopenNext(step: Reopen) {
+        when (step) {
+            is Reopen.Wait -> {}
+            is Reopen.Ask -> withProjection({ session.cancel(); offerAgain() }) {}
+            is Reopen.Open -> reopenWindow(step.window)
+            is Reopen.Drop -> windows.firstOrNull { it.pkg == step.window.pkg }?.let { window ->
+                window.id?.let { send("C $it") }
+                removeWindow(window)
+            }
+            is Reopen.Done -> {
+                windows.firstOrNull { it.pkg == step.front }?.let { toFront(it) }
+                toast(if (step.opened == 1) "1 app is open again" else "${step.opened} apps are open again")
+                repaintDock()
+            }
+            is Reopen.GiveUp -> { toast("The helper did not connect"); repaintDock(); offerAgain() }
+        }
+    }
+
+    private fun reopenWindow(saved: SavedWindow) {
+        if (windows.any { it.pkg == saved.pkg }) return session.opened(saved.pkg)
+        if (windows.size >= MAX_WINDOWS) return session.closed(saved.pkg)
+        openWindow(labelOf(saved.pkg), saved.pkg, saved.component, saved) { id -> send("L $id ${saved.component}") }
+        if (page == Page.HOME && setup == null && !binding) go(Page.APP) else repaintTitles() // the user may be in a menu by now
+    }
+
+    /** Shows the offer to reopen windows, unless the user is busy with something else. */
+    private fun offerAgain() { if (page == Page.HOME && setup == null && !binding) home() }
+
     /** Something opened in a new task: from an open app, a notification or a call. Without a window it would cover VR. */
     private fun adopt(task: String, pkg: String) {
+        if (away) return // the user is on the phone's own screen; the helper offers it again if it covers VR later
         if (windows.size >= MAX_WINDOWS) {
             toast("Close a window first: $MAX_WINDOWS are open")
             repaintDock()
             return send("W 0 $task")
         }
         withProjection({ send("W 0 $task") }) {
-            openWindow(labelOf(pkg), pkg, failed = { send("W 0 $task") }) { id -> send("W $id $task") }
+            openWindow(labelOf(pkg), pkg, "", failed = { send("W 0 $task") }) { id -> send("W $id $task") }
             releaseTouch()
-            if (!appOpen && setup == null && binding < 0) go(Page.APP) else repaintTitles() // it asked for attention
+            if (!appOpen && setup == null && !binding) go(Page.APP) else repaintTitles() // it asked for attention
         }
     }
 
-    /** Adds a window next to the others. [fill] gets the display id once the display exists. */
-    private fun openWindow(label: String, pkg: String, failed: () -> Unit = {}, fill: (Int) -> Unit) {
+    /**
+     * Adds a window next to the others, or where it was [saved]. [component] is what starts its app, or empty if that
+     * runs already. [fill] gets the display id once the display exists.
+     */
+    private fun openWindow(label: String, pkg: String, component: String, saved: SavedWindow? = null, failed: () -> Unit = {},
+                           fill: (Int) -> Unit) {
         lateinit var window: AppWindow
         val panel = AppPanel { surface ->
             runOnUiThread {
                 val existing = window.display
-                if (window !in windows) { surface.release(); if (existing == null) failed() } // closed before it was ready
+                if (isDestroyed || window !in windows) { surface.release(); if (existing == null) failed() } // closed before it was ready
                 else if (existing != null) existing.surface = surface
                 else try {
-                    val created = projection!!.createVirtualDisplay("vr-app", window.panel.width, window.panel.height, APP_DPI,
-                        DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
-                        surface, null, null)
+                    val created = createDisplay(window.panel, surface)
                     window.display = created
                     fill(created.display.displayId)
                 } catch (e: Exception) {
@@ -1437,48 +2020,67 @@ class MainActivity : Activity(), SensorEventListener {
                 }
             }
         }
-        window = AppWindow(label, pkg, panel,
+        if (saved?.landscape == true) panel.rotate(true)
+        window = AppWindow(label, pkg, component, panel,
             onClose = { closing -> closing.id?.let { send("C $it") }; removeWindow(closing) },
             onKeyboard = { on -> // on another window's title it moves the keyboard there
                 val front = windows.lastOrNull() === on
                 toFront(on)
                 if (front || keyboard == null) toggleKeyboard()
-            })
+            },
+            onMove = { pickUp(it) },
+            onPointer = { switchPointer() })
+        window.pointer.active = steering.pointer
         windows = windows + window
         opened = opened + window
         renderer.panels = windows.map { it.panel }
-        arrange(ordered(), window.at, aim(Pose.forward(renderer.view)).first, rowYaw)
+        if (saved != null && session.placed) window.at.putBack(saved, rowYaw)
+        else arrange(ordered(), window.at, aim(Pose.forward(renderer.view)).first, rowYaw)
+        session.changed()
         watchPopups()
         view.queueEvent { renderer.attach(panel) }
+    }
+
+    /** A display for one app window. It is public, so that the helper may put other apps on it. */
+    private fun createDisplay(panel: AppPanel, surface: Surface): VirtualDisplay {
+        val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+        if (needsProjection)
+            return projection!!.createVirtualDisplay("vr-app", panel.width, panel.height, APP_DPI, flags, surface, null, null)!!
+        val manager = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        return manager.createVirtualDisplay("vr-app", panel.width, panel.height, APP_DPI, surface, flags)!!
     }
 
     /** Takes a window out of the scene. Its app has closed or is about to. */
     private fun removeWindow(window: AppWindow) {
         if (window !in windows) return
         if (touched === window) { touching = false; touched = null }
-        if (held === window) held = null
+        if (held === window) drop()
         windows = windows - window
         opened = opened - window
+        session.closed(window.pkg)
+        session.changed()
         renderer.panels = windows.map { it.panel }
         window.display?.release()
         view.queueEvent { renderer.detach(window.panel) }
         arrange(ordered(), center = rowYaw)
         watchPopups()
         windows.lastOrNull()?.id?.let { send("F $it") }
-        if (windows.isEmpty() && appOpen) go(Page.HOME) else repaintTitles()
+        if (windows.isEmpty() && appOpen) { go(Page.HOME); offerAgain() } else repaintTitles()
+        if (windows.isEmpty() && away && stopped && overlay == null && active) release() // nothing needs VR now
     }
 
-    private fun send(line: String) { io.execute { helper?.println(line) } }
+    private fun send(line: String) { if (!io.isShutdown) io.execute { helper?.println(line) } }
 
     private fun press(token: String) {
-        if (binding >= 0) {
-            prefs.edit().putString(token, Action.values()[binding].name).apply()
-            binding = if (binding + 1 < Action.values().size) binding + 1 else -1
-            if (binding < 0 && setup != null) return finishSetup(true)
-            return render()
+        if (hidden) { // only the way back works, so that nothing unseen is pressed
+            val bound = prefs.getString(token, null)
+            if (if (bound != null) bound == Action.HOME.name else DualSense.defaultAction(token) == Action.HOME) send("M")
+            return
         }
+        theatre.wake()
+        making?.let { return bind(it, token) }
         // A stick moves a focused slider even if only other buttons are bound to Left and Right.
-        if (hover?.kind == Tile.Kind.SLIDER && !prefs.contains(token)) {
+        if (popup == null && hover?.kind == Tile.Kind.SLIDER && !prefs.contains(token)) {
             val sign = Sticks.sideways(token)
             if (sign != 0) return lens.press(sign)
         }
@@ -1487,7 +2089,9 @@ class MainActivity : Activity(), SensorEventListener {
         if (prefs.all.isEmpty() && !token.startsWith("ds:")) {
             if (setup == SetupStep.WELCOME || setup == SetupStep.ROOT) return // the root notice comes first
             if (setup != null) setup = SetupStep.LAYOUT
-            return startBinding()
+            startBinding()
+            making?.hold(token) // the same push must not count for the first action
+            return
         }
         // The phone's own buttons are out of reach in the viewer.
         if (!prefs.contains(token)) when (token) {
@@ -1495,12 +2099,19 @@ class MainActivity : Activity(), SensorEventListener {
             DualSense.token(DualSense.Button.L1) -> return changeVolume(AudioManager.ADJUST_LOWER)
             DualSense.token(DualSense.Button.R1) -> return changeVolume(AudioManager.ADJUST_RAISE)
         }
-        if (appOpen && token == DualSense.token(DualSense.Button.SQUARE) && !prefs.contains(token)) return toggleKeyboard()
+        if (Sticks.recenters(token) && !prefs.contains(token)) return recenter()
+        if (token == DualSense.token(DualSense.Button.SQUARE) && !prefs.contains(token)) {
+            if (appOpen) toggleKeyboard()
+            else if (page == Page.LIBRARY && setup == null && popup == null) {
+                if (keyboard != null) closeSearch() else { library.startSearch(); openSearch() }
+            }
+            return
+        }
         val action = prefs.getString(token, null)?.let { Action.valueOf(it) } ?: preset
             // Unbound R2 selects in the menus and browser.
             ?: (if (token == DualSense.token(DualSense.Button.R2) && !appOpen) Action.SELECT else return)
         // The popup or notification you look at, unless the pointer is in use.
-        if (action == Action.SELECT && (onWeb || !pointing()) && layout?.tiles.orEmpty().any { it === gazed }) {
+        if (action == Action.SELECT && (onWeb && !beam.on || !pointing()) && layout?.tiles.orEmpty().any { it === gazed }) {
             dwell.consume()
             return gazeClick()
         }
@@ -1508,8 +2119,14 @@ class MainActivity : Activity(), SensorEventListener {
             Action.SELECT -> return if (pointing()) pressPointer(hold = false)
                 else hover?.takeIf { it in tiles() }?.run?.invoke() ?: focus(tiles().firstOrNull())
             Action.BACK -> return closePopup()
-            Action.UP, Action.DOWN, Action.LEFT, Action.RIGHT -> { hidePointer(); return move(action) }
+            Action.UP, Action.DOWN, Action.LEFT, Action.RIGHT -> { highlight(); return move(action) }
             Action.HOME, Action.ROTATE -> {}
+        }
+        if (appOpen || page == Page.BROWSER) when (steering.press(action, token, aiming = beam.on && pointing())) {
+            Steered.NO -> {}
+            Steered.DIRECTION -> return
+            Steered.TOUCH -> { releaseTouch(); return pointerDown() }
+            Steered.DROP -> return drop()
         }
         if (appOpen) {
             if (action == Action.HOME) return open(Page.LIBRARY)
@@ -1524,13 +2141,13 @@ class MainActivity : Activity(), SensorEventListener {
             }
             if (keyboard != null) when (action) {
                 Action.BACK -> return toggleKeyboard()
-                Action.UP, Action.DOWN, Action.LEFT, Action.RIGHT -> { hidePointer(); return move(action) }
+                Action.UP, Action.DOWN, Action.LEFT, Action.RIGHT -> { highlight(); return move(action) }
                 else -> {}
             }
             val window = target() ?: return
             if (action == Action.ROTATE) return rotate(window)
             toFront(window)
-            if (action != Action.BACK) hidePointer() // back to D-pad navigation
+            if (action != Action.BACK) highlight() // back to D-pad navigation
             val code = when (action) {
                 Action.UP -> KeyEvent.KEYCODE_DPAD_UP
                 Action.DOWN -> KeyEvent.KEYCODE_DPAD_DOWN
@@ -1547,7 +2164,7 @@ class MainActivity : Activity(), SensorEventListener {
             when (action) {
                 Action.SELECT -> {
                     val at = gazed
-                    if (pointerShown) click(browserPointer.x, browserPointer.y)
+                    if (pointerShown && !beam.on) click(browserPointer.x, browserPointer.y)
                     else if (at != null) { dwell.consume(); gazeClick() }
                 }
                 Action.UP -> browser?.scroll(-0.4f)
@@ -1567,29 +2184,32 @@ class MainActivity : Activity(), SensorEventListener {
             Action.SELECT -> if (pointing()) pressPointer(hold = false) else hover?.run?.invoke() ?: focus(tiles().firstOrNull())
             Action.BACK -> if (page != Page.HOME) back()
             Action.HOME -> home()
-            Action.ROTATE -> {}
-            else -> { hidePointer(); move(action) } // back to the highlight
+            Action.ROTATE -> if (page == Page.LIBRARY && popup == null)
+                gridApps[if (pointing()) tileAt(cursor.direction()) else hover]?.let { toggleFavorite(it) }
+            else -> { highlight(); move(action) }
         }
     }
 
+    /** Back from pointing to the highlight. */
+    private fun highlight() { dismissBeam(); hidePointer() }
+
     private fun back() = when (page) {
         Page.PICKER -> folderUp()
-        Page.BACKGROUND, Page.RESET, Page.VR_APPS -> go(Page.SETTINGS)
-        Page.VR_OPEN -> open(Page.LIBRARY)
+        Page.BACKGROUND, Page.VIEWER, Page.RESET, Page.VR_APPS, Page.CONTROLLERS -> go(Page.SETTINGS)
+        Page.VR_OPEN -> go(Page.LIBRARY)
+        Page.LIBRARY -> if (keyboard != null) closeSearch() else if (library.back()) render() else home()
         Page.NOTICE -> open(Page.NOTICES)
+        Page.VIEWER_TRIAL -> endTrial(false)
         else -> home()
     }
 
     /** D-pad focus. Past the side of a grid it turns the page. */
     private fun move(action: Action) {
-        if (hover?.kind == Tile.Kind.SLIDER && (action == Action.LEFT || action == Action.RIGHT))
+        if (popup == null && hover?.kind == Tile.Kind.SLIDER && (action == Action.LEFT || action == Action.RIGHT))
             return lens.press(if (action == Action.LEFT) -1 else 1)
-        val spec = windowSpec
-        // The dock is treated as lying below the window.
         val tiles = tiles()
-        val rects = tiles.mapIndexed { i, t ->
-            floatArrayOf(t.x, t.y + if (popup != null || i < (spec?.tiles?.size ?: 0)) 0 else WINDOW_HEIGHT, t.w, t.h)
-        }
+        // The dock is treated as lying below the window.
+        val rects = tiles.map { floatArrayOf(it.x, it.y + if (it.kind == Tile.Kind.DOCK) WINDOW_HEIGHT else 0, it.w, it.h) }
         val current = tiles.indexOfFirst { it === hover }
         val next = neighbor(rects, current, action)
         if (next == current && (hover?.kind == Tile.Kind.APP || hover?.kind == Tile.Kind.FILE) &&
@@ -1606,15 +2226,22 @@ class MainActivity : Activity(), SensorEventListener {
         Thread {
             var askedRoot = false
             var replaced = false
+            var silent = 0
+            var connectedAt = 0L
             while (active && mine == generation) {
                 try {
                     val s = Socket("127.0.0.1", PORT)
                     socket = s
+                    reached = true
+                    s.getOutputStream().write("$GREETING\n".toByteArray())
                     val lines = s.getInputStream().bufferedReader()
-                    // Another build's helper does not understand this one's window commands.
-                    s.soTimeout = 3000
+                    s.soTimeout = HELPER_WAIT
                     val first = try { lines.readLine() } catch (e: SocketTimeoutException) { null }
                     s.soTimeout = 0
+                    // A slow helper is left alone. Ending it would leave Android's settings as it changed them.
+                    if (first == null && ++silent < SILENT_TRIES) { s.close(); Thread.sleep(1500); continue }
+                    silent = 0
+                    // Another build's helper does not understand this one's window commands.
                     if (first != "V " + buildId(packageCodePath, File(packageCodePath).lastModified())) {
                         s.close()
                         if (!replaced) {
@@ -1626,38 +2253,55 @@ class MainActivity : Activity(), SensorEventListener {
                         continue
                     }
                     replaced = false
+                    connectedAt = SystemClock.uptimeMillis()
                     helper = PrintWriter(s.getOutputStream(), true)
-                    runOnUiThread { render(); watchPopups() }
+                    later { if (away) tellSight(); if (motion) send("Z 1"); render(); watchPopups() }
                     lines.forEachLine { line ->
-                        runOnUiThread {
+                        later {
                             if (line.startsWith("B ")) press(line.substring(2))
                             else if (line.startsWith("S ")) { toast(line.substring(2)); repaintDock() }
                             else if (line.startsWith("R ")) trigger(line.substring(2) != "0")
+                            else if (line.startsWith("Z ")) turnedHand(line)
                             else if (line.startsWith("G ")) grip(line.substring(2) != "0")
                             else if (line.startsWith("N ")) line.split(" ").let { adopt(it[1], it[2]) }
                             else if (line.startsWith("X ")) windows.firstOrNull { it.id == line.substring(2).toInt() }?.let { removeWindow(it) }
-                            else if (line == "U") lens.release()
-                            else if (line == "E") { away = false; updateOverlay() } // the VR app did not open
-                            else if (line.startsWith("D ")) swiped(line.substring(2).toFloatOrNull() ?: 0f)
-                            else if (line.startsWith("P ")) line.split(" ").let { stickMoved(it[1].toFloat(), it[2].toFloat()) }
+                            else if (line.startsWith("Y ")) windows.firstOrNull { it.id == line.substring(2).toInt() }?.let { session.opened(it.pkg) }
+                            else if (line.startsWith("J ")) controllerCount(line)?.let { controllers = it }
+                            else if (line == "U" || line.startsWith("U ")) letGo(line.drop(2))
+                            else if (line == "E") { setAway(false); updateOverlay() } // the VR app did not open
+                            else if (line.startsWith("D ")) { if (!hidden) swiped(line.substring(2).toFloatOrNull() ?: 0f) }
+                            else if (line.startsWith("P ")) line.split(" ").let {
+                                val name = it.getOrNull(3) // of a controller whose stick the user can bind instead
+                                if (name == null || !binding && Sticks.drivesPointer(name, prefs.all.keys))
+                                    stickMoved(it[1].toFloat(), it[2].toFloat())
+                            }
                         }
                     }
                 } catch (e: Exception) {
-                    if (!askedRoot) { askedRoot = true; runOnUiThread { checkRoot() } }
+                    reached = false
+                    // Leaving VR closes the connection too, and must not start another helper.
+                    if (!askedRoot && active && mine == generation) { askedRoot = true; runOnUiThread { checkRoot() } }
                 }
                 val wasConnected = helper != null
                 helper = null
-                if (wasConnected) runOnUiThread { render(); watchPopups() }
-                runOnUiThread {
+                // One that ran for a while may be started again. One that keeps failing would ask for root each time.
+                if (wasConnected && SystemClock.uptimeMillis() - connectedAt > 60_000) askedRoot = false
+                if (wasConnected) later { render(); watchPopups() }
+                later {
+                    making?.release("")
+                    if (mine == generation) controllers = null
                     lens.release()
                     touching = false
                     touched = null
-                    held = null
+                    drop()
+                    steering.stop()
+                    if (beam.on) endBeam()
+                    beam.clear()
                     cursor.stick(0f, 0f)
                     browserPointer.stick(0f, 0f)
                     if (wasConnected && windows.isNotEmpty()) { // nothing can control or close them now
-                        toast("Helper stopped: app windows closed")
-                        windows.forEach { removeWindow(it) }
+                        status.note(PhoneStatus.Topic.HELPER, "Helper stopped: app windows closed")
+                        loseWindows()
                     }
                 }
                 Thread.sleep(1500)
@@ -1669,13 +2313,19 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onStart() {
         super.onStart()
         stopped = false
-        away = false
+        setAway(false)
         view.onResume()
-        if (!active) { active = true; connect() }
-        val sensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
-            ?: sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-        if (sensor == null) toast("No motion sensor")
-        else sensors.registerListener(this, sensor, SensorManager.SENSOR_DELAY_FASTEST, tracking)
+        if (!active) { // else it goes on, as a restart can move the front
+            active = true
+            status.restart()
+            controllers = null
+            startedAt = SystemClock.uptimeMillis()
+            registerReceiver(batteryChanges, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let { readBattery(it) }
+            connect()
+            startTracking()
+        }
+        health.hold(SystemClock.elapsedRealtimeNanos())
+        readDisplay()
         if (page == Page.BROWSER) browser?.resume()
         if (!running) { running = true; lastFrame = 0L; nextFrame() }
         updateOverlay()
@@ -1685,7 +2335,7 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onResume() {
         super.onResume()
         resumed = true
-        away = false
+        setAway(false)
         updateOverlay()
         updateAmbient()
     }
@@ -1697,8 +2347,16 @@ class MainActivity : Activity(), SensorEventListener {
         super.onPause()
     }
 
+    /** Exit VR, or the phone's Back button. */
+    override fun finish() {
+        session.end()
+        super.finish()
+        updateOverlay() // onPause does this too, but not if an app window has the focus
+    }
+
     override fun onStop() {
         stopped = true
+        session.flush(snapshot()) // Android may end the app from now on
         // Under the overlay something else is in front, but the user still sees VR.
         if (overlay == null) {
             browser?.pause()
@@ -1710,16 +2368,21 @@ class MainActivity : Activity(), SensorEventListener {
     private fun release() {
         saveLens()
         lens.release()
+        steering.stop()
+        if (active) unregisterReceiver(batteryChanges)
         active = false
         running = false
         Choreographer.getInstance().removeFrameCallback(frame)
         io.execute { socket?.close() }
         sensors.unregisterListener(this)
+        displays.unregisterDisplayListener(displayChanges)
         view.onPause()
     }
 
     override fun onDestroy() {
+        if (isFinishing) session.end() else if (session.reopening) session.cancel() else session.flush(snapshot())
         unregisterReceiver(leaving)
+        inputs.unregisterInputDeviceListener(inputChanges)
         lower()
         PopupService.current?.watch(null)
         if (PopupService.client === alerts) PopupService.client = null
@@ -1730,7 +2393,7 @@ class MainActivity : Activity(), SensorEventListener {
         ambient?.release()
         ambient = null
         windows.forEach { it.display?.release() }
-        projection?.stop()
+        projection.also { projection = null }?.stop()
         io.shutdown()
         trackingThread.quit()
         previewRound++
@@ -1743,12 +2406,12 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onBackPressed() {
         if (SystemClock.uptimeMillis() < backIgnored) return // meant for a popup that was already gone
         val step = setup
-        if (step != null && binding >= 0) cancelBinding()
+        if (step != null && binding) cancelBinding()
         else if (step?.previous() != null) showSetup(step.previous()!!)
-        else if (step != null || page == Page.HOME && binding < 0) @Suppress("DEPRECATION") super.onBackPressed()
+        else if (step != null || page == Page.HOME && !binding) @Suppress("DEPRECATION") super.onBackPressed()
         else if (page == Page.BROWSER) { if (browser?.back() != true) closeBrowser() }
-        else if (binding >= 0) home()
-        else if (keyboard != null) toggleKeyboard()
+        else if (binding) home()
+        else if (appOpen && keyboard != null) toggleKeyboard()
         else if (appOpen) open(Page.LIBRARY)
         else back()
     }
@@ -1765,11 +2428,11 @@ class MainActivity : Activity(), SensorEventListener {
         val gamepad = event.source and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD
         if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) return volumeKey(event)
         if (!gamepad) return super.dispatchKeyEvent(event)
-        if (event.action == KeyEvent.ACTION_UP) lens.release()
-        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) return true
+        if (event.repeatCount != 0) return true
         val pad = event.device
-        if (pad == null || !DualSense.matches(pad.vendorId, pad.productId)) press("k:${event.keyCode}")
-        else dualSenseButton(pad, event)?.let { press(DualSense.token(it)) }
+        val token = if (pad == null || !DualSense.matches(pad.vendorId, pad.productId)) "k:${event.keyCode}"
+            else dualSenseButton(pad, event)?.let { DualSense.token(it) } ?: return true
+        if (event.action == KeyEvent.ACTION_DOWN) press(token) else if (event.action == KeyEvent.ACTION_UP) letGo(token)
         return true
     }
 
@@ -1846,48 +2509,107 @@ class MainActivity : Activity(), SensorEventListener {
         val y = Math.round(event.getAxisValue(MotionEvent.AXIS_HAT_Y))
         val pad = event.device
         val dualSense = pad != null && DualSense.matches(pad.vendorId, pad.productId)
-        if (x != hatX) {
-            hatX = x
-            if (x == 0) lens.release() else press(if (dualSense) DualSense.token(DualSense.direction(true, x)!!) else "x:$x")
-        }
-        if (y != hatY) {
-            hatY = y
-            if (y != 0) press(if (dualSense) DualSense.token(DualSense.direction(false, y)!!) else "y:$y")
-        }
+        if (x != hatX) { hatX = x; turned(true, x, "x", dualSense) }
+        if (y != hatY) { hatY = y; turned(false, y, "y", dualSense) }
         // A right Joy-Con reports its only stick on the right stick's axes.
-        val (axisX, axisY) = if (pad != null && pad.vendorId == 0x057e && pad.productId == 0x2007)
+        val rightJoyCon = pad != null && pad.vendorId == 0x057e && pad.productId == 0x2007
+        val (axisX, axisY) = if (rightJoyCon)
             (if (pad.getMotionRange(MotionEvent.AXIS_Z) != null) MotionEvent.AXIS_Z to MotionEvent.AXIS_RZ
                 else MotionEvent.AXIS_RX to MotionEvent.AXIS_RY)
             else MotionEvent.AXIS_X to MotionEvent.AXIS_Y
         val sx = DualSense.stick(stickX, event.getAxisValue(axisX))
         val sy = DualSense.stick(stickY, event.getAxisValue(axisY))
-        if (sx != stickX) {
-            stickX = sx
-            if (sx == 0) lens.release()
-            else press(if (dualSense) DualSense.token(DualSense.direction(true, sx)!!) else "ax:$sx")
-        }
-        if (sy != stickY) {
-            stickY = sy
-            if (sy != 0) press(if (dualSense) DualSense.token(DualSense.direction(false, sy)!!) else "ay:$sy")
-        }
-        if (dualSense) {
-            // Without the helper the right stick still drives the pointer in the menus and browser.
-            stickMoved(event.getAxisValue(MotionEvent.AXIS_Z), event.getAxisValue(MotionEvent.AXIS_RZ))
+        if (sx != stickX) { stickX = sx; turned(true, sx, "ax", dualSense) }
+        if (sy != stickY) { stickY = sy; turned(false, sy, "ay", dualSense) }
+        // Without the helper the right stick still drives the pointer in the menus and browser.
+        if (pad != null && !rightJoyCon && !binding) rightStick(pad, dualSense)?.let { (rightX, rightY) ->
+            stickMoved(event.getAxisValue(rightX), event.getAxisValue(rightY))
         }
         return true
     }
 
-    override fun onSensorChanged(event: SensorEvent) {
-        val device = FloatArray(9)
-        val screen = FloatArray(9)
-        SensorManager.getRotationMatrixFromVector(device, event.values)
-        @Suppress("DEPRECATION")
-        val flipped = windowManager.defaultDisplay.rotation == Surface.ROTATION_270
-        SensorManager.remapCoordinateSystem(device,
-            if (flipped) SensorManager.AXIS_MINUS_Y else SensorManager.AXIS_Y,
-            if (flipped) SensorManager.AXIS_X else SensorManager.AXIS_MINUS_X, screen)
-        renderer.head = Pose.viewFromSensor(screen)
+    /** A D-pad or stick went to a side, or back to the middle (0). [axis] is the start of its tokens. */
+    private fun turned(horizontal: Boolean, sign: Int, axis: String, dualSense: Boolean) {
+        fun button(side: Int) = DualSense.token(DualSense.direction(horizontal, side)!!)
+        if (sign != 0) press(if (dualSense) button(sign) else "$axis:$sign")
+        else if (dualSense) { letGo(button(-1)); letGo(button(1)) }
+        else letGo(axis)
     }
 
-    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    /** The axes of a gamepad's right stick, or null if unclear: triggers can be on such axes too, and rest at one end. */
+    private fun rightStick(pad: InputDevice, dualSense: Boolean): Pair<Int, Int>? {
+        fun has(axis: Int) = pad.getMotionRange(axis) != null
+        val z = has(MotionEvent.AXIS_Z) && has(MotionEvent.AXIS_RZ)
+        val rx = has(MotionEvent.AXIS_RX) && has(MotionEvent.AXIS_RY)
+        val triggers = has(MotionEvent.AXIS_LTRIGGER) || has(MotionEvent.AXIS_BRAKE)
+        return if (z && (dualSense || !rx || triggers)) MotionEvent.AXIS_Z to MotionEvent.AXIS_RZ
+            else if (rx && !z) MotionEvent.AXIS_RX to MotionEvent.AXIS_RY
+            else null
+    }
+
+    /** Starts the best sensors this phone has, or starts them again. */
+    private fun startTracking() {
+        sensors.unregisterListener(this)
+        fun has(type: Int) = sensors.getDefaultSensor(type) != null
+        val source = TrackingSource.choose(has(Sensor.TYPE_GAME_ROTATION_VECTOR), has(Sensor.TYPE_ROTATION_VECTOR),
+            has(Sensor.TYPE_GYROSCOPE), has(Sensor.TYPE_ACCELEROMETER), has(Sensor.TYPE_MAGNETIC_FIELD))
+        tracker.start(source)
+        health.start(source, SystemClock.elapsedRealtimeNanos())
+        val types = when (source) { // with a rotation sensor the gyroscope is only for prediction, and may be missing
+            TrackingSource.GAME_ROTATION -> listOf(Sensor.TYPE_GAME_ROTATION_VECTOR, Sensor.TYPE_GYROSCOPE)
+            TrackingSource.ROTATION -> listOf(Sensor.TYPE_ROTATION_VECTOR, Sensor.TYPE_GYROSCOPE)
+            TrackingSource.GYRO_GRAVITY -> listOf(Sensor.TYPE_GYROSCOPE, Sensor.TYPE_ACCELEROMETER)
+            TrackingSource.GRAVITY_MAGNET -> listOf(Sensor.TYPE_ACCELEROMETER, Sensor.TYPE_MAGNETIC_FIELD)
+            TrackingSource.NONE -> emptyList()
+        }
+        for (type in types) sensors.getDefaultSensor(type)?.let {
+            sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST, tracking)
+        }
+        displays.unregisterDisplayListener(displayChanges)
+        displays.registerDisplayListener(displayChanges, null)
+    }
+
+    /** Which way up the screen is, and how far ahead to predict for it. */
+    private fun readDisplay() {
+        @Suppress("DEPRECATION")
+        val display = windowManager.defaultDisplay
+        tracker.turn = display.rotation
+        renderer.lead = Tracker.displayLead(display.refreshRate)
+        renderer.framePeriod = (1e9f / display.refreshRate.coerceAtLeast(30f)).toLong()
+        @Suppress("DEPRECATION")
+        val metrics = DisplayMetrics().also { display.getRealMetrics(it) }
+        if (metrics != renderer.metrics) renderer.metrics = metrics
+    }
+
+    /** The view is on the phone's screen. */
+    private val inSight get() = !stopped || overlay != null
+    /** The user went to the phone's own screen while app windows are open, so the helper still sends what is pressed. */
+    private val hidden get() = away && stopped
+
+    /** Says when head tracking gets worse or better, and tries to bring back sensors that stopped. */
+    private fun checkTracking() {
+        val time = SystemClock.elapsedRealtimeNanos()
+        if (time - healthChecked < HEALTH_NANOS) return
+        healthChecked = time
+        // Newer Android versions may send an app in the background no samples.
+        if (!inSight) return health.hold(time)
+        val arrival = tracker.lastArrival
+        if (health.update(time, arrival)) status.note(PhoneStatus.Topic.TRACKING, health.message())
+        if (sensorRestart.due(time, health.state, arrival)) startTracking()
+    }
+
+    // Both of these run on the tracking thread.
+    override fun onSensorChanged(event: SensorEvent) {
+        val arrival = SystemClock.elapsedRealtimeNanos()
+        when (event.sensor.type) {
+            Sensor.TYPE_GYROSCOPE -> tracker.gyro(event.values, event.timestamp, arrival)
+            Sensor.TYPE_ACCELEROMETER -> tracker.gravity(event.values, event.timestamp, arrival)
+            Sensor.TYPE_MAGNETIC_FIELD -> tracker.magnet(event.values, event.timestamp, arrival)
+            else -> tracker.rotation(event.values, event.timestamp, arrival)
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) {
+        if (sensor.type == Sensor.TYPE_GAME_ROTATION_VECTOR || sensor.type == Sensor.TYPE_ROTATION_VECTOR) health.accuracy(accuracy)
+    }
 }

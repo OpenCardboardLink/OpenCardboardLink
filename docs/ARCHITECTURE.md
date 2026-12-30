@@ -19,7 +19,10 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `Ui.kt` | Panel geometry and hit testing, D-pad navigation, dwell timer, address parsing |
 | `Covers.kt` | Invisible and opaque activities that keep keys away from a window |
 | `Keyboard.kt` | Keys and layout of the keyboard for app windows |
+| `Library.kt` | What the app grid shows: filter, search ranking, favorites, recent apps and pages |
 | `Workspace.kt` | Placement, layout and dragging of app windows, the pointer among them, and how the bottom bar follows the view |
+| `Session.kt` | Which windows to offer again after VR ended uncleanly, reopening them one at a time, and how to start with the phone |
+| `BootReceiver.kt` | Opens VR, or shows a notification, when the phone starts |
 | `Tasks.kt` | Decides which Android tasks need a window |
 | `VrApps.kt` | Which manifests are for VR, which buttons leave a VR app, and when one has ended |
 | `Alerts.kt` | What popups and notifications show, when they come up, and their layout |
@@ -29,14 +32,21 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `Backdrop.kt` | Loads and imports the background image and sound |
 | `Setup.kt` | First-run setup steps, root check result and its message |
 | `Lens.kt` | Lens correction math and the slider that adjusts it |
+| `Viewer.kt` | Viewer measurements, reading Google's formats, and the view and lens mesh for each eye |
 | `Browser.kt` | WebView, toolbar, keyboard and downloads list on a private virtual display |
-| `Downloads.kt` | Saves browser files with Android's DownloadManager |
+| `Bookmarks.kt` | Bookmarks and history lists, their limits and file format, and which web addresses are this phone itself |
+| `AdBlock.kt` | Ad and tracker list, and what a page may load |
+| `Theatre.kt` | Cinema for full-screen web video: scene change, bottom bar and dots, room geometry |
+| `Motion.kt` | Joy-Con motion: reading reports, calibration, fusion, the pointing (`Beam`) and the drawn ray (`rayStrip`). `MainActivity.followBeam` places the pointer once per frame while `Beam.on` |
+| `Downloads.kt` | Saves browser files with Android's DownloadManager, and shows finished ones with Android's own views. Redirects of downloads with cookies are followed in the app first, as DownloadManager would send the cookies to every site on the way |
 | `DownloadInfo.kt` | Download file names and status text |
 | `Helper.kt` | Privileged process |
 | `DualSense.kt` | DualSense button and axis mapping, shared by both processes |
-| `Controls.kt` | The actions controllers can be bound to, and Joy-Con stick detection |
+| `Controls.kt` | The actions controllers can be bound to, reading of Joy-Cons and gamepads, the directions as a pointer (`Steering`), and making a button layout (`LayoutMaker`) |
 | `Pointer.kt` | Stick-driven pointer in the browser |
 | `Pose.kt` | Sensor rotation to view matrix |
+| `Tracking.kt` | Sensor choice, fusion for phones without a rotation sensor, prediction, tracking quality, and restarting silent sensors |
+| `Status.kt` | Battery, heat and connection warnings, the status below the clock, and the eye image size when hot or slow |
 
 ## Rendering
 
@@ -48,13 +58,31 @@ private storage on a separate file thread. Menus, the browser and apps are on pa
 The bottom bar and the menu each have a yaw of their own. The bar (`Follower`) rests until the view passes its side,
 then glides until it is centered. The menu and browser stay where they are, but one that would open out of view opens above the bar.
 
+Favorites and recent apps are kept in the `library` preferences, one component per line. A saved app is dropped only when
+Android no longer knows its package.
+
 Menus are redrawn on the main thread only when something changes, and the GL thread uploads the new bitmap.
 Each app window and the browser draw into their own `SurfaceTexture` through their own virtual display.
+
+The theatre is one static vertex buffer with two baked colors per vertex, for the room's lamps and for the light of the
+screen. It has no depth buffer: the viewer turns but never moves, so its triangles are stored from far to near and faces
+that look away are left out. Anything added to the room must keep that order; `TheatreTest` checks it. Pointer, gaze and
+taps use `THEATRE_SCREEN` instead of `WINDOW_SHAPE` while the room is shown.
+
+Up to Android 13 the app windows' displays come from a `MediaProjection`. From Android 14 on, a projection is good for one
+display and Android asks again for the next. So there they are created with `DisplayManager` as public displays with only
+their own content, which need no permission. No foreground service is needed: Android requires one only from apps that
+target Android 10 or later.
 
 With lens correction on, each eye is drawn into an off-screen image with a wider view, then onto its half of the
 screen through a 32 by 32 mesh (`Lens.mesh`) that squeezes the edges. The middle keeps its size, and the corners the
 image does not reach are black. The strength scales the Cardboard v1 coefficients, which are the default (50%). At 0,
 or if the GPU cannot draw into the image, the eyes are drawn straight to the screen.
+
+With a viewer chosen, `ViewerOptics` gives each eye its own off-center projection and mesh from the viewer's measurements
+and the screen's size in meters, following the Cardboard SDK. The eyes are then as far apart as the lenses. Without one,
+or if it does not fit the screen, `Lens` is used for both eyes. The browser does not open links that describe a viewer
+(`Viewer.fromLink`): it asks whether to use it.
 
 ## Input
 
@@ -63,9 +91,13 @@ Gaze, tap and controllers all end in the same `Tile` callbacks or in a touch at 
 Gaze moves the highlight only while gaze select is on, which first-run setup forces. A tap still selects what is
 under the center dot. After a gaze selection the gaze must leave that spot before it can select again.
 
-- The browser is the app's own window, so touches are dispatched to it directly.
+- The browser is the app's own window, so touches are dispatched to it directly. WebView opens drop-down lists and the text
+  selection toolbar in windows of their own, so each touch goes to the topmost window on the browser's display.
 - Other apps need the helper to inject keys and touches, using hidden Android APIs that differ by version
   (see the comments in `Helper.kt`).
+
+The helper gives gamepads the tokens that Android input gives (`k:96`, `x:1`), so one layout works with and without it.
+`Steering` turns held directions into a stick position. A direction whose release never arrives ends after 12 seconds.
 
 Android 6 shows its own keyboard only on the phone's screen, so app windows have one drawn by the VR scene. The helper
 turns each character into key events for the window's display.
@@ -78,7 +110,11 @@ skips a display if the focused app lies above all its windows, so the first wind
 made the focused app. There is only one focused app, so further windows get an opaque cover, which hides and pauses
 the app under it. The helper checks the covers before each key and removes those that are not needed.
 
-Sensor events arrive on their own thread, so drawing the menus does not hold up head tracking.
+Sensor events arrive on their own thread, so drawing the menus does not hold up head tracking. The renderer asks
+`Tracker` for the head's rotation just before it draws. The gyroscope predicts it to when the frame should be seen: two
+display frames ahead, and at most 50 ms from the last sample. That delay is an estimate, not measured. A nearly still head
+is not predicted. Phones without a rotation sensor use the gyroscope and accelerometer, where left and right drift slowly,
+or the accelerometer and magnetometer, which is slow and shaky. `TrackingHealth` decides when to say that tracking is lost or poor.
 
 ## App windows
 
@@ -117,6 +153,19 @@ process bring them into VR. The helper adds them to Android's settings while it 
 A popup or notification is one panel in front of the windows (`PopupLayout`). A popup has the highlight until it is gone; a
 notification only reacts to the pointer and the gaze.
 
+After the phone's Home the helper asks for no windows. Tasks opened meanwhile count as old ones, so they get a window only
+if they cover VR.
+
+### Reopening windows
+
+`SessionKeeper` saves the windows in the `session` preferences one second after the last change. Exit VR empties them, so
+a session found at the start means that VR ended some other way. While an offer is unanswered nothing is saved, so a
+window that opens by itself does not replace it.
+
+Reopening waits for the helper, then for `canOpenWindows`, then opens one app at a time. The app being opened is saved
+first: if VR or the helper ends then, that counts against it, and after two such failures it is dropped. There is one
+saved window per package, because opening an app stops its other windows.
+
 ## VR apps
 
 An app that draws its own VR gets the phone's screen. `MainActivity` finds such apps by the categories of their
@@ -138,7 +187,12 @@ another build.
 
 | Direction | Line | Meaning |
 | --- | --- | --- |
-| App to helper | `L <display> <component>` | Launch an app |
+| App to helper | `H` | First line. The helper closes a connection that starts with anything else, such as a request from a web page in the VR browser, which has the app's user ID too |
+| App to helper | `Z <0 or 1>` | Joy-Con motion off or on. Off for each new connection |
+| Helper to app | `Z <controller> <yaw> <pitch>` | Where a Joy-Con points, in radians, right and up positive. Without the angles: its motion ended |
+| | `V <0 or 1>` | VR went out of sight, or came back. Meanwhile new tasks stay on the phone's screen |
+| | `M` | Bring VR to the front |
+| | `L <display> <component>` | Launch an app |
 | | `W <display> <task>` | Move a task to a display; display 0 closes the task instead |
 | | `F <display>` | Give a window the keys |
 | | `K <display> <keycode>` | Send a key |
@@ -152,13 +206,18 @@ another build.
 | | `B <token>` | Button pressed |
 | | `R <0 or 1>` | R2 released or pressed |
 | | `G <0 or 1>` | L2 released or pressed |
-| | `P <x> <y>` | Right stick position |
+| | `P <x> <y> [controller]` | Right stick position. The controller is named if its stick can be bound to something else |
+| | `J <number>` | How many controllers the helper reads, sent when it changes |
 | | `N <task> <package>` | A task needs a window |
 | | `X <display>` | A window's app has closed |
+| | `Y <display>` | A window's app has opened |
 | | `E` | The VR app did not open |
-| | `U` | A button, D-pad or stick was released |
+| | `U [token]` | Released: a button's token without its value. Without a token everything is, as when a controller drops out |
 | | `D <x>` | Touchpad swipe, as a fraction of its width |
 | | `S <text>` | Status message or problem to show |
+
+The helper answers only after it has cleaned up the last session, so the app waits 10 seconds and replaces it only after
+three silent tries.
 
 This is separate from the planned OCL Protocol for PC streaming.
 
@@ -166,10 +225,11 @@ This is separate from the planned OCL Protocol for PC streaming.
 
 While an app is open the activity may be paused or unfocused, so sensors, the helper connection and rendering
 stop only when the activity is stopped with no app open and no [overlay](#popups-and-notifications). Apps keep running behind the menus. Ambient sound
-plays only while the activity is resumed and no app window is shown.
+plays only while the activity is resumed and no app window is shown. If the last app window closes after the phone's Home,
+work stops too. The activity handles configuration changes itself, as being recreated would close all app windows.
 
 ## Tests
 
-JUnit tests in `android/app/src/test/` cover pose math, the pointer, DualSense and Joy-Con detection, lens correction,
+JUnit tests in `android/app/src/test/` cover pose math, head prediction, sensor fusion, tracking quality, the pointer, controller detection and steering, lens correction, viewer profiles, bookmarks, the ad blocker, the theatre, Joy-Con motion, app search and favorites, saving and reopening windows, status and warnings,
 window layout, the bar that follows the view, the keyboard, the choice of tasks that need a window or a cover, download names and status, the VR app logic in `VrApps.kt`, the popup and notification logic in `Alerts.kt`, the setup logic in `Setup.kt`, the
 file logic in `Files.kt` and the menu logic in `Ui.kt`. Rendering, the browser, the helper and the two Android services have no automated tests.

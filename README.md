@@ -15,23 +15,23 @@ streaming has been written yet.
 The Android client has:
 
 - A stereo VR home with a 360 environment and ambient sound, or your own JPG and MP3
-- A bottom bar of icon buttons that follows your view, and a paged grid of your installed apps
+- A bottom bar of icon buttons that follows your view, and a paged grid of your installed apps, with search, favorites and recent apps
 - A first-run setup that checks for root and sets up a controller
-- DualSense, Joy-Con and screen tap input, plus optional gaze selection (off by default)
-- A web browser with its own on-screen keyboard
+- DualSense, Joy-Con, gamepad and screen tap input, plus optional gaze selection (off by default)
+- A web browser with its own on-screen keyboard, bookmarks, downloads, an ad blocker and a virtual theatre for full-screen video
 - 2D Android apps in windows side by side, in portrait or landscape (needs a [helper](android/README.md#helper))
 - A keyboard for typing in those windows
 - Android's notifications, dialogs and messages shown in VR instead of over it (turned on by the helper, or by hand)
 - Opening apps made for VR, and returning with PS or Home (needs the helper)
 - 3DoF head tracking (rotation only, not position) and recentering
-- Lens correction with an adjustable strength
+- Lens correction with an adjustable strength, and viewer profiles
 
 ### How much of it has been tested
 
 | Area | Status |
 | --- | --- |
 | Showing an app and tapping it with a DualSense pointer | Tried on a rooted Samsung Galaxy Note 4 (Android 6.0.1), before the current menus |
-| Current menus, app windows and keyboard, VR apps, setup, file picker, gaze, browser, environment, sound and lens correction | Built, **not run on any device** |
+| Current menus, app windows and keyboard, VR apps, setup, file picker, gaze, browser, environment, sound, lens correction, viewer profiles and head tracking prediction | Built, **not run on any device** |
 | R2 drag, Joy-Cons, ADB helper, other devices and Android versions | Not verified |
 
 ## Getting started
@@ -40,15 +40,12 @@ See the [Android client guide](android/README.md) for building, installing and c
 
 ## Planned
 
-In rough order:
+In rough order. [ROADMAP.md](ROADMAP.md) has the steps for the Android client:
 
-1. Viewer profiles (lens correction has one strength setting so far)
-2. Better standalone home: search, favorites, recent apps
-3. Session restore and best-effort startup
-4. Linux USB connection (Android Open Accessory) and a versioned protocol, OCL Protocol
-5. SteamVR virtual headset and PC video streaming
-6. Controller motion input, then Windows support
-7. Research: 6DoF, wireless streaming, OpenXR, Quest app compatibility
+1. Linux USB connection (Android Open Accessory) and a versioned protocol, OCL Protocol
+2. SteamVR virtual headset and PC video streaming
+3. Controller motion input, then Windows support
+4. Research: 6DoF, wireless streaming, OpenXR, Quest app compatibility
 
 ## Limits of an ordinary Android app
 
@@ -65,4 +62,4 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first. More detail:
 
 ## License
 
-[MIT](LICENSE). The bundled environment image and sound (`bg.jpg`, `bg.mp3`) are CC0.
+[MIT](LICENSE). The bundled environment image and sound (`bg.jpg`, `bg.mp3`) are CC0. The ad list (`adblock.txt`) is MIT, by Anudeep ND.

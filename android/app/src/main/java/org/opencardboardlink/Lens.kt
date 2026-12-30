@@ -17,7 +17,7 @@ object Lens {
     private const val K2 = 0.156f
     /** Half the uncorrected vertical field of view, 80 degrees in total. */
     private val HALF_HEIGHT = tan(Math.toRadians(40.0)).toFloat()
-    private const val CELLS = 32
+    const val CELLS = 32
     const val VERTICES = CELLS * CELLS * 6
 
     /** Where the lens shows a point that is [r] from the center of the screen. [strength] is 0 (off) to 1. */
@@ -36,22 +36,29 @@ object Lens {
      */
     fun mesh(strength: Float, aspect: Float): FloatArray {
         val (halfWidth, halfHeight) = halfView(strength, aspect)
-        val data = FloatArray(VERTICES * 5)
-        var n = 0
-        fun vertex(i: Int, j: Int) {
-            val x = 2f * i / CELLS - 1
-            val y = 2f * j / CELLS - 1
+        return grid { x, y, data, at ->
             val tx = x * HALF_HEIGHT * aspect
             val ty = y * HALF_HEIGHT
             val r = hypot(tx, ty)
             val scale = if (r > 0f) distort(r, strength) / r else 1f
-            data[n++] = x; data[n++] = y; data[n++] = 0f
-            data[n++] = 0.5f + tx * scale / halfWidth / 2
-            data[n++] = 0.5f + ty * scale / halfHeight / 2
+            data[at] = 0.5f + tx * scale / halfWidth / 2
+            data[at + 1] = 0.5f + ty * scale / halfHeight / 2
         }
-        for (i in 0 until CELLS) for (j in 0 until CELLS) {
-            vertex(i, j); vertex(i, j + 1); vertex(i + 1, j)
-            vertex(i + 1, j); vertex(i, j + 1); vertex(i + 1, j + 1)
+    }
+
+    /** Triangles as in [mesh]. [uv] gets a vertex's x and y, and writes its u and v at the given index and the next. */
+    inline fun grid(uv: (x: Float, y: Float, data: FloatArray, at: Int) -> Unit): FloatArray {
+        val data = FloatArray(VERTICES * 5)
+        for (n in 0 until VERTICES) {
+            val corner = n % 6
+            val cell = n / 6
+            // Corners of the two triangles: (0,0) (0,1) (1,0), then (1,0) (0,1) (1,1).
+            val i = cell / CELLS + if (corner == 2 || corner == 3 || corner == 5) 1 else 0
+            val j = cell % CELLS + if (corner == 1 || corner == 4 || corner == 5) 1 else 0
+            val x = 2f * i / CELLS - 1
+            val y = 2f * j / CELLS - 1
+            data[n * 5] = x; data[n * 5 + 1] = y
+            uv(x, y, data, n * 5 + 3)
         }
         return data
     }
