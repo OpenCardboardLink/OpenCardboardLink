@@ -107,6 +107,11 @@ std::vector<int> nal_types(std::span<const uint8_t> data, VideoCodec codec) {
 
 bool have(const char* encoder) { return avcodec_find_encoder_by_name(encoder) != nullptr; }
 
+/** FFmpeg's own decoder. */
+bool have(VideoCodec codec) {
+    return avcodec_find_decoder_by_name(codec == VideoCodec::H264 ? "h264" : "hevc") != nullptr;
+}
+
 void check_stream(const VideoSettings& settings, const char* expected_name) {
     std::string error;
     const auto encoder = make_video_encoder(settings, error);
@@ -120,6 +125,10 @@ void check_stream(const VideoSettings& settings, const char* expected_name) {
     const Bytes config(encoder->codec_config().begin(), encoder->codec_config().end());
     CHECK(nal_types(config, settings.codec) == (h264 ? std::vector<int>{7, 8} : std::vector<int>{32, 33, 34}));
 
+    // Fedora's FFmpeg may have OpenH264 as its only H.264 decoder. That one always holds the first picture back, also for
+    // x264's streams, so there the pictures may come one later, and only they are looked at.
+    const bool own_decoder = have(settings.codec);
+    if (!own_decoder) std::printf("     delay not checked: this FFmpeg lacks its own decoder\n");
     Decoder decoder(settings.codec);
     EncodedFrame out;
     for (int i = 0; i < 40; ++i) {
@@ -132,14 +141,17 @@ void check_stream(const VideoSettings& settings, const char* expected_name) {
         CHECK(out.data.size() > 4 && out.data[0] == 0 && out.data[1] == 0 && out.data[2] == 0 && out.data[3] == 1);
         if (out.keyframe) CHECK(!std::ranges::search(out.data, config).empty());
         const bool decoded = decoder.decode(out.data);  // at once: no delay in the decoder
+        if (!decoded && !own_decoder && i == 0) continue;
         CHECK(decoded);
         if (!decoded) return;
-        CHECK((decoder.frame().pict_type == AV_PICTURE_TYPE_I) == out.keyframe);
-        const double psnr = decoder.luma_psnr(rgba);
+        double psnr = decoder.luma_psnr(rgba);
+        if (own_decoder) CHECK((decoder.frame().pict_type == AV_PICTURE_TYPE_I) == out.keyframe);
+        else psnr = std::max(psnr, decoder.luma_psnr(picture(settings.width, settings.height, i - 1)));
         if (psnr < 33) {
             ocl::test::fail(__FILE__, __LINE__, "frame " + std::to_string(i) + ": PSNR " + std::to_string(psnr));
         }
     }
+    if (!own_decoder) return;
     CHECK(decoder.frame().color_range == AVCOL_RANGE_MPEG);
     CHECK(decoder.frame().colorspace == AVCOL_SPC_BT709);
     CHECK(decoder.frame().format == AV_PIX_FMT_YUV420P);
