@@ -78,6 +78,7 @@ private const val STORAGE_FOR_GALLERY = 5
 private const val PLACE_MILLIS = 5000L // between savings of the place in a video
 private const val STATUS_MILLIS = 1000L
 private const val PC_NEWS = "A PC is connected: choose PC VR on the bar"
+private val NEEDS_HELPER = if (Build.VERSION.SDK_INT >= 26) "This needs root, or the helper started with ADB" else "This needs root: allow it for OpenCardboardLink"
 private const val HELPER_PATIENCE = 10_000L // before saying that there is none
 
 private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, CONTROLLERS, JOYCONS, RESET, VIEWER, VIEWER_TRIAL, BACKGROUND, PICKER, NOTICES, NOTICE, SESSION, QUICK, LAYOUTS, LAYOUT, PCVR, GALLERY, MEDIA, FORMAT, BROWSER, APP }
@@ -277,6 +278,7 @@ class MainActivity : Activity(), SensorEventListener {
     private var mediaLine = "" // shown above the bar
     private val winding = Winding()
     private val player by lazy { VideoPlayer(this, ::playerChanged) { toast(it); repaintDock() } }
+    private val homeScene = HomeScene { later { toast(it); repaintDock() } }
     private val mediaScene = MediaScene({ surface, old ->
         runOnUiThread {
             if (isDestroyed) surface?.release() else player.setSurface(surface)
@@ -362,7 +364,7 @@ class MainActivity : Activity(), SensorEventListener {
                 browserSurface = web
                 browser?.setSurface(web)
             }
-        }, mediaScene, pc.scene, HomeScene { later { toast(it); repaintDock() } })
+        }, mediaScene, pc.scene, homeScene)
         pc.session.bitrate = settings.getInt("pcBitrate", 0)
         pc.setWidths(settings.getInt("pcVideo", 0), settings.getInt("pcVideoWifi", 0))
         pc.wifiOn = settings.getBoolean("pcWifi", true)
@@ -633,7 +635,7 @@ class MainActivity : Activity(), SensorEventListener {
         // Later versions would open it on the phone's screen, so there the app itself is opened in a window.
         if (app != null && (Build.VERSION.SDK_INT >= 26 || opensInVr(app))) return launchApp(app)
         if (Build.VERSION.SDK_INT >= 26) { follow(); return }
-        if (helper == null) { toast("Start the helper first (see README)"); return repaintDock() }
+        if (helper == null) { toast(NEEDS_HELPER); return repaintDock() }
         withProjection { if (follow()) windows.lastOrNull { it.pkg == from.pkg }?.let { toFront(it); go(Page.APP) } }
     }
 
@@ -1896,7 +1898,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun openLayout(layout: Layout) {
         val plan = planLayout(layout, launchable(), windows.map { it.pkg })
         if (!plan.possible) return render()
-        if (plan.open.isNotEmpty() && helper == null) { toast("Start the helper first (see README)"); return repaintDock() }
+        if (plan.open.isNotEmpty() && helper == null) { toast(NEEDS_HELPER); return repaintDock() }
         for (window in windows) if (window.pkg in plan.close) {
             window.id?.let { send("C $it") }
             removeWindow(window)
@@ -2787,7 +2789,7 @@ class MainActivity : Activity(), SensorEventListener {
         }
         val pkg = app.pkg
         windows.lastOrNull { it.pkg == pkg }?.let { library.opened(app); toFront(it); return go(Page.APP) }
-        if (helper == null) { toast("Start the helper first (see README)"); return repaintDock() }
+        if (helper == null) { toast(NEEDS_HELPER); return repaintDock() }
         if (windows.size >= MAX_WINDOWS) { toast("Close a window first: $MAX_WINDOWS are open"); return repaintDock() }
         withProjection { launch(app) }
     }
@@ -3386,6 +3388,7 @@ class MainActivity : Activity(), SensorEventListener {
         pc.close()
         if (current === this) current = null
         mediaLibrary.close()
+        homeScene.close()
         ambient?.release()
         ambient = null
         windows.forEach { it.display?.release() }

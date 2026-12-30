@@ -2,9 +2,18 @@
 
 The standalone VR client. Kotlin and OpenGL ES 2.0, with no libraries beyond the Kotlin standard library.
 
-Runs on Android 6.0 (API 23) and later, and targets API 23. Version 0.1.0.
+Runs on Android 6.0 (API 23) and later, and targets API 23. Version 1.0.0.
 
-## Build and install
+## Install
+
+Download `OpenCardboardLink.apk` from the [latest release](https://github.com/OpenCardboardLink/OpenCardboardLink/releases/latest), open it on
+the phone and allow installing from that source. It updates 0.2.0 and keeps your settings. A version you built yourself has another
+signature: uninstall that first.
+
+Android 15 and later block apps that target this old an API from ordinary installation. Use
+`adb install --bypass-low-target-sdk-block OpenCardboardLink.apk` there (untested).
+
+## Build
 
 You need JDK 17 or later and Android SDK platform 35. Open `android/` in Android Studio, or set `ANDROID_HOME`
 and run from this folder:
@@ -17,8 +26,7 @@ and run from this folder:
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Android 15 and later block apps that target this old an API from ordinary installation. Use
-`adb install --bypass-low-target-sdk-block` there (untested).
+`./gradlew assembleRelease` makes an unsigned release APK. Sign it with your own key, which never belongs in this repository.
 
 ## First run
 

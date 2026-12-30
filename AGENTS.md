@@ -17,7 +17,7 @@ Long-term research areas include additional tracking hardware, OpenXR integratio
 
 The sections below describe direction and rules. This one describes what exists. Update it when that changes.
 
-**Built:** the Android client in `android/` (one Gradle module, `app`, version 0.1.0), and the Linux PC client with its SteamVR driver
+**Built:** the Android client in `android/` (one Gradle module, `app`, version 1.0.0), and the Linux PC client with its SteamVR driver
 in `linux/` ([guide](linux/README.md)). They talk through OCL Protocol ([docs/PROTOCOL.md](docs/PROTOCOL.md)).
 - Kotlin and OpenGL ES 2.0, with no libraries beyond the Kotlin standard library. minSdk 23, targetSdk 23, compileSdk 35.
 - Stereo VR home with a 360 environment and ambient sound, curved menus, icon bar that follows the view, app grid with search, favorites and recent apps, optional gaze selection (off by default).

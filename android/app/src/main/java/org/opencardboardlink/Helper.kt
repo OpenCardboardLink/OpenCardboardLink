@@ -57,7 +57,7 @@ object Helper {
     @Volatile private var vrApp: VrApp? = null
 
     // Opening, closing and watching windows hold the lock on [windows]. Input only looks one up.
-    private val windows = ConcurrentHashMap<Int, AppWindow>() // by display id
+    private val windows: MutableMap<Int, AppWindow> = ConcurrentHashMap() // by display id
     private val launched = HashSet<String>() // packages the user opened, which closing force-stops
     private var tasksBefore = setOf<Int>()
     private val offered = HashSet<Int>() // new tasks the app was asked to make a window for

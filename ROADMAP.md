@@ -236,5 +236,5 @@ None of the steps count as confirmed until they were tried on a phone. Android 6
 
 ## After this
 
-Research: measured 6DoF, wireless streaming, OpenXR and Quest apps. Sound from the PC, multi-finger touch in app windows and color
+Research: measured 6DoF, OpenXR and Quest apps. Sound from the PC, multi-finger touch in app windows and color
 fringe correction are ideas without a place yet.
