@@ -34,6 +34,7 @@ class OclTest {
         Ocl.DISCONNECT -> disconnect()
         Ocl.CONTROLLER_HAPTIC -> haptic()
         Ocl.VIDEO_CONFIG -> videoConfig()
+        Ocl.WIFI_OFFER -> wifiOffer()
         Ocl.VIDEO_FRAME -> VideoPiece().takeIf { videoPiece(it) }
         Ocl.PING -> ping()
         Ocl.PONG -> LongArray(3).takeIf { pong(it) }
@@ -54,6 +55,14 @@ class OclTest {
             assertArrayEquals(bytes("0000000167640033"), it.codecData)
         }
         assertEquals(5L, of("ping").ping())
+        all["wifi_offer"]?.let { read(it).wifiOffer()!!.pairing!! }?.let {
+            assertEquals(47810, it.port)
+            assertEquals("PC", it.name)
+            assertEquals(31, it.certificate[31].toInt())
+            assertEquals(0xBF.toByte(), it.key[31])
+            assertEquals(listOf("c0a80114", "0a000005"), it.addresses.map { a -> a.joinToString("") { b -> "%02x".format(b) } })
+        }
+        all["wifi_offer_off"]?.let { read(it).wifiOffer()!! }?.let { assertNull(it.pairing); assertEquals("Off", it.text) }
         LongArray(3).let { assertTrue(of("pong").pong(it)); assertArrayEquals(longArrayOf(5, 6, 7), it) }
         assertEquals(Ocl.PADDING, of("padding").type)
         assertEquals(now, 0x1112131415161718L)
@@ -86,6 +95,10 @@ class OclTest {
         check("device_info") { deviceInfo(phone, now) }
         check("config_update") { configUpdate(Ocl.BITRATE, 25000f, now) }
         check("mode_change") { modeChange(PcMode.PC.ordinal, now) }
+        if ("wifi_login" in all) { // not before the PC's part is here
+            check("wifi_request") { wifiRequest(now) }
+            check("wifi_login") { wifiLogin(ByteArray(32) { (0xA0 + it).toByte() }, now) }
+        }
         check("disconnect") { disconnect(Ocl.USER_REQUEST, now) }
         check("head_pose") { headPose(123456789, left60, floatArrayOf(0f, 0.5f, 0f), true, now) }
         check("controller_pose") {

@@ -379,7 +379,7 @@ class OclReader {
         val key = block(32)
         val addresses = List(if (ok) count else 0) { block(4) }
         val text = text()
-        if (!ok || status == 0 && port == 0) return null
+        if (!ok || count > 8 || status == 0 && port == 0) return null
         return WifiOffer(if (status == 0) WifiPairing(certificate, key, port, addresses, text) else null, text)
     }
 

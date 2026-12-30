@@ -53,7 +53,7 @@ in `linux/` ([guide](linux/README.md)). They talk through OCL Protocol ([docs/PR
 (Android 6.0.1), before the current menus. The current menus, app windows, VR apps, popups and notifications, setup, file picker, gaze, browser,
 environment, sound, lens correction, viewer profiles, head tracking prediction, reopening
 windows, battery and heat warnings, ad blocker, theatre, built-in surroundings, browser tabs, quick settings, window sizes and layouts, photos and videos, PC VR, and start with phone have not been run on any device. The Joy-Con player lights work on that phone (2026-12-30), and so do its buttons and motion since the fix for slow connections (`JoyConPairing.kt`, `JoyConRadio.kt`). Applying that fix by itself on a Note 4 has not been tried. The phone's PC connection code
-was run against the real Linux client over TCP on one computer. SteamVR's own picture
+was run against the real Linux client over TCP on one computer, and so was Wi-Fi with pairing and TLS. SteamVR's own picture
 reached the Note 4 on 2026-12-30, at 1280x720; a game (The Lab) stayed on "Waiting".
 
 **Build and test**, from `android/`:
