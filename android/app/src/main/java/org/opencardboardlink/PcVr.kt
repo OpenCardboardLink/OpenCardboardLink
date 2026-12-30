@@ -29,6 +29,14 @@ class PcVr(context: Context, private val changed: () -> Unit) {
     private var refresh = 0f
     private var closed = false
 
+    /** The width of the video that the user chose, or 0 for what the decoder is expected to manage. */
+    var videoWidth = 0
+        set(value) {
+            if (value == field) return
+            field = value
+            views?.let { describe(it, refresh) }
+        }
+
     /** Whether PC VR is on, and whether the user can see VR at all. */
     fun show(on: Boolean, inSight: Boolean) {
         val mode = if (!on) PcMode.OWN else if (inSight) PcMode.PC else PcMode.PAUSED
@@ -56,12 +64,14 @@ class PcVr(context: Context, private val changed: () -> Unit) {
     private fun describe(now: PcViews, refresh: Float) {
         views = now
         this.refresh = refresh
+        val wanted = videoWidth
         Thread({
-            val made = PcVideo.phoneInfo(now.width, now.height, refresh, now.eyeDistance, now.left, now.right)
+            val made = PcVideo.phoneInfo(now.width, now.height, refresh, wanted, now.eyeDistance, now.left, now.right)
             tell {
-                if (now != views || refresh != this.refresh) return@tell // it changed again
+                if (now != views || refresh != this.refresh || wanted != videoWidth) return@tell // it changed again
                 status.fast = made != null
                 if (made == null) return@tell
+                status.video = "${made.videoWidth} x ${made.videoHeight} at ${made.videoFps}"
                 session.phone(made)
                 usb.start()
                 readCable()

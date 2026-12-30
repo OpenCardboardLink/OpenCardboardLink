@@ -5,7 +5,7 @@ import org.junit.Test
 
 class PcPageTest {
     private val status = PcStatus()
-    private fun tiles(step: PcStep, pressed: MutableList<PcButton> = ArrayList()) = pcTiles(step, 0) { pressed.add(it) }
+    private fun tiles(step: PcStep, pressed: MutableList<PcButton> = ArrayList()) = pcTiles(step, 0, 0) { pressed.add(it) }
 
     @Test fun leadsFromTheCableToThePicture() {
         assertEquals(PcStep.CHECKING, status.step(false))
@@ -110,6 +110,16 @@ class PcPageTest {
         assertEquals(0, at)
         assertEquals(0, nextBitrate(12345)) // a setting from another version
         assertEquals("Bitrate: auto", bitrateLabel(0))
+    }
+
+    @Test fun videoSizesGoAroundAndTheSizeIsShown() {
+        var at = 0
+        repeat(PC_SIZES.size) { at = nextSize(at) }
+        assertEquals(0, at)
+        assertEquals(0, nextSize(12345))
+        status.video = "1920 x 1080 at 60"
+        assertTrue("1920 x 1080 at 60" in status.text(PcStep.PLAYING))
+        assertFalse("1920" in status.text(PcStep.NO_PC))
     }
 
     @Test fun theLastPictureDoesNotStayWithoutSteamVr() {

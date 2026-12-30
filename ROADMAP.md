@@ -180,7 +180,7 @@ folder, so that parts can be built side by side.
 | P10 | Review of the phone's PC VR parts (done), and a try with a real phone, PC and SteamVR | next | P9 |
 | P11 | Windows client | next | P10 |
 
-P1 to P9 have not been tried with SteamVR, a phone or Joy-Cons.
+SteamVR's own picture reached a Galaxy Note 4 on 2026-12-30, but no game did yet. The rest of P1 to P9 has not been tried on hardware.
 
 Simulated 6DoF moves the hands with buttons and sticks. It does not measure where they are, and the head stays 3DoF.
 
