@@ -382,7 +382,7 @@ class Browser(
      * there, so this asks, unless the page did it by itself ([quiet]) or a video fills the browser. False if it is no ad.
      */
     private fun stopAd(url: String, quiet: Boolean): Boolean {
-        if (!ads.isAd(url)) return false
+        if (!ads.isAdLink(url)) return false
         if (quiet || fullScreen) countBlocked()
         else ask("Open this ad or tracking link?", webHost(url), "Open") { web.loadUrl(url) }
         return true

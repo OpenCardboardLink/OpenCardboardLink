@@ -127,7 +127,7 @@ object TheatreRoom {
     private val LAMP = Tint(1f, 0.80f, 0.52f)
 
     /** A new buffer, ready to be read from the start. */
-    fun build(): ByteBuffer = Builder().run { shell(); front(); rows(); data.flip(); data }
+    fun build(): ByteBuffer = Builder().run { shell(); front(); rows(); (data as java.nio.Buffer).flip(); data } // Android 6 has flip() only there
 
     private class Builder {
         val data: ByteBuffer = ByteBuffer.allocateDirect(MAX_VERTICES * STRIDE).order(ByteOrder.nativeOrder())

@@ -1,6 +1,6 @@
 # Roadmap
 
-What is left to do on OpenCardboardLink, who may change which files, and where each step stands. Last updated 2026-12-29.
+What is left to do on OpenCardboardLink, who may change which files, and where each step stands. Last updated 2026-12-30.
 What already works is in the [README](README.md); the rules are in [AGENTS.md](AGENTS.md).
 
 ## When the Android client is complete
@@ -31,13 +31,13 @@ Status is **done**, **working**, **paused** (waits for another change to the sam
 | 11 | [Ad blocker](#11-ad-blocker) | done | |
 | 12 | [Theatre mode](#12-theatre-mode) | done | |
 | 13 | [Joy-Con motion control](#13-joy-con-motion-control) | done | 12 |
-| 14 | [Second review](#14-second-review) | working | 11, 12, 13 |
-| 15 | [Photos](#15-photos) | next | 14 |
-| 16 | [Video player](#16-video-player) | next | 14 |
-| 17 | [Browser tabs](#17-browser-tabs) | next | 14 |
-| 18 | [Quick settings](#18-quick-settings) | next | 14 |
-| 19 | [Window layouts](#19-window-layouts) | next | 14 |
-| 20 | [Built-in scenes](#20-built-in-scenes) | next | 14 |
+| 14 | [Second review](#14-second-review) | done | 11, 12, 13 |
+| 15 | [Photos](#15-photos) | paused | 18, 19 |
+| 16 | [Video player](#16-video-player) | paused | 18, 19 |
+| 17 | [Browser tabs](#17-browser-tabs) | connecting | 14 |
+| 18 | [Quick settings](#18-quick-settings) | connecting | 14 |
+| 19 | [Window layouts](#19-window-layouts) | connecting | 14 |
+| 20 | [Built-in scenes](#20-built-in-scenes) | done | 14 |
 | 21 | [Third review](#21-third-review) | next | 15 to 20 |
 
 ### 0. Popups and notifications in VR
@@ -184,9 +184,9 @@ Several agents work on this. These rules keep their changes from colliding.
 
 | Files | Owner now | After that |
 | --- | --- | --- |
-| `MainActivity.kt`, `VrRenderer.kt`, `Ui.kt`, `UiPainter.kt`, `Theatre.kt`, `Pointer.kt` | 14 | 15 to 20, one at a time |
-| `Helper.kt`, `Controls.kt`, `Motion.kt` | 14 | 18 |
-| `Browser.kt`, `Downloads.kt`, `DownloadInfo.kt`, `Bookmarks.kt`, `AdBlock.kt` | 14 | 17 |
+| `MainActivity.kt`, `VrRenderer.kt`, `Ui.kt`, `UiPainter.kt`, `Theatre.kt`, `Pointer.kt` | 18, 19 | 15, 16 |
+| `Helper.kt`, `Controls.kt`, `Motion.kt` | nobody | |
+| `Browser.kt`, `Downloads.kt`, `DownloadInfo.kt`, `Bookmarks.kt`, `AdBlock.kt`, `Tabs.kt` | 17 | |
 | `linux/`, `windows/`, `docs/PROTOCOL.md`, `.github/workflows/linux.yml` | P1 to P6 | P11 |
 | `README.md`, `AGENTS.md`, `docs/`, `android/README.md` | Coordinator | |
 | `ROADMAP.md`, `.github/workflows/tests.yml` | Coordinator | |

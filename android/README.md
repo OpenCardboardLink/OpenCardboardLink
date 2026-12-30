@@ -118,7 +118,10 @@ Standard is used and VR says so. Viewers whose measurements would hide the pictu
 
 **Settings > Background** chooses a JPG image and an MP3 sound from phone storage or an SD card. Open folders with
 Select, go up with Back or the Up button, and turn pages with the arrows or by moving past the side of the grid.
-**Default image** and **Default audio** bring back the bundled ones.
+**Default image** and **Default audio** remove your own and bring back the bundled ones.
+
+- Four surroundings that the app draws itself are there too: Night sky, Dusk, Grid room and Plain dark. They are dark and do not
+  move. **Picture** returns to your own image, or the bundled one. The sound stays the same with every choice.
 
 - An image twice as wide as high is treated as a 360 image and surrounds you, with its center ahead. Other photos
   appear ahead of you on a dark background.

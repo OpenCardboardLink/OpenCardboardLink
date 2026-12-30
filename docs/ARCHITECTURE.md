@@ -30,6 +30,7 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `Notices.kt` | Notification listener |
 | `Files.kt` | File picker listing, safe file replacement, image sizing |
 | `Backdrop.kt` | Loads and imports the background image and sound |
+| `Scenes.kt` | The built-in surroundings, drawn row by row as a 360 picture, and the stored choice |
 | `Setup.kt` | First-run setup steps, root check result and its message |
 | `Lens.kt` | Lens correction math and the slider that adjusts it |
 | `Viewer.kt` | Viewer measurements, reading Google's formats, and the view and lens mesh for each eye |

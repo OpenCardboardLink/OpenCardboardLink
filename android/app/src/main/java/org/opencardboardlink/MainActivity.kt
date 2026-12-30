@@ -596,8 +596,19 @@ class MainActivity : Activity(), SensorEventListener {
         try { ambient = custom.player(false) } catch (e: Exception) { toast("Ambient sound unavailable: ${e.message}") }
     }
 
+    /** The scene around the viewer, or null for a picture: the user's own, or else the bundled one. */
+    private val scene get() = Scene.load(settings.getString("scene", null))
+
+    private fun useScene(next: Scene?) {
+        settings.edit().apply { if (next == null) remove("scene") else putString("scene", next.key) }.apply()
+        loadBackdrop()
+        render()
+    }
+
     private fun loadBackdrop() = inBackground("The background cannot be shown", {
-        val chosen = try { custom.loadImage() } catch (e: OutOfMemoryError) { null }
+        val drawn = scene
+        val chosen = if (drawn != null) custom.sceneImage(drawn)
+            else try { custom.loadImage() } catch (e: OutOfMemoryError) { null }
         renderer.backdrop = chosen ?: custom.defaultImage()
         chosen == null && custom.hasImage
     }) { failed -> if (failed) { toast("Your image cannot be shown"); repaintDock() } }
@@ -674,7 +685,10 @@ class MainActivity : Activity(), SensorEventListener {
         toast("Loading ${file.name}")
         go(Page.BACKGROUND)
         inBackground("${file.name} cannot be used", {
-            if (media == Media.IMAGE) renderer.backdrop = custom.importImage(file) else custom.importAudio(file)
+            if (media == Media.IMAGE) {
+                renderer.backdrop = custom.importImage(file)
+                settings.edit().remove("scene").apply() // only now, so a damaged image changes nothing
+            } else custom.importAudio(file)
         }) {
             if (media == Media.AUDIO) startAmbient()
             val silent = media == Media.AUDIO && !settings.getBoolean("sound", true)
@@ -735,17 +749,21 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun background(): WindowSpec {
-        val cards = ArrayList<Triple<String, Int, () -> Unit>>()
-        cards.add(Triple("Choose image", R.drawable.ic_image) { openPicker(Media.IMAGE) })
-        cards.add(Triple("Choose audio", R.drawable.ic_music) { openPicker(Media.AUDIO) })
-        if (custom.hasImage) cards.add(Triple("Default image", R.drawable.ic_reload) {
-            custom.removeImage(); loadBackdrop(); render()
-        })
-        if (custom.hasAudio) cards.add(Triple("Default audio", R.drawable.ic_reload) {
-            custom.removeAudio(); startAmbient(); render()
-        })
-        return WindowSpec("Background", "JPG image, MP3 audio",
-            cards.mapIndexed { i, (label, icon, run) -> card(i, cards.size, label, icon, run = run) })
+        val current = scene
+        val choices = (listOf<Scene?>(null) + Scene.values()).mapIndexed { i, choice ->
+            Tile(68f + i * 232f, 200f, 216f, 220f, choice?.label ?: "Picture", R.drawable.ic_image, active = choice == current) {
+                useScene(choice)
+            }
+        }
+        val buttons = ArrayList<Pair<String, () -> Unit>>()
+        buttons.add("Choose image" to { openPicker(Media.IMAGE) })
+        buttons.add("Choose audio" to { openPicker(Media.AUDIO) })
+        if (custom.hasImage) buttons.add("Default image" to { custom.removeImage(); useScene(null) })
+        if (custom.hasAudio) buttons.add("Default audio" to { custom.removeAudio(); startAmbient(); render() })
+        return WindowSpec("Background", current?.label ?: if (custom.hasImage) "Your picture" else "Default picture",
+            choices + buttons.mapIndexed { i, (label, run) ->
+                Tile((PANEL_WIDTH - buttons.size * 290f + 14f) / 2 + i * 290f, 480f, 276f, 80f, label, kind = Tile.Kind.BUTTON, run = run)
+            })
     }
 
     private fun picker(): WindowSpec {
@@ -981,6 +999,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** Returns every setting to its default and starts setup again. Open apps and downloads are kept. */
     private fun resetSettings() {
+        val changedView = scene != null || custom.hasImage
         prefs.edit().clear().apply()
         vrChoices.edit().clear().apply()
         library.reset()
@@ -989,7 +1008,7 @@ class MainActivity : Activity(), SensorEventListener {
         lens.set(Lens.DEFAULT)
         renderer.viewer = null
         trialUntil = 0L
-        if (custom.hasImage) { custom.removeImage(); loadBackdrop() }
+        if (changedView) { custom.removeImage(); loadBackdrop() }
         if (custom.hasAudio) { custom.removeAudio(); startAmbient() }
         send("Z 1")
         setup = SetupStep.WELCOME
@@ -1172,7 +1191,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun setMotion(on: Boolean) {
         settings.edit().putBoolean("motion", on).apply()
         send(if (on) "Z 1" else "Z 0")
-        if (!on) endBeam()
+        if (!on) { endBeam(); beam.clear() }
         else if (helper == null) toast("Joy-Con motion needs the helper")
         renderChoice()
     }
@@ -1491,6 +1510,8 @@ class MainActivity : Activity(), SensorEventListener {
     /** A line about the motion of a Joy-Con. */
     private fun turnedHand(line: String) {
         if (!motion) return // sent before it was switched off
+        // A sleeping ray must not wake and pull along what is held in another way. The short line, that it is gone, counts.
+        if (!beam.on && (touching || held != null) && line.count { it == ' ' } > 1) return
         val was = beam.on
         if (beam.ray(line, aim(Pose.forward(renderer.view)).first, SystemClock.uptimeMillis())) aimed = true
         else if (was && !beam.on) { releaseTouch(); endBeam() } // it disconnected
@@ -1524,6 +1545,7 @@ class MainActivity : Activity(), SensorEventListener {
         beam.dismiss(SystemClock.uptimeMillis())
         beside = false
         renderer.raySide = 0f
+        if (pointerShown) showPointer() // beside a page, it was not where a press would go
     }
 
     private fun endBeam() {
@@ -2291,8 +2313,7 @@ class MainActivity : Activity(), SensorEventListener {
                     making?.release("")
                     if (mine == generation) controllers = null
                     lens.release()
-                    touching = false
-                    touched = null
+                    releaseTouch()
                     drop()
                     steering.stop()
                     if (beam.on) endBeam()
