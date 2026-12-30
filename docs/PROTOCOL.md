@@ -41,8 +41,9 @@ A **transfer** is one USB write. It holds one or more whole messages, and:
 - Its length is never a multiple of **64**. Such a transfer would end with a full USB packet, and the receiver would keep waiting for more. The sender
   adds an empty `PADDING` message, which makes it 24 bytes longer.
 
-Read with a buffer of at least 16384 bytes, because Android throws away what does not fit. Take messages out of the byte stream wherever they
-are cut; do not rely on one read being one transfer.
+Read with a buffer of at least 16384 bytes, because Android throws away what does not fit. Do not rely on one read being one transfer: take
+messages out of the byte stream wherever they are cut. The phone makes one exception for USB: if a read ends inside a message, that message was cut
+by a lost connection. The phone drops it, or the next `HELLO` would be taken for the missing rest.
 
 ## Messages
 
@@ -96,7 +97,7 @@ A receiver **ignores** types it does not know, and bytes after the fields it kno
 
 ```
 PC                                          phone
-HELLO, every 500 ms ----------------------->
+HELLO, every 500 ms until answered -------->
       <------------------------------------ HELLO_ACK
       <------------------------------------ DEVICE_INFO, MODE_CHANGE
 HMD_CONFIG, APP_STATUS -------------------->
@@ -132,7 +133,7 @@ u32 session number from `HELLO`.
 
 A view value is the tangent of the angle from straight ahead to that edge, positive outwards, at most 5. It describes the area the phone's lens
 correction reads from. **The phone corrects the lens distortion**; the PC sends undistorted images. Send `DEVICE_INFO` again if any of it changes, such as
-after choosing another viewer.
+after choosing another viewer. It must come within 3 seconds of `HELLO_ACK`. Until then the PC ignores everything but `PING`, `PONG` and `DISCONNECT`.
 
 **HMD_CONFIG**: what the PC made of it. u16 width and u16 height of one eye, u32 refresh rate in millihertz, f32 distance between the eyes, then
 the views as in `DEVICE_INFO`. The phone draws with these, not with its own wishes.
@@ -140,7 +141,8 @@ the views as in `DEVICE_INFO`. The phone draws with these, not with its own wish
 **CONFIG_UPDATE**: u8 key, u8 *zero*, u16 *zero*, f32 value. Keys: 1 highest bitrate in kbit/s, 2 distance between the eyes in
 meters, 3 recenter the controllers (value ignored). Unknown keys are ignored.
 
-**MODE_CHANGE**: u8: 0 the phone shows its own VR, 1 it shows the PC, 2 paused. The PC only sends video in mode 1, but the session stays.
+**MODE_CHANGE**: u8: 0 the phone shows its own VR, 1 it shows the PC, 2 paused. The PC sends video only after mode 1, but the session stays. Each mode 1
+starts a new stream with a keyframe.
 
 **APP_STATUS**: u8: 0 SteamVR is not running, 1 waiting for its picture, 2 streaming, 3 problem; then a text for the user.
 
@@ -207,7 +209,7 @@ more than the phone's own screen or decoder. 8-bit 4:2:0, BT.709 limited range, 
 
 **VIDEO_CONFIG**: u32 stream number, u8 codec (1 H.264, 2 H.265), u8 *zero*, u16 width, u16 height, u16 frames per second, u32 bitrate in kbit/s,
 u16 length of codec data (at most 1024), codec data: SPS and PPS (for H.265 also VPS) with start codes, for `csd-0` of MediaCodec. It comes before
-the first frame and whenever something changes, with a new stream number. The next frame is then a keyframe.
+the first frame and whenever something changes, also the bitrate, with a new stream number. The next frame is then a keyframe. Frame numbers go on across streams.
 
 **VIDEO_FRAME**: one piece of an encoded frame. Pieces come in order and pieces of two frames are never mixed, but other messages may come between them.
 
@@ -228,12 +230,13 @@ delay of the link for rotation.
 **VIDEO_STATS**, for each frame, once it is shown or given up: u32 stream, u32 frame, u64 time received completely, u64 time decoded, u64 time
 shown (phone clock, 0 if it did not happen), u32 frames dropped so far.
 
-**VIDEO_REQUEST**: u32 stream, u32 last good frame. Asks for a keyframe, after a decoding error or with a new decoder. The PC sends at most one every 250 ms.
+**VIDEO_REQUEST**: u32 stream, u32 last good frame. Asks for a keyframe, after a decoding error or with a new decoder. The PC sends at most one every 250 ms. Stream 0
+means the current one; requests for an older stream are ignored.
 
 Falling behind:
 
 - An encoded frame is never dropped by the PC, because the next ones build on it. It skips images **before** encoding while an encoded frame is
-  waiting to be sent, or three have not been reported in `VIDEO_STATS`.
+  waiting to be sent, or three have not been reported in `VIDEO_STATS`. After 500 ms without a report it goes on, with a keyframe.
 - The phone decodes everything and shows the newest frame.
 
 ## USB 2.0 budget
@@ -270,4 +273,5 @@ What keeps it there without lowering the resolution:
   that they do not match.
 - `40` to `4F` are kept free for sound.
 
-`linux/protocol/tests/protocol_test.cpp` checks the example above, the payload sizes, ranges, cut messages and random bytes.
+[`linux/protocol/vectors.txt`](../linux/protocol/vectors.txt) holds one message of each type and some that must be refused, as hex with their values. The
+tests of the PC read it, and those of the phone should too. `linux/protocol/tests/protocol_test.cpp` also checks payload sizes, cut messages and random bytes.

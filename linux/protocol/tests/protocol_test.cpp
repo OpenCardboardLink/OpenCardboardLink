@@ -1,6 +1,8 @@
 #include "ocl/protocol.h"
 
+#include <fstream>
 #include <random>
+#include <sstream>
 
 #include "ocl/test.h"
 
@@ -122,6 +124,38 @@ TEST(refuses_numbers_that_would_spread) {
     CHECK(!round_trip(head));
     VideoConfig large{1, Codec::H264, 3840, 2160, 60, 1, {}};
     CHECK(!round_trip(large));
+}
+
+TEST(shared_test_data) {
+    std::ifstream file(OCL_VECTORS);
+    int seen = 0;
+    for (std::string line; std::getline(file, line);) {
+        if (line.empty() || line[0] == '#') continue;
+        std::istringstream words(line);
+        std::string result, name, hex;
+        words >> result >> name >> hex;
+        std::vector<uint8_t> bytes;
+        for (size_t i = 0; i + 1 < hex.size(); i += 2)
+            bytes.push_back(static_cast<uint8_t>(std::stoul(hex.substr(i, 2), nullptr, 16)));
+        StreamReader reader;
+        reader.append(bytes);
+        const auto item = reader.next();
+        DecodeError error = DecodeError::None;
+        const auto message = item ? decode(item->header, item->payload, error) : std::nullopt;
+        bool right = item && reader.skipped_bytes() == 0;
+        if (result == "ok") {
+            // What was read must also be written like this.
+            TransferWriter writer;
+            right = right && message && writer.add(*message, item->header.timestamp_ns);
+            const auto again = writer.finish(0);
+            right = right && again.size() >= bytes.size() && std::equal(bytes.begin(), bytes.end(), again.begin());
+        } else {
+            right = right && !message && error == DecodeError::Malformed;
+        }
+        if (!right) ocl::test::fail(OCL_VECTORS, 0, name);
+        ++seen;
+    }
+    CHECK(seen == 26);
 }
 
 TEST(messages_split_anywhere_come_out_whole) {
