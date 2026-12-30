@@ -58,6 +58,7 @@ struct Settings {
     bool h265 = false;
     bool controllers = false;
     double bandwidth = 0;  // MB/s, 0: unlimited
+    uint32_t hold = 0;     // frames
     uint32_t min_frames = 1;
     std::string save;
 };
@@ -345,7 +346,7 @@ private:
         const std::lock_guard lock(queue_mutex_);
         queue_.push_back(std::move(entry));
         queue_peak_ = std::max(queue_peak_, queue_.size());
-        // The PC must stop at three unanswered frames, or start again after half a second.
+        // The PC must stop at eight unanswered frames at most, or start again after half a second.
         if (queue_.size() > 32) problem("the PC sends without waiting for VIDEO_STATS");
         queue_changed_.notify_all();
     }
@@ -353,6 +354,7 @@ private:
     void decode_loop() {
         std::unique_ptr<Decoder> decoder;
         bool broken = false;
+        std::deque<VideoStats> held;
         for (;;) {
             QueueEntry entry;
             {
@@ -363,6 +365,7 @@ private:
                 queue_.pop_front();
             }
             if (entry.config) {
+                held.clear();  // the PC has given up on them
                 decoder = std::make_unique<Decoder>(*entry.config);
                 broken = false;
                 if (save_) save_.write(reinterpret_cast<const char*>(entry.config->codec_config.data()),
@@ -395,6 +398,11 @@ private:
                     send(VideoRequest{stats.stream, stats.frame});
                 }
             }
+            held.push_back(stats);
+            if (held.size() <= settings_.hold) continue;
+            stats = held.front();
+            held.pop_front();
+            if (stats.decoded_ns != 0) stats.decoded_ns = stats.displayed_ns = phone_now();
             stats.dropped_total = dropped_;
             send(stats);
         }
@@ -486,6 +494,7 @@ constexpr const char* kUsage = R"(A simulated phone for the OpenCardboardLink PC
   --h265            also offer H.265
   --controllers     also send two controllers
   --bandwidth N     read at most N MB/s, like a slow USB connection
+  --hold N          show a picture only after N more arrived, like some decoders
   --save FILE       write the video, playable with ffplay
   --min-frames N    fail with fewer frames (default 1)
 
@@ -510,6 +519,7 @@ bool parse_options(int argc, char** argv, Settings& s) {
         else if (name == "--seconds") good = parse(value, s.seconds, 0.1, 86400.0);
         else if (name == "--fps") good = parse<uint16_t>(value, s.fps, 20, 240);
         else if (name == "--bandwidth") good = parse(value, s.bandwidth, 0.01, 10000.0);
+        else if (name == "--hold") good = parse<uint32_t>(value, s.hold, 0, 7);
         else if (name == "--min-frames") good = parse<uint32_t>(value, s.min_frames, 0, 1'000'000);
         else if (name == "--save") good = !(s.save = value).empty();
         else if (name == "--size") {

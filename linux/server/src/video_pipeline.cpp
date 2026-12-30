@@ -37,7 +37,8 @@ void VideoPipeline::submit(Picture picture) {
     if (wrong_size_) return;
     if (next_) {
         ++measured_.skipped;
-        if (!encoding_ && !gate_.open(now_ns())) bitrate_.frame_skipped();
+        if (gate_.unsent() && !encoding_) bitrate_.frame_skipped();
+        else if (!encoding_ && !gate_.open(now_ns())) gate_.frame_skipped();
     }
     replaced = std::exchange(next_, std::move(picture));
     changed_.notify_all();
@@ -97,9 +98,10 @@ void VideoPipeline::request_keyframe(uint32_t stream) {
 void VideoPipeline::phone_stats(const protocol::VideoStats& stats) {
     const std::lock_guard lock(mutex_);
     const auto render_time = gate_.answered(stats.frame);
-    bitrate_.phone_dropped(stats.dropped_total);
-    if (dropped_total_ && stats.dropped_total > *dropped_total_)
+    if (dropped_total_ && stats.dropped_total > *dropped_total_) {
         measured_.dropped += stats.dropped_total - *dropped_total_;
+        if (stats.decoded_ns == 0) bitrate_.phone_dropped();
+    }
     dropped_total_ = stats.dropped_total;
     if (render_time) {
         // More than 10 s is no latency. The phone's numbers may be anything.
@@ -107,6 +109,7 @@ void VideoPipeline::phone_stats(const protocol::VideoStats& stats) {
             return t > *render_time && t - *render_time < 10'000 * kMs ? t - *render_time : 0;
         };
         if (const uint64_t d = since(stats.received_ns)) measured_.arrival_ns += d, ++measured_.arrivals;
+        if (const uint64_t d = since(stats.decoded_ns)) measured_.decoded_ns += d, ++measured_.decodes;
         if (const uint64_t d = since(stats.displayed_ns)) measured_.display_ns += d, ++measured_.displays;
     }
     changed_.notify_all();
@@ -125,6 +128,7 @@ VideoPipeline::State VideoPipeline::state() const {
 
 VideoMeasurements VideoPipeline::take_measurements() {
     const std::lock_guard lock(mutex_);
+    measured_.at_once = static_cast<uint32_t>(gate_.limit());
     return std::exchange(measured_, {});
 }
 

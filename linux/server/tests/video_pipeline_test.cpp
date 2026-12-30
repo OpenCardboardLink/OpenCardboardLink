@@ -101,6 +101,23 @@ TEST(three_unanswered_frames_stop_encoding_for_half_a_second) {
     CHECK(now_ns() - begin > 300 * kMs);
 }
 
+TEST(pictures_the_phone_had_no_time_to_show_keep_the_bitrate) {
+    for (const bool decoded : {true, false}) {
+        Bench b;
+        uint32_t dropped = 0;
+        const uint64_t begin = now_ns();
+        while (now_ns() - begin < 4500 * kMs) {
+            const auto f = b.round(false);
+            CHECK(f.has_value());
+            if (!f) return;
+            b.pipeline.phone_stats({.stream = f->stream, .frame = f->frame, .received_ns = now_ns(),
+                                    .decoded_ns = decoded ? now_ns() : 0, .dropped_total = ++dropped});
+            std::this_thread::sleep_for(5ms);
+        }
+        CHECK((b.log->made.size() == 1) == decoded);
+    }
+}
+
 TEST(answers_keep_it_running) {
     Bench b;
     for (int i = 0; i < 20; ++i) {

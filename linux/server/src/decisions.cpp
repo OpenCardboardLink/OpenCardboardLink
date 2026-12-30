@@ -51,10 +51,48 @@ uint64_t ClockSync::to_pc(uint64_t phone_ns, uint64_t now) const {
 
 bool FrameGate::open(uint64_t now) {
     if (!unanswered_.empty() && now - unanswered_.front().sent_at > kAnswerTimeout) {
+        // Either they are lost, or the phone waits for more before it gives any out.
+        if (unanswered_.size() >= limit_ && limit_ < kMostUnanswered) ++limit_;
+        trying_ = false;
+        step_ = 1;
+        window_start_ = 0;
         unanswered_.clear();
         keyframe_ = true;
     }
-    return !busy_ && unanswered_.size() < kMaxUnanswered;
+    adapt(now);
+    return !busy_ && unanswered_.size() < limit_;
+}
+
+void FrameGate::adapt(uint64_t now) {
+    if (window_start_ != 0 && now - window_start_ < 1000 * kMs) return;
+    const double rate = window_start_ != 0 ? answers_ * 1e9 / double(now - window_start_) : 0;
+    const bool waited = window_start_ != 0 && skipped_ >= 3;
+    window_start_ = now;
+    answers_ = skipped_ = 0;
+    if (trying_) {
+        trying_ = false;
+        // More must be worth the delay that it adds. Fewer only must not cost frames.
+        if (step_ > 0 ? waited && rate < rate_before_ * 1.05 : rate < rate_before_ * 0.97) {
+            limit_ -= static_cast<size_t>(step_);
+            step_ = -step_;
+            wait_until_ = now + 10'000 * kMs;
+        }
+    }
+    if (!waited || now < wait_until_) return;
+    if (step_ > 0 ? limit_ >= kMostUnanswered : limit_ <= kLeastUnanswered) {
+        step_ = -step_;
+        wait_until_ = now + 10'000 * kMs;
+        return;
+    }
+    rate_before_ = rate;
+    limit_ += static_cast<size_t>(step_);
+    trying_ = true;
+}
+
+void FrameGate::reset() {
+    const size_t limit = limit_;
+    *this = {};
+    limit_ = limit;
 }
 
 void FrameGate::sent(uint32_t frame, uint64_t render_time, uint64_t now) {
@@ -67,6 +105,7 @@ std::optional<uint64_t> FrameGate::answered(uint32_t frame) {
     while (!unanswered_.empty() && static_cast<int32_t>(frame - unanswered_.front().frame) >= 0) {
         if (unanswered_.front().frame == frame) render_time = unanswered_.front().render_time;
         unanswered_.pop_front();
+        ++answers_;
     }
     return render_time;
 }
@@ -86,11 +125,6 @@ void BitrateController::frame_sent(uint64_t send_ns, uint64_t frame_ns) {
     ++sent_;
     load_ += load;
     if (load > 0.6) ++slow_;
-}
-
-void BitrateController::phone_dropped(uint32_t total) {
-    if (dropped_total_ && total > *dropped_total_) dropped_ += std::min(total - *dropped_total_, 1000u);
-    dropped_total_ = total;
 }
 
 void BitrateController::started(uint64_t now, uint32_t kbps) {

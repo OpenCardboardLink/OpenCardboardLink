@@ -52,24 +52,36 @@ private:
 /**
  * Says when a frame may be encoded. An encoded frame can never be dropped, because later ones build on it, so frames
  * are skipped before encoding while the link or the phone is behind.
+ *
+ * Phones differ in how many frames they need at once: some decoders give out a picture only after several more went in.
+ * With too few the phone waits for the PC and the PC for the phone; with too many a slow phone shows old pictures. So
+ * while the phone is what frames wait for, this tries one more or one less for a second and keeps what is better.
  */
 class FrameGate {
 public:
-    static constexpr size_t kMaxUnanswered = 3;
+    static constexpr size_t kLeastUnanswered = 3, kMostUnanswered = 8;
     static constexpr uint64_t kAnswerTimeout = 500 * kMs;
 
-    /** False while a frame is encoded or unsent, or while three have had no VIDEO_STATS. */
+    /** False while a frame is encoded or unsent, or while limit() of them have had no VIDEO_STATS. */
     bool open(uint64_t now);
     void encoding() { busy_ = true; }
+    /** Whether a frame is encoded or waits to be sent. */
+    bool unsent() const { return busy_; }
     void cancelled() { busy_ = false; }
+    /** A frame was skipped only because the phone has not answered. */
+    void frame_skipped() { ++skipped_; }
+    size_t limit() const { return limit_; }
     void sent(uint32_t frame, uint64_t render_time, uint64_t now);
     /** Render time of that frame, if it was still waiting for VIDEO_STATS. Older ones no longer count either. */
     std::optional<uint64_t> answered(uint32_t frame);
     /** True once after frames went unanswered for too long: the phone may have lost them. */
     bool take_keyframe();
-    void reset() { *this = {}; }
+    /** For a new connection. What suited the phone is kept, as it is probably the same one again. */
+    void reset();
 
 private:
+    void adapt(uint64_t now);
+
     struct Unanswered {
         uint32_t frame;
         uint64_t render_time;
@@ -78,6 +90,13 @@ private:
     std::deque<Unanswered> unanswered_;
     bool busy_ = false;
     bool keyframe_ = false;
+
+    size_t limit_ = kLeastUnanswered;
+    int step_ = 1;         // of the next try, or of the one that is running
+    bool trying_ = false;
+    double rate_before_ = 0;  // answers per second before the try
+    uint64_t window_start_ = 0, wait_until_ = 0;
+    uint32_t answers_ = 0, skipped_ = 0;  // in this window
 };
 
 /** Collects requests for keyframes. A keyframe is a burst on the link, so it answers at most one request per 250 ms. */
@@ -108,10 +127,10 @@ public:
     uint32_t max() const { return max_; }
 
     void frame_sent(uint64_t send_ns, uint64_t frame_ns);
-    /** A frame was skipped because the gate was closed. Not for frames skipped because encoding is slow. */
+    /** A frame was skipped because the one before was not sent yet. Not if encoding or the phone is slow. */
     void frame_skipped() { ++skipped_; }
-    /** VideoStats::dropped_total */
-    void phone_dropped(uint32_t total);
+    /** The phone gave up a frame before decoding it. Pictures that it decoded but had no time to show do not count. */
+    void phone_dropped() { ++dropped_; }
 
     /** Rate for the next encoder. */
     uint32_t wanted() const { return wanted_; }
@@ -130,7 +149,6 @@ private:
     uint64_t raise_wait_ = 10'000 * kMs;
     uint32_t sent_ = 0, slow_ = 0, skipped_ = 0, dropped_ = 0;
     double load_ = 0;  // sum of send time / frame time
-    std::optional<uint32_t> dropped_total_;
 };
 
 struct AppInputs {

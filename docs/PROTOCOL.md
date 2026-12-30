@@ -239,7 +239,8 @@ means the current one; requests for an older stream are ignored.
 Falling behind:
 
 - An encoded frame is never dropped by the PC, because the next ones build on it. It skips images **before** encoding while an encoded frame is
-  waiting to be sent, or three have not been reported in `VIDEO_STATS`. After 500 ms without a report it goes on, with a keyframe.
+  waiting to be sent, or too many have not been reported in `VIDEO_STATS`. That is three at first, and up to eight if the phone shows more
+  pictures that way, because some decoders need several frames before they give one out. After 500 ms without a report it goes on, with a keyframe.
 - The phone decodes everything and shows the newest frame.
 
 ## USB 2.0 budget

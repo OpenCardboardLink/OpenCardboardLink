@@ -35,10 +35,12 @@ if(TARGET ocl_transport AND TARGET ocl_video AND TARGET ocl_joycon)
   if(BUILD_TESTING)
     add_test(NAME end_to_end_small COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/end_to_end.sh
       $<TARGET_FILE:opencardboardlink> $<TARGET_FILE:ocl-phone-sim> --size 640x384 --seconds 4 --min-frames 30)
+    add_test(NAME end_to_end_decoder_that_holds_frames COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/end_to_end.sh
+      $<TARGET_FILE:opencardboardlink> $<TARGET_FILE:ocl-phone-sim> --size 640x384 --hold 4 --seconds 8 --min-frames 150)
     # At full size a slow machine manages only a few frames in a second. The test is that they are right, not how many.
     add_test(NAME end_to_end_full_size COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/end_to_end.sh
       $<TARGET_FILE:opencardboardlink> $<TARGET_FILE:ocl-phone-sim> --seconds 6 --min-frames 3)
-    set_tests_properties(end_to_end_small end_to_end_full_size PROPERTIES RUN_SERIAL ON TIMEOUT 90)
+    set_tests_properties(end_to_end_small end_to_end_decoder_that_holds_frames end_to_end_full_size PROPERTIES RUN_SERIAL ON TIMEOUT 90)
   endif()
 else()
   message(STATUS "opencardboardlink is not built: the transport, video or joycon module is missing")
