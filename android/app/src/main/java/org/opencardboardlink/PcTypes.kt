@@ -9,14 +9,18 @@ package org.opencardboardlink
 /** What an eye sees: tangents of the angles from straight ahead to each edge, positive outwards. */
 data class EyeView(val left: Float, val right: Float, val top: Float, val bottom: Float)
 
-/** What this phone can show. [width] and [height] are the screen's, in landscape. */
+/**
+ * What this phone can show. [width] and [height] are the screen's, in landscape. The video numbers are what each of its codecs does, and
+ * [more] is what H.265 alone does beyond that, or null.
+ */
 data class PhoneInfo(
     val width: Int, val height: Int, val milliHertz: Int, val h264: Boolean, val h265: Boolean,
     val videoWidth: Int, val videoHeight: Int, val videoFps: Int,
     val eyeDistance: Float, val left: EyeView, val right: EyeView, val model: String,
+    val more: VideoLimit? = null,
 ) {
-    /** With half the pictures, unless there are few already because the decoder is slow. */
-    fun halfRate() = if (videoFps > 45) copy(videoFps = videoFps / 2) else this
+    /** For Wi-Fi: with half the pictures, unless there are few already because the decoder is slow, and nothing larger. */
+    fun halfRate() = copy(videoFps = if (videoFps > 45) videoFps / 2 else videoFps, more = null)
 }
 
 /** The width of the video over Wi-Fi unless the user chooses another: half of the largest over a cable. */

@@ -93,6 +93,7 @@ class OclTest {
             EyeView(1f, 0.75f, 1.25f, 1f), EyeView(0.75f, 1f, 1.25f, 1f), "Note 4")
         check("hello_ack") { helloAck(0, 0xA1B2C3D4.toInt(), now) }
         check("device_info") { deviceInfo(phone, now) }
+        if ("device_info_h265" in all) check("device_info_h265") { deviceInfo(phone.copy(videoWidth = 1920, videoHeight = 1080, more = VideoLimit(2560, 1440, 60)), now) }
         check("config_update") { configUpdate(Ocl.BITRATE, 25000f, now) }
         check("mode_change") { modeChange(PcMode.PC.ordinal, now) }
         if ("wifi_login" in all) { // not before the PC's part is here

@@ -324,6 +324,19 @@ class PcFramesTest {
         assertNull(VideoLimit.of(0, 0, 60f) { _, _ -> 60.0 })
     }
 
+    @Test fun h265MayDoMoreThanH264() {
+        val full = VideoLimit(1920, 1080, 60)
+        val large = VideoLimit(2560, 1440, 60)
+        fun of(h264: VideoLimit?, h265: VideoLimit?) = VideoLimits.of(h264, h265)?.let { listOf(it.h264, it.h265, it.every, it.more) }
+        assertEquals(listOf(true, true, full, large), of(full, large)) // as on a Galaxy Note 4
+        assertEquals(listOf(true, true, full, null), of(full, full))
+        assertEquals(listOf(true, false, large, null), of(large, full))
+        assertEquals(listOf(true, false, full, null), of(full, VideoLimit(2560, 1440, 30))) // larger, but slower
+        assertEquals(listOf(false, true, large, null), of(null, large))
+        assertEquals(listOf(true, false, full, null), of(full, null))
+        assertNull(of(null, null))
+    }
+
     @Test fun everySecondPictureOverWifi() {
         val view = EyeView(1f, 1f, 1f, 1f)
         fun fps(hertz: Int, fps: Int) = PhoneInfo(2560, 1440, hertz * 1000, true, false, 1280, 720, fps, 0.063f, view, view, "").halfRate().videoFps

@@ -130,7 +130,8 @@ class PcVr(context: Context, private val changed: () -> Unit) {
         }, "pc-phone").start()
     }
 
-    private fun sizeText(info: PhoneInfo) = "${info.videoWidth} x ${info.videoHeight} at ${info.videoFps}"
+    private fun sizeText(info: PhoneInfo) = "${info.videoWidth} x ${info.videoHeight} at ${info.videoFps}" +
+        (info.more?.let { ", H.265: ${it.width} x ${it.height} at ${it.fps}" } ?: "")
 
     fun askAgain() { if (status.onAir) wifi.restart() else usb.retry(); if (readState()) changed() }
 

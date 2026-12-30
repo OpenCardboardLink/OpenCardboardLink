@@ -116,7 +116,8 @@ class OclWriter {
     /** Numbers out of range are brought into it, as the PC would end the session over them each time. */
     fun deviceInfo(info: PhoneInfo, now: Long): Boolean {
         val model = shortText(info.model)
-        if (!begin(Ocl.DEVICE_INFO, 57 + model.size, now)) return false
+        val more = info.more
+        if (!begin(Ocl.DEVICE_INFO, 57 + model.size + (if (more != null) 6 else 0), now)) return false
         u16(info.width.coerceIn(320, 65535)); u16(info.height.coerceIn(320, 65535))
         u32(info.milliHertz.coerceIn(20_000, 240_000))
         u32((if (info.h264) 1 else 0) or (if (info.h265) 2 else 0))
@@ -126,6 +127,9 @@ class OclWriter {
         view(info.left); view(info.right)
         u8(model.size)
         for (b in model) u8(b.toInt())
+        if (more != null) { // for H.265 alone
+            u16(more.width.coerceIn(320, 65535)); u16(more.height.coerceIn(320, 65535)); u16(more.fps.coerceIn(20, 240))
+        }
         return true
     }
 
