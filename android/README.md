@@ -211,7 +211,7 @@ was seen on a Galaxy Note 4 (2026-12-30); games were not shown yet.
 - **Bitrate** is the highest one. Auto leaves it to the PC, about 40 Mbit/s for the largest picture, and returns with the next connection.
 - **Video** is the width of the picture for both eyes together: 1280, 1920 or 2560. Auto goes by what Android says about the decoder, which is
   often too little on old phones; on Android 6 the app expects twice as much. Take a smaller one if the picture stutters. The page shows the
-  size in use. What the decoder says is in the log: `adb logcat -s PcVideo`.
+  largest size. If the phone decodes larger pictures in H.265 than in H.264, it shows both, and the PC takes the larger one if its GPU encodes that. What the decoder says is in the log: `adb logcat -s PcVideo`.
 - **Wi-Fi:** connect the cable once and choose **Set up Wi-Fi** in the menu. Then pull the cable: the phone finds the PC in the same network by itself, also
   later. It asks for 1280 pixels in width and half the frames (30 a second on a 60 Hz screen), and Video changes the width. The head still
   moves the picture at the screen's rate. **Wi-Fi: on** turns it off, which goes back to the cable. A cable plugged in meanwhile only charges.

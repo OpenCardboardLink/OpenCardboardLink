@@ -306,12 +306,11 @@ class PcVideo(private val reports: PcReports, private val problem: (String) -> U
          * @param eyeDistance and the views are the renderer's
          */
         fun phoneInfo(width: Int, height: Int, refresh: Float, wanted: Int, eyeDistance: Float, left: EyeView, right: EyeView): PhoneInfo? {
-            val h264 = limit(mimeOf(false), width, height, refresh, wanted)
-            // The PC is told one limit for both, so H.265 is only offered if it does as much.
-            val h265 = limit(mimeOf(true), width, height, refresh, wanted)?.takeIf { h264 == null || it.covers(h264) }
-            val most = h264 ?: h265 ?: return null
-            return PhoneInfo(width, height, (refresh * 1000).toInt(), h264 != null, h265 != null, most.width, most.height, most.fps,
-                eyeDistance.coerceIn(0.03f, 0.1f), left, right, Build.MODEL ?: "")
+            val limits = VideoLimits.of(limit(mimeOf(false), width, height, refresh, wanted), limit(mimeOf(true), width, height, refresh, wanted))
+                ?: return null
+            val every = limits.every
+            return PhoneInfo(width, height, (refresh * 1000).toInt(), limits.h264, limits.h265, every.width, every.height, every.fps,
+                eyeDistance.coerceIn(0.03f, 0.1f), left, right, Build.MODEL ?: "", limits.more)
         }
 
         /** The same over Wi-Fi: at most [WIFI_WIDTH] unless the user chose a size, and every second picture. */

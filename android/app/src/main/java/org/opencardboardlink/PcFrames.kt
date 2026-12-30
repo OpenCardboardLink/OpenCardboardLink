@@ -328,6 +328,18 @@ data class VideoLimit(val width: Int, val height: Int, val fps: Int) {
     }
 }
 
+/** What to tell the PC about both decoders: which there are, what [every] one of them does, and what H.265 does beyond that. */
+class VideoLimits private constructor(val h264: Boolean, val h265: Boolean, val every: VideoLimit, val more: VideoLimit?) {
+    companion object {
+        /** Null if there is no decoder. H.265 is only offered if it does as much as H.264. */
+        fun of(h264: VideoLimit?, h265: VideoLimit?): VideoLimits? {
+            if (h264 == null) return h265?.let { VideoLimits(false, true, it, null) }
+            if (h265 == null || !h265.covers(h264)) return VideoLimits(true, false, h264, null)
+            return VideoLimits(true, true, h264, h265.takeIf { it.width > h264.width })
+        }
+    }
+}
+
 /**
  * The frames a second to expect of a decoder in the chip. [declared] comes from numbers that the maker wrote down, and [measured] from
  * trying it, if the maker did. On Android 6 only few did, and the written numbers are often far below what the chip does, so
