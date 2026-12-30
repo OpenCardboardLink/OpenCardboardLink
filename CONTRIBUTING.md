@@ -4,7 +4,7 @@ Thanks for helping. [AGENTS.md](AGENTS.md) holds the full project rules; this pa
 
 ## Setup
 
-Fork and clone, then follow the [build steps](android/README.md#build-and-install). Run the tests from
+Fork and clone, then follow the [build steps](android/README.md#build). Run the tests from
 `android/`:
 
 ```bash
@@ -16,6 +16,7 @@ GitHub runs the unit tests on every pull request.
 ## Good places to start
 
 - Run the app on your phone and report what breaks. Most of it is untested on hardware.
+- Go through the [phone checklist](ROADMAP.md#phone-checklist).
 - Trying app windows on Android 14 and later.
 
 For anything large, open an issue first.
@@ -45,6 +46,13 @@ For anything large, open an issue first.
   care with anything it accepts.
 - Never commit keys, signing files or local configuration. Only add assets you may redistribute, and say what
   their license is.
+
+## Making a release (maintainers)
+
+1. Raise `versionCode` and `versionName` in `android/app/build.gradle.kts`, and the version in `android/README.md` and `AGENTS.md`.
+2. Run `./gradlew assembleRelease` and sign the APK with the same key as the releases before it, or it cannot update them.
+3. Name it exactly `OpenCardboardLink.apk` and attach it to a release that is not marked as a prerelease. The website links to
+   `releases/latest/download/OpenCardboardLink.apk`.
 
 ## Reporting a bug
 

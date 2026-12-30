@@ -9,7 +9,9 @@ import android.os.SystemClock
 import android.util.Log
 import java.nio.Buffer
 import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.math.*
 
 /** Draws a custom home's model for [VrRenderer], which calls everything but [problem] on the GL thread. */
@@ -40,7 +42,8 @@ class HomeScene(
     private var limit = 2048
     private var anySize = false // pictures of any size may repeat and have smaller versions
     private var started = 0L
-    private val decoder = Executors.newSingleThreadExecutor()
+    // Its thread ends by itself when there is nothing to decode, or each start of VR would leave one behind.
+    private val decoder = ThreadPoolExecutor(1, 1, 5, TimeUnit.SECONDS, LinkedBlockingQueue()).apply { allowCoreThreadTimeOut(true) }
     private val decoded = ConcurrentLinkedQueue<Decoded>()
     private val mvp = FloatArray(16)
     private val moved = FloatArray(16)
@@ -103,6 +106,9 @@ class HomeScene(
         }
         return loaded == next.parts.size && waiting == 0
     }
+
+    /** Stops decoding. Any thread. */
+    fun close() { job = Any() }
 
     private fun decode(model: HomeModel) {
         waiting = model.textures.size

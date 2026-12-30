@@ -1,6 +1,7 @@
 package org.opencardboardlink
 
 import android.annotation.SuppressLint
+import android.annotation.TargetApi
 import android.app.Activity
 import android.app.Presentation
 import android.content.Context
@@ -646,6 +647,7 @@ class Browser(
         web.webViewClient = object : WebViewClient() {
             @Suppress("OVERRIDE_DEPRECATION") // Android 6 calls this one, later versions the other
             override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = stopped(url, true, false)
+            @TargetApi(24)
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 return stopped(request.url.toString(), request.isForMainFrame, !request.hasGesture() && !request.isRedirect)
             }

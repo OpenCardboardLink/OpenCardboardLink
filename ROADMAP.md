@@ -3,6 +3,8 @@
 What is left to do on OpenCardboardLink, who may change which files, and where each step stands. Last updated 2026-12-30.
 What already works is in the [README](README.md); the rules are in [AGENTS.md](AGENTS.md).
 
+Version 1.0.0 of the Android client has all Android steps below. Its phone checklist is still open.
+
 ## When the Android client is complete
 
 - Every step below is **done**: built, connected to the VR menus, unit tested and documented.
@@ -181,7 +183,8 @@ folder, so that parts can be built side by side.
 | P12 | PC VR over Wi-Fi: pairing over the cable, TLS, smaller video | built, not tried on hardware | P9 |
 | P11 | Windows client | next | P10 |
 
-SteamVR's own picture reached a Galaxy Note 4 on 2026-12-30, but no game did yet. The rest of P1 to P9 has not been tried on hardware.
+On 2026-12-30 SteamVR's own picture reached a Galaxy Note 4 over USB, and so did a game (The Lab), which then froze. The fix for that, larger pictures
+in H.265 and Wi-Fi are not confirmed on hardware.
 
 Simulated 6DoF moves the hands with buttons and sticks. It does not measure where they are, and the head stays 3DoF.
 
@@ -236,5 +239,5 @@ None of the steps count as confirmed until they were tried on a phone. Android 6
 
 ## After this
 
-Research: measured 6DoF, wireless streaming, OpenXR and Quest apps. Sound from the PC, multi-finger touch in app windows and color
+Research: measured 6DoF, OpenXR and Quest apps. Sound from the PC, multi-finger touch in app windows and color
 fringe correction are ideas without a place yet.
