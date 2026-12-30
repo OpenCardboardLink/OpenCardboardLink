@@ -21,7 +21,8 @@ class PcVr(context: Context, private val changed: () -> Unit) {
     }) { what -> tell { status.trouble = what } }
     val session: PcSession = PcSession(video, status, SystemClock::elapsedRealtimeNanos, { main.post(it) }, changed)
     val scene = PcScene(video)
-    private val usb = PcUsb(context) { session.open(it) }
+    private val usb = PcUsb(context) { wifi.restart(); session.open(it) }
+    private val wifi = PcWifi(context) { session.open(it) }
     /** Whether a PC is on the cable, also before [show]. */
     val present get() = usb.present
 
@@ -29,19 +30,57 @@ class PcVr(context: Context, private val changed: () -> Unit) {
     private var refresh = 0f
     private var closed = false
 
-    /** The width of the video that the user chose, or 0 for what the decoder is expected to manage. */
+    /** The widths of the video that the user chose over a cable and over Wi-Fi, or 0 for what the phone thinks best. */
     var videoWidth = 0
-        set(value) {
-            if (value == field) return
-            field = value
-            views?.let { describe(it, refresh) }
+        private set
+    var wifiWidth = 0
+        private set
+
+    fun setWidths(cable: Int, air: Int) {
+        if (cable == videoWidth && air == wifiWidth) return
+        videoWidth = cable
+        wifiWidth = air
+        views?.let { describe(it, refresh) }
+    }
+
+    /** Whether Wi-Fi is used, or would be once the PC is found. */
+    val onAir get() = status.onAir
+    var wifiOn
+        get() = wifi.on
+        set(value) { if (value != wifi.on) { wifi.on = value; readState() } }
+
+    /** Asks the PC on the cable for Wi-Fi. False if there is none. [told] gets a line for the user. */
+    fun setUpWifi(told: (String) -> Unit): Boolean {
+        if (!session.askWifi()) return false
+        val mine = ++asking
+        session.offered = { offer ->
+            if (mine == asking) {
+                asking++
+                offer.pairing?.let { wifi.pair(it); wifi.on = true }
+                readState()
+                told(if (offer.pairing != null) "Ready. Pull the cable, and PC VR goes on over Wi-Fi"
+                    else "No Wi-Fi: " + plainLine(offer.text, 60).ifEmpty { "the PC does not offer it" })
+                changed()
+            }
         }
+        main.postDelayed({ if (!closed && mine == asking) { asking++; told("The PC did not answer. Update OpenCardboardLink there") } }, 4000)
+        return true
+    }
+    private var asking = 0
+
+    fun forgetWifi() { wifi.forget(); wifi.on = true; readState() }
+
+    init {
+        session.refused = { why -> wifi.refused(if (why == PcEnd.REPLACED) PcAir.REPLACED else PcAir.UNPAIRED); readState() }
+        readState()
+    }
 
     /** Whether PC VR is on, and whether the user can see VR at all. */
     fun show(on: Boolean, inSight: Boolean) {
         val mode = if (!on) PcMode.OWN else if (inSight) PcMode.PC else PcMode.PAUSED
         usb.asks = mode == PcMode.PC
         scene.wanted = on
+        wifi.seen = mode == PcMode.PC
         val was = session.mode
         if (mode == was) return
         if (mode == PcMode.PAUSED) video.pause() else if (was == PcMode.PAUSED) video.resume()
@@ -54,32 +93,46 @@ class PcVr(context: Context, private val changed: () -> Unit) {
      */
     fun check(now: PcViews?, refresh: Float) {
         if (session.mode == PcMode.PC && now != null && (now != views || refresh != this.refresh)) describe(now, refresh)
-        usb.check()
-        if (readCable()) changed()
+        wifi.check(session.mode == PcMode.PC && status.fast == true && usb.state == PcUsb.State.NOTHING)
+        // What works stays: a cable that is plugged in meanwhile may only be there to charge.
+        if (wifi.state != PcAir.OPEN) usb.check()
+        if (readState()) changed()
     }
 
-    private fun readCable() = (status.cable != usb.state).also { status.cable = usb.state }
+    private fun readState(): Boolean {
+        val name = wifi.pairing?.name
+        val new = status.cable != usb.state || status.air != wifi.state || status.pairedPc != name
+        status.cable = usb.state
+        status.air = wifi.state
+        status.pairedPc = name
+        return new
+    }
 
     /** Tells the PC about this phone, and looks for it the first time. Asking Android about its decoders takes a while. */
     private fun describe(now: PcViews, refresh: Float) {
         views = now
         this.refresh = refresh
         val wanted = videoWidth
+        val air = wifiWidth
         Thread({
             val made = PcVideo.phoneInfo(now.width, now.height, refresh, wanted, now.eyeDistance, now.left, now.right)
+            val airMade = PcVideo.wifiInfo(now.width, now.height, refresh, air, now.eyeDistance, now.left, now.right)
             tell {
-                if (now != views || refresh != this.refresh || wanted != videoWidth) return@tell // it changed again
+                if (now != views || refresh != this.refresh || wanted != videoWidth || air != wifiWidth) return@tell // it changed again
                 status.fast = made != null
                 if (made == null) return@tell
-                status.video = "${made.videoWidth} x ${made.videoHeight} at ${made.videoFps}"
-                session.phone(made)
+                status.video = sizeText(made)
+                status.airVideo = sizeText(airMade ?: made)
+                session.phone(made, airMade ?: made)
                 usb.start()
-                readCable()
+                readState()
             }
         }, "pc-phone").start()
     }
 
-    fun askAgain() { usb.retry(); if (readCable()) changed() }
+    private fun sizeText(info: PhoneInfo) = "${info.videoWidth} x ${info.videoHeight} at ${info.videoFps}"
+
+    fun askAgain() { if (status.onAir) wifi.restart() else usb.retry(); if (readState()) changed() }
 
     /** Ends the session and frees everything, a moment later. */
     fun close() {
@@ -87,6 +140,7 @@ class PcVr(context: Context, private val changed: () -> Unit) {
         scene.wanted = false
         session.close { video.close() }
         usb.stop()
+        wifi.close()
     }
 
     private fun tell(what: () -> Unit) { main.post { if (!closed) { what(); changed() } } }

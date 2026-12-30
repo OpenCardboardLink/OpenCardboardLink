@@ -178,6 +178,7 @@ folder, so that parts can be built side by side.
 | P8 | Android: decode and show the video, send head rotation and controllers | done | P7 |
 | P9 | Android: PC VR page, reconnecting and messages | done | P8 |
 | P10 | Review of the phone's PC VR parts (done), and a try with a real phone, PC and SteamVR | next | P9 |
+| P12 | PC VR over Wi-Fi: pairing over the cable, TLS, smaller video | built, not tried on hardware | P9 |
 | P11 | Windows client | next | P10 |
 
 SteamVR's own picture reached a Galaxy Note 4 on 2026-12-30, but no game did yet. The rest of P1 to P9 has not been tried on hardware.
@@ -230,6 +231,7 @@ None of the steps count as confirmed until they were tried on a phone. Android 6
 - [ ] Changing a window's size, and saving and opening a layout
 - [ ] Photos and videos: flat, 3D, 180 and 360
 - [ ] PC VR: the PC is found over USB, the picture is steady, controllers work, and PS or Home opens its menu
+- [ ] PC VR over Wi-Fi: set up once over the cable, pull it, and the picture returns by itself and stays steady
 - [ ] 30 minutes of use without overheating
 
 ## After this

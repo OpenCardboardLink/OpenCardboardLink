@@ -5,7 +5,7 @@ import org.junit.Test
 
 class PcPageTest {
     private val status = PcStatus()
-    private fun tiles(step: PcStep, pressed: MutableList<PcButton> = ArrayList()) = pcTiles(step, 0, 0) { pressed.add(it) }
+    private fun tiles(step: PcStep, pressed: MutableList<PcButton> = ArrayList()) = pcTiles(step, 0, 0, "Set up Wi-Fi") { pressed.add(it) }
 
     @Test fun leadsFromTheCableToThePicture() {
         assertEquals(PcStep.CHECKING, status.step(false))
@@ -83,7 +83,7 @@ class PcPageTest {
             val tiles = tiles(step, pressed)
             tiles.forEach { it.run() }
             assertTrue(step.name, PcButton.LEAVE in pressed)
-            assertEquals(step == PcStep.ASKING || step == PcStep.REFUSED, PcButton.ASK in pressed)
+            assertEquals(step == PcStep.ASKING || step == PcStep.REFUSED || step == PcStep.REPLACED, PcButton.ASK in pressed)
             assertEquals(step == PcStep.PLAYING, PcButton.CONTINUE in pressed)
             for ((i, tile) in tiles.withIndex()) {
                 assertTrue(tile.x >= 0 && tile.x + tile.w <= PANEL_WIDTH && tile.y + tile.h <= WINDOW_HEIGHT)
@@ -120,6 +120,32 @@ class PcPageTest {
         status.video = "1920 x 1080 at 60"
         assertTrue("1920 x 1080 at 60" in status.text(PcStep.PLAYING))
         assertFalse("1920" in status.text(PcStep.NO_PC))
+    }
+
+    @Test fun wifiTakesOverWithoutACable() {
+        status.fast = true
+        assertEquals(PcStep.NO_PC, status.step(false))
+        assertNull(wifiLabel(status, true)) // it is set up over the cable
+        status.cable = PcUsb.State.OPEN
+        status.connected("desk")
+        assertEquals("Set up Wi-Fi", wifiLabel(status, true))
+        status.pairedPc = "desk"
+        status.air = PcAir.SEARCHING
+        assertFalse(status.onAir)
+        status.ended()
+        status.cable = PcUsb.State.NOTHING
+        assertTrue(status.onAir)
+        assertEquals("Wi-Fi: on", wifiLabel(status, true))
+        assertEquals("Wi-Fi: off", wifiLabel(status, false))
+        for ((air, step) in listOf(PcAir.OFF to PcStep.NO_PC, PcAir.SEARCHING to PcStep.SEARCHING, PcAir.NO_NETWORK to PcStep.NO_WIFI,
+            PcAir.UNPAIRED to PcStep.UNPAIRED, PcAir.REPLACED to PcStep.REPLACED, PcAir.OPEN to PcStep.CONNECTING)) {
+            status.air = air
+            assertEquals(step, status.step(false))
+        }
+        status.connected("desk")
+        status.video = "1920"
+        status.airVideo = "1280"
+        assertTrue("1280" in status.text(status.step(true)))
     }
 
     @Test fun theLastPictureDoesNotStayWithoutSteamVr() {

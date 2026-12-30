@@ -47,6 +47,7 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `PcSession.kt` | One connection after another, bitrate, head and hands |
 | `Ocl.kt`, `PcLink.kt`, `PcStream.kt`, `PcTypes.kt` | OCL Protocol: messages, session, USB and TCP streams, shared types |
 | `PcUsb.kt`, `PcAttached.kt` | USB accessory, permission, and the PC being plugged in |
+| `PcWifi.kt`, `PcPairing.kt` | Wi-Fi: finding the paired PC and connecting with TLS. The phone never listens. The key is in a private file that is not backed up |
 | `PcVideo.kt`, `PcFrames.kt`, `PcScene.kt` | Decoding, which frame to show, and turning it to the head |
 | `PcInput.kt` | Head rotation and controllers for the PC |
 | `PcPage.kt` | The PC VR page: states, texts and buttons |

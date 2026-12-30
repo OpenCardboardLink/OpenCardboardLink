@@ -28,6 +28,9 @@ object Ocl {
     const val MODE_CHANGE = 0x06
     const val APP_STATUS = 0x07
     const val DISCONNECT = 0x08
+    const val WIFI_REQUEST = 0x09
+    const val WIFI_OFFER = 0x0A
+    const val WIFI_LOGIN = 0x0B
     const val HEAD_POSE = 0x10
     const val CONTROLLER_POSE = 0x11
     const val CONTROLLER_HAPTIC = 0x12
@@ -49,6 +52,8 @@ object Ocl {
     const val PROTOCOL_ERROR = 1
     const val REPLACED = 2
     const val USER_REQUEST = 3
+    /** The PC does not know the key of WIFI_LOGIN. */
+    const val UNPAIRED = 4
 }
 
 /** One of a controller's two hands, as CONTROLLER_POSE has it. */
@@ -121,6 +126,16 @@ class OclWriter {
         view(info.left); view(info.right)
         u8(model.size)
         for (b in model) u8(b.toInt())
+        return true
+    }
+
+    /** Asks for what is needed to connect over Wi-Fi. Only over the cable. */
+    fun wifiRequest(now: Long) = begin(Ocl.WIFI_REQUEST, 0, now)
+
+    /** The first message over Wi-Fi. */
+    fun wifiLogin(key: ByteArray, now: Long): Boolean {
+        if (key.size != 32 || !begin(Ocl.WIFI_LOGIN, 32, now)) return false
+        for (b in key) u8(b.toInt())
         return true
     }
 
@@ -353,7 +368,19 @@ class OclReader {
     /** The reason. One from a later version is [Ocl.CLOSING]. */
     fun disconnect(): Int? {
         val reason = u8()
-        return if (!ok) null else if (reason <= 3) reason else Ocl.CLOSING
+        return if (!ok) null else if (reason <= Ocl.UNPAIRED) reason else Ocl.CLOSING
+    }
+
+    fun wifiOffer(): WifiOffer? {
+        val status = u8()
+        val count = u8()
+        val port = u16()
+        val certificate = block(32)
+        val key = block(32)
+        val addresses = List(if (ok) count else 0) { block(4) }
+        val text = text()
+        if (!ok || status == 0 && port == 0) return null
+        return WifiOffer(if (status == 0) WifiPairing(certificate, key, port, addresses, text) else null, text)
     }
 
     fun haptic(): PcHaptic? {
@@ -408,6 +435,12 @@ class OclReader {
     private fun need(count: Int): Boolean {
         if (count > limit - at) ok = false
         return ok
+    }
+
+    private fun block(size: Int): ByteArray {
+        if (!need(size)) return ByteArray(size)
+        at += size
+        return bytes.copyOfRange(at - size, at)
     }
 
     private fun u8(): Int = if (need(1)) bytes[at++].toInt() and 0xff else 0

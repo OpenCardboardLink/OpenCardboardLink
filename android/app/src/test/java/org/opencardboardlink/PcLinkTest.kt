@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit
 /** Sessions with a PC that the test plays, over streams in memory. Times are real, but short. */
 class PcLinkTest {
     /** What the link writes is in [sent], one transfer each. */
-    private class Memory(override val whole: Boolean = false) : PcStream {
+    private class Memory(override val whole: Boolean = false, override val login: ByteArray? = null) : PcStream {
         val coming = LinkedBlockingQueue<ByteArray>()
         val sent = LinkedBlockingQueue<ByteArray>()
         val rest = ArrayList<Message>() // of the last transfer that was looked at
@@ -60,6 +60,7 @@ class PcLinkTest {
         override fun otherVersion(pc: String) = note("other version")
         override fun status(state: Int, text: String) = note("status $state $text")
         override fun haptic(haptic: PcHaptic) = note("haptic ${haptic.millis}")
+        override fun offer(offer: WifiOffer) = note("offer ${offer.pairing?.port} ${offer.text}")
         override fun ended(why: PcEnd) = note("ended $why")
         override fun closed() = note("closed")
     }
@@ -121,6 +122,57 @@ class PcLinkTest {
     private fun greet(stream: Memory, session: Int = 5) {
         stream.coming += hello(session)
         expect("connected PC")
+    }
+
+    @Test fun saysWhoItIsFirstOverWifi() {
+        val stream = Memory(login = ByteArray(32) { it.toByte() })
+        link(stream)
+        val login = stream.await(Ocl.WIFI_LOGIN)
+        assertEquals(0, login.sequence)
+        assertEquals(32, login.body.remaining())
+        assertEquals(31, login.body.get(31).toInt())
+        greet(stream)
+        assertEquals(1, stream.await(Ocl.HELLO_ACK).sequence)
+    }
+
+    @Test fun overWifiAConnectionEndsWithItsSession() {
+        for ((reason, why) in listOf(0 to "PC_LEFT", 2 to "REPLACED")) {
+            val stream = Memory(login = ByteArray(32))
+            link(stream)
+            greet(stream)
+            stream.coming += message(8) { put(reason.toByte()) }
+            expect("picture ended", "ended $why", "closed")
+            assertFalse(stream.open)
+        }
+        val quiet = Memory(login = ByteArray(32))
+        link(quiet, silence = 60)
+        greet(quiet)
+        expect("picture ended", "ended SILENT", "closed")
+        link(Memory(login = ByteArray(32)), silence = 60) // no HELLO at all
+        expect("closed")
+    }
+
+    @Test fun anUnknownPhoneIsToldBeforeASession() {
+        val stream = Memory(login = ByteArray(32))
+        link(stream)
+        stream.coming += message(8) { put(4) }
+        expect("ended UNPAIRED", "closed")
+    }
+
+    @Test fun asksForWifiOverTheCable() {
+        val stream = Memory()
+        val link = link(stream)
+        greet(stream)
+        link.askWifi()
+        assertEquals(0, stream.await(Ocl.WIFI_REQUEST).body.remaining())
+        stream.coming += message(Ocl.WIFI_OFFER) {
+            put(0); put(1); putShort(47810.toShort()); put(ByteArray(64)); put(byteArrayOf(192.toByte(), 168.toByte(), 1, 2)); put(2); put("PC".toByteArray())
+        }
+        expect("offer 47810 PC")
+        stream.coming += message(Ocl.WIFI_OFFER) { put(1); put(0); putShort(0); put(ByteArray(64)); put(3); put("off".toByteArray()) }
+        expect("offer null off")
+        stream.coming += message(Ocl.WIFI_OFFER) { put(0); put(200.toByte()); putShort(1); put(ByteArray(64)); put(0) } // cut off
+        expect("picture ended", "ended ERROR")
     }
 
     @Test fun answersHelloAndTellsAboutThePhone() {

@@ -17,6 +17,8 @@ interface PcStream {
     /** Whether each read ends where one of the PC's transfers ended, as over USB. */
     val whole: Boolean
     val open: Boolean
+    /** Over Wi-Fi, the key to begin with. Such a stream is good for one session. Null over a cable. */
+    val login: ByteArray? get() = null
     /** Waits for up to [Ocl.READ_SIZE] bytes and returns how many came, 0 if none did in time, or -1 at the end. */
     fun read(buffer: ByteArray, offset: Int, millis: Int): Int
     /** Sends one transfer. False if the connection has ended. Waits as long as the PC takes nothing. */
@@ -154,8 +156,11 @@ class AccessoryPipe(private val input: InputStream, private val output: OutputSt
     private companion object { const val SLOTS = 5 } // one of them is always being filled
 }
 
-/** A connection over TCP to this device, for development. */
-class SocketStream(private val socket: Socket) : PcStream {
+/**
+ * A connection over TCP: to this device for development, or over Wi-Fi with TLS. Then [socket] is the secure one, and [raw] the one
+ * below it. Only that is closed, which ends reads and writes at once and is also allowed on the main thread.
+ */
+class SocketStream(private val socket: Socket, private val raw: Socket = socket, override val login: ByteArray? = null) : PcStream {
     private val input: InputStream
     private val output: OutputStream
     private var timeout = -1
@@ -167,7 +172,7 @@ class SocketStream(private val socket: Socket) : PcStream {
     }
 
     override val whole get() = false
-    override val open get() = !socket.isClosed
+    override val open get() = !raw.isClosed
 
     override fun read(buffer: ByteArray, offset: Int, millis: Int): Int = try {
         if (timeout != millis) { socket.soTimeout = millis; timeout = millis }
@@ -176,7 +181,7 @@ class SocketStream(private val socket: Socket) : PcStream {
 
     override fun write(buffer: ByteArray, size: Int) = try { output.write(buffer, 0, size); true } catch (_: IOException) { false }
 
-    override fun close() { try { socket.close() } catch (_: IOException) { } }
+    override fun close() { try { raw.close() } catch (_: IOException) { } }
 }
 
 /**
