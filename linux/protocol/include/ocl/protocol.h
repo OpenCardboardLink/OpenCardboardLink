@@ -87,8 +87,9 @@ struct DeviceInfo {
     uint16_t panel_width = 0, panel_height = 0;
     uint32_t refresh_mhz = 60000;  // millihertz
     uint32_t codecs = kCodecH264;
-    uint16_t max_video_width = 0, max_video_height = 0;
+    uint16_t max_video_width = 0, max_video_height = 0;  // in every codec it decodes
     uint16_t max_video_fps = 60;
+    uint16_t h265_width = 0, h265_height = 0, h265_fps = 0;  // more than that in H.265; 0 if not
     float ipd_m = 0.063f;
     std::array<Fov, 2> fov;
     std::string model;

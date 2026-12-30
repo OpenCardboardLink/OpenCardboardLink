@@ -18,7 +18,8 @@ the picture was slow and coarse. Wi-Fi was only tried with a simulated phone on 
 
 - **Headset:** the phone's rotation (3DoF) turns the view. Position is a fixed eye height, plus what you move with the Joy-Cons.
 - **Picture:** H.264, or H.265 where the phone and GPU have it. At most 2560x1440 for both eyes, the screen of the Galaxy Note 4. Over a slow cable it lowers the
-  bitrate, not the resolution.
+  bitrate, not the resolution. A phone that takes a larger picture in H.265 gets that if the PC's GPU can encode it. SteamVR's picture size is set when it starts,
+  so restart SteamVR after it changed.
 - **Joy-Cons:** they point by their motion sensors (3DoF). Their position is simulated: an arm model moves the hand as you turn it, and the
   [SL and SR buttons](joycon/README.md#alternate-controls) let the stick move a hand, walk or crouch. Nothing measures where your hands are.
 - **No sound yet.** Games play on the PC.

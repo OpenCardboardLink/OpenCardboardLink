@@ -1,8 +1,10 @@
 #pragma once
 
+#include <array>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -59,6 +61,9 @@ public:
 
     void submit(Picture picture);
 
+    /** Whether this PC's hardware encodes H.265 in that size. Makes an encoder to find out, once per size. */
+    bool encodes_h265(uint32_t width, uint32_t height, uint32_t fps);
+
     void set_phone(VideoTarget target);
     void phone_gone();
     /** Each start begins a new stream, because the phone may have a new decoder. */
@@ -89,6 +94,9 @@ private:
 
     const EncoderFactory factory_;
     const Config config_;
+
+    std::mutex tried_mutex_;
+    std::map<std::array<uint32_t, 3>, bool> tried_h265_;
 
     mutable std::mutex mutex_;  // guards everything below, except the encoder, which belongs to the thread
     std::condition_variable changed_;

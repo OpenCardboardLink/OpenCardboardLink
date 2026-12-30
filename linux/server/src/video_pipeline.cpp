@@ -148,6 +148,17 @@ uint32_t VideoPipeline::highest_rate(const VideoSettings& s) const {
     return config_.bitrate_kbps != 0 ? config_.bitrate_kbps : default_bitrate_kbps(s.width, s.height, s.fps, s.codec);
 }
 
+bool VideoPipeline::encodes_h265(uint32_t width, uint32_t height, uint32_t fps) {
+    const std::lock_guard lock(tried_mutex_);
+    const auto [tried, first] = tried_h265_.try_emplace({width, height, fps}, false);
+    if (first) {
+        std::string error;
+        tried->second = choose_encoder({.width = width, .height = height, .fps = fps,
+                                        .vaapi_device = config_.vaapi_device}, protocol::kCodecH265, 0, error) != nullptr;
+    }
+    return tried->second;
+}
+
 std::unique_ptr<VideoEncoder> VideoPipeline::choose_encoder(VideoSettings settings, uint32_t codecs,
                                                             uint32_t fixed_kbps, std::string& error) const {
     const auto make = [&](VideoCodec codec, VideoBackend backend) {

@@ -56,6 +56,21 @@ TEST(rate_is_what_panel_and_decoder_both_do) {
     CHECK(plan_video(p).refresh_mhz == 60000 && plan_video(p).fps == 30);
 }
 
+TEST(h265_is_worth_it_only_for_a_larger_picture) {
+    auto p = phone(2560, 1440, 1920, 1080);  // the Galaxy Note 4
+    p.codecs = protocol::kCodecH264 | protocol::kCodecH265;
+    CHECK(!plan_h265(p));  // an app that does not tell
+    p.h265_width = 2560, p.h265_height = 1440, p.h265_fps = 60;
+    const auto plan = plan_h265(p);
+    CHECK(plan && plan->eye_width == 1280 && plan->eye_height == 1440 && plan->fps == 60);
+    CHECK(plan && plan->codecs == protocol::kCodecH265);  // H.264 would be too large for the phone
+    CHECK(plan_video(p).eye_width == 960 && plan_video(p).codecs == p.codecs);
+    p.h265_fps = 30;
+    CHECK(!plan_h265(p));
+    p.h265_width = 1920, p.h265_height = 1080, p.h265_fps = 60;
+    CHECK(!plan_h265(p));
+}
+
 TEST(default_bitrate) {
     CHECK(default_bitrate_kbps(2560, 1440, 60, VideoCodec::H264) == 40000);
     CHECK(default_bitrate_kbps(2560, 1440, 60, VideoCodec::H265) == 28000);

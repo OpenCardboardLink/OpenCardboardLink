@@ -142,7 +142,9 @@ void Server::phone_loop(const std::atomic<bool>& stop) {
 }
 
 void Server::phone_ready(const protocol::DeviceInfo& phone, const std::shared_ptr<Sender>& sender) {
-    const VideoPlan plan = plan_video(phone);
+    VideoPlan plan = plan_video(phone);
+    const auto h265 = plan_h265(phone);
+    if (h265 && pipeline_->encodes_h265(h265->eye_width * 2u, h265->eye_height, h265->fps)) plan = *h265;
     {
         const std::lock_guard lock(mutex_);
         sender_ = sender;
@@ -154,18 +156,23 @@ void Server::phone_ready(const protocol::DeviceInfo& phone, const std::shared_pt
         hmd_.fov = phone.fov;
         phone_status_ = (wireless_ ? "connected over Wi-Fi (" : "connected (") + (phone.model.empty() ? std::string("unknown model") : phone.model) + ")";
     }
-    char text[200];
+    char more[60] = "";
+    if (phone.h265_width != 0)
+        std::snprintf(more, sizeof more, ", in H.265 up to %ux%u at %u fps", phone.h265_width, phone.h265_height,
+                      phone.h265_fps);
+    char text[300];
     std::snprintf(text, sizeof text,
-                  "screen %ux%u at %.1f Hz, decodes up to %ux%u at %u fps; the video will be %ux%u at %u fps",
+                  "screen %ux%u at %.1f Hz, decodes up to %ux%u at %u fps%s; the video will be %ux%u at %u fps%s",
                   phone.panel_width, phone.panel_height, phone.refresh_mhz / 1000.0, phone.max_video_width,
-                  phone.max_video_height, phone.max_video_fps, plan.eye_width * 2, plan.eye_height, plan.fps);
+                  phone.max_video_height, phone.max_video_fps, more, plan.eye_width * 2, plan.eye_height, plan.fps,
+                  plan.codecs == protocol::kCodecH265 ? " in H.265" : "");
     if (told_video_ != text) log("Phone: %s", text);
     told_video_ = text;
     pipeline_->set_phone({.sender = sender,
-                          .max_width = std::min(phone.max_video_width, protocol::kMaxVideoWidth),
-                          .max_height = std::min(phone.max_video_height, protocol::kMaxVideoHeight),
+                          .max_width = std::max<uint32_t>(std::min(phone.max_video_width, protocol::kMaxVideoWidth), plan.eye_width * 2u),
+                          .max_height = std::max<uint32_t>(std::min(phone.max_video_height, protocol::kMaxVideoHeight), plan.eye_height),
                           .fps = plan.fps,
-                          .codecs = phone.codecs,
+                          .codecs = plan.codecs,
                           .every = static_cast<uint32_t>((plan.refresh_mhz + 500) / 1000 / plan.fps)});
     send_hmd_config();
 }

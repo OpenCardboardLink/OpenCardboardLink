@@ -84,6 +84,7 @@ public:
         ok_ = false;
         return *allowed.begin();
     }
+    size_t left() const { return in_.size() - at_; }
     std::span<const uint8_t> bytes(size_t size) {
         check(size <= in_.size() - at_);
         if (!ok_) return {};
@@ -138,6 +139,7 @@ struct Encoder {
         w.u16(m.panel_width), w.u16(m.panel_height), w.u32(m.refresh_mhz), w.u32(m.codecs);
         w.u16(m.max_video_width), w.u16(m.max_video_height), w.u16(m.max_video_fps), w.u16(0);
         w.f32(m.ipd_m), w.fov(m.fov[0]), w.fov(m.fov[1]), w.text(m.model);
+        if (m.h265_width != 0) w.u16(m.h265_width), w.u16(m.h265_height), w.u16(m.h265_fps);
         return Type::DeviceInfo;
     }
     Type operator()(const HmdConfig& m) {
@@ -312,7 +314,10 @@ std::optional<Message> decode(const Header& header, std::span<const uint8_t> pay
             m.panel_width = r.u16(), m.panel_height = r.u16(), m.refresh_mhz = r.u32(), m.codecs = r.u32();
             m.max_video_width = r.u16(), m.max_video_height = r.u16(), m.max_video_fps = r.u16(), r.u16();
             m.ipd_m = r.f32(0.03f, 0.1f), m.fov[0] = r.fov(), m.fov[1] = r.fov(), m.model = r.text();
+            if (r.left() >= 6) m.h265_width = r.u16(), m.h265_height = r.u16(), m.h265_fps = r.u16();
             r.check(m.panel_width >= 320 && m.panel_height >= 320);
+            if (m.h265_width != 0 || m.h265_height != 0 || m.h265_fps != 0)
+                r.check(m.h265_width >= 320 && m.h265_height >= 320 && m.h265_fps >= 20 && m.h265_fps <= 240);
             r.check(m.max_video_width >= 320 && m.max_video_height >= 320);
             r.check(m.refresh_mhz >= 20000 && m.refresh_mhz <= 240000 && m.max_video_fps >= 20 && m.max_video_fps <= 240);
             result = m;

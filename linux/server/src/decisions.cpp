@@ -18,6 +18,7 @@ VideoPlan plan_video(const protocol::DeviceInfo& phone) {
         height = width * panel_height / panel_width;
     }
     VideoPlan plan;
+    plan.codecs = phone.codecs;
     plan.eye_width = static_cast<uint16_t>(std::max(width / 2 / 16 * 16, 16u));
     plan.eye_height = static_cast<uint16_t>(std::max(height / 2 * 2, 16u));
     plan.refresh_mhz = std::min(phone.refresh_mhz, phone.max_video_fps * 1000u);
@@ -27,6 +28,19 @@ VideoPlan plan_video(const protocol::DeviceInfo& phone) {
     const int64_t off = int64_t{plan.refresh_mhz} - phone.refresh_mhz;
     if (std::abs(off) < 1000) plan.refresh_mhz = phone.refresh_mhz;  // 59.94 instead of 60
     return plan;
+}
+
+std::optional<VideoPlan> plan_h265(const protocol::DeviceInfo& phone) {
+    if ((phone.codecs & protocol::kCodecH265) == 0 || phone.h265_width == 0) return std::nullopt;
+    protocol::DeviceInfo h265 = phone;
+    h265.codecs = protocol::kCodecH265;
+    h265.max_video_width = phone.h265_width;
+    h265.max_video_height = phone.h265_height;
+    h265.max_video_fps = phone.h265_fps;
+    const VideoPlan most = plan_video(phone), more = plan_video(h265);
+    const bool larger = uint32_t{more.eye_width} * more.eye_height > uint32_t{most.eye_width} * most.eye_height;
+    if (!larger || more.fps < most.fps) return std::nullopt;
+    return more;
 }
 
 uint32_t default_bitrate_kbps(uint32_t width, uint32_t height, uint32_t fps, VideoCodec codec) {
