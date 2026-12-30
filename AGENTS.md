@@ -46,15 +46,16 @@ in `linux/` ([guide](linux/README.md)). They talk through OCL Protocol ([docs/PR
 - PC VR (`Pc*.kt`, `Ocl.kt`): USB accessory or, once set up over the cable, Wi-Fi with TLS (`PcWifi.kt`, not run on a device), OCL Protocol, video, head and controllers, page.
 - Ad blocker in the browser (`AdBlock.kt`), and a virtual cinema for full-screen web video (`Theatre.kt`).
 - A GitHub workflow runs the unit tests on pull requests.
+- Releases: see [CONTRIBUTING.md](CONTRIBUTING.md#making-a-release-maintainers).
 
 **Not built:** Windows client, sound from the PC, rumble.
 
 **Verified on hardware:** only showing an app and pointer taps with a DualSense on a rooted Galaxy Note 4
 (Android 6.0.1), before the current menus. The current menus, app windows, VR apps, popups and notifications, setup, file picker, gaze, browser,
 environment, sound, lens correction, viewer profiles, head tracking prediction, reopening
-windows, battery and heat warnings, ad blocker, theatre, built-in surroundings, browser tabs, quick settings, window sizes and layouts, photos and videos, PC VR, and start with phone have not been run on any device. The Joy-Con player lights work on that phone (2026-12-30), and so do its buttons and motion since the fix for slow connections (`JoyConPairing.kt`, `JoyConRadio.kt`). Applying that fix by itself on a Note 4 has not been tried. The phone's PC connection code
+windows, battery and heat warnings, ad blocker, theatre, built-in surroundings, browser tabs, quick settings, window sizes and layouts, photos and videos, custom homes, PC VR over Wi-Fi, and start with phone have not been run on any device. The Joy-Con player lights work on that phone (2026-12-30), and so do its buttons and motion since the fix for slow connections (`JoyConPairing.kt`, `JoyConRadio.kt`). Applying that fix by itself on a Note 4 has not been tried. The phone's PC connection code
 was run against the real Linux client over TCP on one computer, and so was Wi-Fi with pairing and TLS. SteamVR's own picture
-reached the Note 4 on 2026-12-30, at 1280x720; a game (The Lab) stayed on "Waiting".
+reached the Note 4 on 2026-12-30, at 1280x720. A game (The Lab) was seen too, then froze; the fix (PR 29), larger pictures and H.265 are not confirmed. Version 1.0.0 as a whole was not run on a phone.
 
 **Build and test**, from `android/`:
 
@@ -194,7 +195,7 @@ The initial PC headset target is 3DoF. Games requiring positional tracking will 
 
 ### USB and OCL Protocol
 
-AOA and OCL Protocol exist for Android and Linux (see `docs/PROTOCOL.md`), not for Windows, and were not tried on hardware. The app's localhost helper protocol (see `docs/ARCHITECTURE.md`) is separate from OCL Protocol.
+AOA and OCL Protocol exist for Android and Linux (see `docs/PROTOCOL.md`), not for Windows. USB was tried with a Galaxy Note 4 and a Fedora PC. The app's localhost helper protocol (see `docs/ARCHITECTURE.md`) is separate from OCL Protocol.
 
 The preferred initial wired connection is direct USB using Android Open Accessory Protocol (AOA), not USB tethering or a virtual IP network. ADB may be used for development and debugging but must not be a normal runtime requirement.
 

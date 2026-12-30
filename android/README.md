@@ -207,7 +207,7 @@ The format is guessed from the name (such as `Dive_360_TB.mp4`), the size and a 
 ## PC VR
 
 Shows SteamVR from a Linux PC. It needs no helper or root, but a hardware video decoder that is fast enough. A first picture from SteamVR
-was seen on a Galaxy Note 4 (2026-12-30); games were not shown yet.
+was seen on a Galaxy Note 4 (2026-12-30); a game (The Lab) was seen too, but froze. The fix for that is not confirmed.
 
 1. Start the [PC client](../linux/README.md#use) and connect the phone with a USB cable.
 2. Open **PC VR** on the bar and allow the connection. The page says what is missing, and the picture appears by itself.

@@ -276,8 +276,6 @@ another build.
 The helper answers only after it has cleaned up the last session, so the app waits 10 seconds and replaces it only after
 three silent tries.
 
-This is separate from the planned OCL Protocol for PC streaming.
-
 ## Lifecycle
 
 While an app is open the activity may be paused or unfocused, so sensors, the helper connection and rendering
