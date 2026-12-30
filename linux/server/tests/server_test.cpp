@@ -112,15 +112,16 @@ struct World {
         return greet(pipe, true);
     }
 
-    std::shared_ptr<Pipe> greet(std::shared_ptr<Pipe> pipe, bool streaming) {
+    std::shared_ptr<Pipe> greet(std::shared_ptr<Pipe> pipe, bool streaming, const DeviceInfo& info = note4(),
+                                uint16_t eye_width = 1280, uint16_t eye_height = 1440) {
         const auto hello = pipe->expect<Hello>();
         CHECK(hello.has_value());
         if (!hello) return pipe;
         pipe->send(HelloAck{kVersion, HelloStatus::Ok, hello->session});
-        pipe->send(note4());
+        pipe->send(info);
         if (streaming) pipe->send(ModeChange{Mode::Streaming});
         const auto hmd = pipe->expect<HmdConfig>();
-        CHECK(hmd && hmd->eye_width == 1280 && hmd->eye_height == 1440);
+        CHECK(hmd && hmd->eye_width == eye_width && hmd->eye_height == eye_height);
         // Its answer means that MODE_CHANGE was handled too. A single picture sent earlier would be dropped.
         pipe->send(Ping{});
         CHECK(pipe->expect<Pong>());
@@ -196,6 +197,22 @@ TEST(phone_first_then_steamvr) {
     CHECK(status && status->state == AppState::NoSteamVr);
     Driver again(w.name);
     CHECK(again.expect<ipc::HmdConfig>());
+}
+
+TEST(larger_picture_in_h265_if_the_pc_can) {
+    auto info = note4();
+    info.codecs = kCodecH264 | kCodecH265;
+    info.max_video_width = 1920, info.max_video_height = 1080;
+    info.h265_width = 2560, info.h265_height = 1440, info.h265_fps = 60;
+    for (const bool hardware : {false, true}) {
+        World w(true);
+        w.encoders->hardware_h265 = hardware;
+        const auto phone = hardware ? w.greet(w.port->plug_in(), true, info)
+                                    : w.greet(w.port->plug_in(), true, info, 960, 1080);
+        const auto config = phone->expect<VideoConfig>();
+        CHECK(config && config->width == (hardware ? 2560 : 1920) && config->height == (hardware ? 1440 : 1080));
+        CHECK(config && config->codec == (hardware ? Codec::H265 : Codec::H264));
+    }
 }
 
 TEST(phone_comes_back) {

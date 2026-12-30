@@ -17,10 +17,14 @@ struct VideoPlan {
     uint16_t eye_width = 0, eye_height = 0;
     uint32_t refresh_mhz = 60000;
     uint16_t fps = 60;  // of the video. The headset's refresh rate is this or a multiple
+    uint32_t codecs = protocol::kCodecH264;  // that the phone decodes at this size
 };
 
-/** The largest picture with the panel's shape that the panel, its decoder and the protocol allow. */
+/** The largest picture with the panel's shape that the panel, its decoder and the protocol allow, in every codec. */
 VideoPlan plan_video(const protocol::DeviceInfo& phone);
+
+/** The same in H.265 only, if the phone decodes a larger picture in it at no lower rate. */
+std::optional<VideoPlan> plan_h265(const protocol::DeviceInfo& phone);
 
 /** 40 Mbit/s for 2560x1440 at 60 Hz in H.264, less for fewer pixels and for H.265. */
 uint32_t default_bitrate_kbps(uint32_t width, uint32_t height, uint32_t fps, VideoCodec codec);

@@ -122,7 +122,7 @@ Example: a `PING` with sequence 0, written at `0x1112131415161718`, sent time `0
 | --- | --- | --- | --- |
 | `01` | [HELLO](#session) | PC | 9 + name |
 | `02` | [HELLO_ACK](#session) | phone | 8 |
-| `03` | [DEVICE_INFO](#session) | phone | 57 + model |
+| `03` | [DEVICE_INFO](#session) | phone | 57 + model, or 63 + model |
 | `04` | [HMD_CONFIG](#session) | PC | 44 |
 | `05` | [CONFIG_UPDATE](#session) | phone | 8 |
 | `06` | [MODE_CHANGE](#session) | phone | 1 |
@@ -176,16 +176,20 @@ u32 session number from `HELLO`.
 | 0 | u16 ×2 | Screen width and height in landscape, pixels |
 | 4 | u32 | Refresh rate in millihertz, 60000 for 60 Hz |
 | 8 | u32 | Codecs the phone decodes in hardware: 1 H.264, 2 H.265 |
-| 12 | u16 ×3 | Largest video width, height and frame rate the decoder takes |
+| 12 | u16 ×3 | Largest video width, height and frame rate that every codec named above decodes |
 | 18 | u16 | *zero* |
 | 20 | f32 | Distance between the eyes in meters, 0.03 to 0.1 |
 | 24 | f32 ×4 | Left eye: view to the left, right, top and bottom |
 | 40 | f32 ×4 | Right eye: the same |
 | 56 | text | Model, to show to the user |
+| after it | u16 ×3 | Optional: larger limits for H.265 only. Width, height and frame rate; left out or all 0 if there are none |
 
 A view value is the tangent of the angle from straight ahead to that edge, positive outwards, at most 5. It describes the area the phone's lens
 correction reads from. **The phone corrects the lens distortion**; the PC sends undistorted images. Send `DEVICE_INFO` again if any of it changes, such as
 after choosing another viewer. It must come within 3 seconds of `HELLO_ACK`. Until then the PC ignores everything but `PING`, `PONG` and `DISCONNECT`.
+
+The limits for H.265 are for phones such as the Galaxy Note 4, which decodes H.264 up to 1920x1080 and H.265 up to 2560x1440. The PC uses them if its
+hardware encodes H.265 in that size and the frame rate is not lower. An older PC ignores them. A phone that decodes only H.265 needs just the fields at offset 12.
 
 **HMD_CONFIG**: what the PC made of it. u16 width and u16 height of one eye, u32 refresh rate of the headset in SteamVR in millihertz (it can be twice
 the video's rate, which `VIDEO_CONFIG` tells), f32 distance between the eyes, then

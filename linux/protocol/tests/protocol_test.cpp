@@ -72,6 +72,18 @@ TEST(values_survive) {
     CHECK(hello && hello->max_version == 3 && hello->session == 77 && hello->name == "Desk PC");
 }
 
+TEST(h265_limit_is_optional) {
+    DeviceInfo info;
+    info.panel_width = 2560, info.panel_height = 1440, info.max_video_width = 1920, info.max_video_height = 1080;
+    auto got = round_trip(info);
+    CHECK(got && got->h265_width == 0 && got->h265_height == 0 && got->h265_fps == 0);
+    info.h265_width = 2560, info.h265_height = 1440, info.h265_fps = 60;
+    got = round_trip(info);
+    CHECK(got && got->h265_width == 2560 && got->h265_height == 1440 && got->h265_fps == 60);
+    info.h265_fps = 5;
+    CHECK(!round_trip(info));
+}
+
 TEST(payload_sizes_match_the_document) {
     const size_t expected[] = {11, 8, 62, 44, 8, 1, 15, 1, 0, 75, 32, 52, 60, 12, 23, 144, 8, 36, 8, 24, 0};
     const auto messages = one_of_each();
@@ -156,7 +168,7 @@ TEST(shared_test_data) {
         if (!right) ocl::test::fail(OCL_VECTORS, 0, name);
         ++seen;
     }
-    CHECK(seen == 32);
+    CHECK(seen == 34);
 }
 
 TEST(messages_split_anywhere_come_out_whole) {
