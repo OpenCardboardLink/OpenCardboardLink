@@ -19,7 +19,7 @@ import java.io.IOException
  * Finds the PC client: as a USB accessory, and in debug builds also over TCP on 127.0.0.1. Main thread only.
  *
  * Android tells apps about a new accessory only by starting the activity that has a filter for it. So call [check] about once a
- * second while the PC is wanted, and from onNewIntent. [connected] gets each new stream, and the one before is closed then.
+ * second. Before [start] that only looks. [connected] gets each new stream, and the one before is closed then.
  */
 class PcUsb(private val context: Context, private val connected: (PcStream) -> Unit) {
     enum class State {
@@ -36,6 +36,11 @@ class PcUsb(private val context: Context, private val connected: (PcStream) -> U
 
     var state = State.NOTHING
         private set
+    /** Whether a PC client is on the cable. */
+    var present = false
+        private set
+    /** Whether Android may ask the user now. Otherwise only a PC that was allowed before is connected. */
+    var asks = false
     private val usb = context.getSystemService(Context.USB_SERVICE) as? UsbManager // null on devices without USB
     private val main = Handler(Looper.getMainLooper())
     private var stream: PcStream? = null
@@ -84,20 +89,21 @@ class PcUsb(private val context: Context, private val connected: (PcStream) -> U
         check()
     }
 
-    /** Looks for the PC and connects to it, unless there is a connection. */
+    /** Looks for the PC and connects to it once started, unless there is a connection. */
     fun check() {
-        if (!started) return
         if (stream?.open == true) return
         stream = null
         val found = try { usb?.accessoryList?.firstOrNull { it.manufacturer == MANUFACTURER && it.model == MODEL } }
             catch (_: RuntimeException) { null } // some phones without accessory mode throw here
+        present = found != null
+        if (!started) return
         if (found == null) {
             asked = null
             state = State.NOTHING
             return
         }
         if (usb?.hasPermission(found) != true) {
-            if (asked == found) return // waiting for the answer, or it was no
+            if (asked == found || !asks) return // waiting for the answer, or it was no
             asked = found
             state = State.ASKING
             val answer = Intent(PERMISSION).setPackage(context.packageName)

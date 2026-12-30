@@ -285,6 +285,9 @@ object PcMath {
     private const val MOST_TANGENT = 5f // of the protocol
 }
 
+/** What the renderer draws on, in pixels in landscape, and how. Distance in meters. */
+data class PcViews(val width: Int, val height: Int, val eyeDistance: Float, val left: EyeView, val right: EyeView)
+
 /** The video a decoder can be asked for. */
 data class VideoLimit(val width: Int, val height: Int, val fps: Int) {
     /** Whether it is at least as good as another. */

@@ -3,7 +3,7 @@
 Runs on the PC. It shows SteamVR the phone as a VR headset, sends the picture to the phone over USB and reads Joy-Cons.
 
 **State:** built, with automatic tests against simulated devices. It has **not** been tried with SteamVR, a real GPU, a phone on USB or real Joy-Cons.
-The Android app cannot connect to it yet; that is the next step on the [roadmap](../ROADMAP.md).
+The Android app can connect to it, tested only over TCP on one computer.
 
 - [What it does](#what-it-does)
 - [Build](#build)
@@ -69,7 +69,7 @@ You also need:
 ## Use
 
 1. Run `build/server/opencardboardlink` and leave it running.
-2. Connect the phone with a USB cable, and open PC VR in the app (not there yet).
+2. Connect the phone with a USB cable, and open **PC VR** in the app.
 3. Start SteamVR. It looks for headsets only when it starts, so do this last.
 
 Ctrl+C ends it. SteamVR stays open and picks it up again when it returns.

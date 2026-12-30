@@ -145,6 +145,17 @@ class Tracker {
     }
 
     /**
+     * The rotation as measured, for the PC, which predicts by itself: [q] as w, x, y, z and [rates] in rad/s around the
+     * device's axes, or 0 if they are not known. Returns when it was measured, or 0 if there was no sample yet.
+     */
+    @Synchronized fun measured(q: DoubleArray, rates: DoubleArray): Long {
+        if (!ready) return 0
+        this.q.copyInto(q)
+        if (abs(poseTime - spinTime) <= STALE) spin.copyInto(rates) else rates.fill(0.0)
+        return poseTime
+    }
+
+    /**
      * Writes the view matrix expected at [time] into [out], as [Pose.viewFromSensor] does. False, with [out]
      * unchanged, if there was no sample yet. Only one thread may call this.
      */

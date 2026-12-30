@@ -1,6 +1,6 @@
 # Architecture
 
-This describes the code that exists. The planned PC side is described in [AGENTS.md](../AGENTS.md).
+This describes the Android client. The PC side is described in [linux/README.md](../linux/README.md).
 
 ## Parts
 
@@ -43,6 +43,13 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `Projection.kt` | Panels, sphere parts and each eye's part of a frame |
 | `Player.kt` | MediaPlayer, seeking, audio focus |
 | `MediaScene.kt` | Draws the photo or video |
+| `PcVr.kt` | PC VR: finds the PC, holds picture and session |
+| `PcSession.kt` | One connection after another, bitrate, head and hands |
+| `Ocl.kt`, `PcLink.kt`, `PcStream.kt`, `PcTypes.kt` | OCL Protocol: messages, session, USB and TCP streams, shared types |
+| `PcUsb.kt`, `PcAttached.kt` | USB accessory, permission, and the PC being plugged in |
+| `PcVideo.kt`, `PcFrames.kt`, `PcScene.kt` | Decoding, which frame to show, and turning it to the head |
+| `PcInput.kt` | Head rotation and controllers for the PC |
+| `PcPage.kt` | The PC VR page: states, texts and buttons |
 | `Browser.kt` | WebViews, one for each loaded tab, toolbar, keyboard and downloads list on a private virtual display |
 | `Bookmarks.kt` | Bookmarks and history lists, their limits and file format, and which web addresses are this phone itself |
 | `AdBlock.kt` | Ad and tracker list, and what a page may load |
@@ -154,6 +161,18 @@ Each loaded tab has its own WebView and `AdBlock`. `Tabs` decides what is open a
 follow. WebViews are destroyed in a later message, never inside their own callbacks. A window opened by a page gets a new, unloaded
 WebView, as Android requires. The start page always loads first, to measure the density; then the saved page follows.
 
+## PC VR
+
+The PC gets the measured head rotation and predicts by itself. It draws each frame for where the head will be, and the frame carries
+that rotation. `PcScene` puts the frame on a flat surface in that direction and draws it for where the head is now, without eye
+offset, black where the frame does not reach. The presentation time tells which rotation belongs to a picture. Everything is decoded
+and the newest is shown.
+
+`pc-read` reads and makes all calls to the picture, `pc-write` writes. Only the newest pose is kept, so tracking never waits. The
+accessory file stays open until the cable is pulled, because closing it does not end a waiting read, and Android then refuses to open
+it again. Leaving PC VR keeps the session in mode OWN. Out of sight it is PAUSED and the decoder is freed. A new connection starts
+only after the one before has ended, because the picture can follow only one.
+
 ## Popups and notifications
 
 Android draws dialogs, toasts, notifications and calls on the phone's screen. Two Android services in the app's
@@ -203,6 +222,8 @@ Android stops the VR activity while such an app runs, and it disconnects from th
 - It then starts the VR activity, which connects again and gets the controllers back.
 
 ## Helper protocol
+
+This is separate from [OCL Protocol](PROTOCOL.md), which the app speaks with the PC.
 
 A line-based text protocol on `127.0.0.1:38917`. The helper accepts only connections from the app's user ID.
 Its first line names the build it was started from. The helper outlives app updates, so the app replaces one from

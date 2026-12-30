@@ -1,0 +1,125 @@
+package org.opencardboardlink
+
+/* The PC VR page, without Android dependencies, so it is unit tested. */
+
+/** How far the way to the picture from the PC has come. [title] is short, and [text] says what to do. */
+enum class PcStep(val title: String, val text: String) {
+    CHECKING("Starting", "Looking at what this phone can show."),
+    SLOW_PHONE("Not on this phone", "This phone has no video decoder that is\nfast enough for the picture from a PC."),
+    NO_PC("No PC connected", "Start OpenCardboardLink on the PC,\nthen connect the phone with a USB cable.\nPC VR starts here by itself."),
+    ASKING("Permission needed", "Allow OpenCardboardLink to use the PC.\nAndroid asks here or on the phone's own screen."),
+    REFUSED("Permission needed", "Without permission the phone cannot use the PC.\nChoose Ask again, then OK."),
+    NOT_OPENED("Cannot connect", "Android did not open the connection.\nThis is tried again. If it stays like this,\nunplug the cable and connect it again."),
+    CONNECTING("Connecting", "The cable is connected.\nWaiting for OpenCardboardLink on the PC."),
+    OTHER_VERSION("Other version", "The PC and the phone have versions that\ndo not fit together. Update both."),
+    NO_STEAMVR("SteamVR is not running", "Start SteamVR on the PC.\nThe picture appears here by itself."),
+    WAITING("Waiting", "Waiting for the picture from SteamVR."),
+    PROBLEM("Problem on the PC", "The PC cannot send its picture."),
+    NO_PICTURE("No picture", "The phone cannot show the video from the PC."),
+    PLAYING("PC VR", "Your controllers are back in the PC\nwhen you choose Continue."),
+}
+
+/** What is known about the PC. Main thread only. */
+class PcStatus {
+    /** Whether the phone's decoder is fast enough, or null while that is looked up. */
+    var fast: Boolean? = null
+    var cable = PcUsb.State.NOTHING
+    /** The PC's name during a session, or null. */
+    var pc: String? = null
+        private set
+    var otherVersion = false
+        private set
+    /** Of the PC's messages: 0 SteamVR is not running, 1 waiting, 2 streaming, 3 problem. */
+    private var state = WAITING
+    private var said = ""
+    /** What the phone's decoder says that it cannot do, or empty. */
+    var trouble = ""
+
+    fun connected(name: String) { ended(); pc = plainLine(name, 40).ifEmpty { "PC" } }
+    fun refusedVersion() { ended(); otherVersion = true }
+    fun ended() { pc = null; otherVersion = false; state = WAITING; said = ""; trouble = "" }
+    fun told(state: Int, text: String) {
+        this.state = state
+        said = plainLine(text, 400) // from the PC, so it can be anything
+        if (state == STREAMING) trouble = ""
+    }
+
+    /** [playing] is whether there is a picture. */
+    fun step(playing: Boolean) = when {
+        fast == null -> PcStep.CHECKING
+        fast == false -> PcStep.SLOW_PHONE
+        cable == PcUsb.State.NOTHING -> PcStep.NO_PC
+        cable == PcUsb.State.ASKING -> PcStep.ASKING
+        cable == PcUsb.State.REFUSED -> PcStep.REFUSED
+        cable == PcUsb.State.FAILED -> PcStep.NOT_OPENED
+        otherVersion -> PcStep.OTHER_VERSION
+        pc == null -> PcStep.CONNECTING
+        playing -> PcStep.PLAYING
+        state == NO_STEAMVR -> PcStep.NO_STEAMVR
+        state == PROBLEM -> PcStep.PROBLEM
+        trouble.isNotEmpty() -> PcStep.NO_PICTURE
+        else -> PcStep.WAITING
+    }
+
+    /** The text of a step, with what the PC or the decoder says about it. */
+    fun text(step: PcStep): String {
+        val more = when (step) { PcStep.PROBLEM -> said; PcStep.NO_PICTURE -> trouble; else -> "" }
+        return if (more.isEmpty()) step.text else (listOf(step.text) + Alerts.wrap(more, 58, 3)).joinToString("\n")
+    }
+
+    private companion object { const val NO_STEAMVR = 0; const val WAITING = 1; const val STREAMING = 2; const val PROBLEM = 3 }
+}
+
+enum class PcButton { CONTINUE, ASK, RECENTER, BITRATE, LEAVE }
+
+/** The page's buttons, all in one row. The first is highlighted when a controller opens the page. */
+fun pcTiles(step: PcStep, bitrate: Int, press: (PcButton) -> Unit): List<Tile> {
+    val buttons = when (step) {
+        PcStep.PLAYING -> listOf(PcButton.CONTINUE to "Continue", PcButton.RECENTER to "Recenter", PcButton.BITRATE to bitrateLabel(bitrate), PcButton.LEAVE to "Leave")
+        PcStep.ASKING, PcStep.REFUSED -> listOf(PcButton.ASK to "Ask again", PcButton.LEAVE to "Close")
+        PcStep.CHECKING, PcStep.SLOW_PHONE -> listOf(PcButton.LEAVE to "Close")
+        else -> listOf(PcButton.LEAVE to "Close", PcButton.BITRATE to bitrateLabel(bitrate))
+    }
+    return buttons.mapIndexed { i, (button, label) ->
+        Tile((PANEL_WIDTH - buttons.size * 304f + 14f) / 2 + i * 304f, 680f, 290f, 80f, label, kind = Tile.Kind.BUTTON) { press(button) }
+    }
+}
+
+/** The highest bitrates to choose from, in Mbit/s. 0 leaves it to the PC, which takes about 40 for the largest picture. */
+val PC_BITRATES = listOf(0, 10, 20, 30, 40, 60, 80)
+
+fun nextBitrate(now: Int) = PC_BITRATES[(PC_BITRATES.indexOf(now) + 1) % PC_BITRATES.size]
+
+fun bitrateLabel(mbps: Int) = if (mbps == 0) "Bitrate: auto" else "Bitrate: $mbps M"
+
+/**
+ * Whether the page is hidden because the picture from the PC is there. That is so once there is one, until the user asks for
+ * the menu or it is gone for a while: every new stream begins with a moment without a picture. Main thread only.
+ */
+class PcFocus {
+    /** There is a picture, or there was one a moment ago. */
+    var playing = false
+        private set
+    /** The menu is in front of the picture. */
+    var menu = false
+        private set
+    /** Only the picture is seen. */
+    val immersed get() = playing && !menu
+    private var seenAt = 0L
+
+    /** Call once per frame with whether there is a picture now. True if the page has to change. Milliseconds. */
+    fun update(picture: Boolean, now: Long): Boolean {
+        if (picture) seenAt = now
+        val was = playing
+        playing = picture || playing && now - seenAt < PATIENCE
+        if (!playing) menu = false
+        return playing != was
+    }
+
+    fun openMenu() { if (playing) menu = true }
+    fun closeMenu() { menu = false }
+    /** The page was left. */
+    fun reset() { playing = false; menu = false }
+
+    private companion object { const val PATIENCE = 1500L }
+}

@@ -73,6 +73,7 @@ private const val STORAGE_FOR_GALLERY = 5
 private const val PLACE_MILLIS = 5000L // between savings of the place in a video
 private const val STATUS_MILLIS = 1000L
 private const val HAND_SIDE = 0.2f // meters, for drawing a Joy-Con's ray
+private const val PC_NEWS = "A PC is connected: choose PC VR on the bar"
 private const val HELPER_PATIENCE = 10_000L // before saying that there is none
 
 private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, CONTROLLERS, RESET, VIEWER, VIEWER_TRIAL, BACKGROUND, PICKER, NOTICES, NOTICE, SESSION, QUICK, LAYOUTS, LAYOUT, PCVR, GALLERY, MEDIA, FORMAT, BROWSER, APP }
@@ -272,11 +273,18 @@ class MainActivity : Activity(), SensorEventListener {
         }
     }) { later { viewing?.let { if (!it.video) loadPhoto(it) } } }
 
+    private val pc by lazy { PcVr(this) { pcChanged() } }
+    private val pcFocus = PcFocus()
+    private var pcAnnounced = false // the PC on the cable is known to the user
+    private var pcPlays = false // the controllers are the PC's hands, and not for the menus
+    private var refreshRate = 60f
+
     private val theatre = Theatre()
     /** Whether the browser or a video is on the cinema screen now. A menu over it is shown at home. */
     private val inTheatre get() = (page == Page.BROWSER || page == Page.MEDIA) && windowSpec == null && Theatre.inside(theatre.time)
     /** Whether there is a picture that the bar and the dots should not disturb. */
-    private val watching get() = inTheatre || page == Page.MEDIA && look != null && windowSpec == null
+    private val watching get() = inTheatre || page == Page.MEDIA && look != null && windowSpec == null ||
+        page == Page.PCVR && windowSpec == null
 
     private val dwell = Dwell()
     private var spot: Spot? = null
@@ -315,6 +323,7 @@ class MainActivity : Activity(), SensorEventListener {
             hatX = 0; hatY = 0; stickX = 0; stickY = 0
             letGo("")
             stickMoved(0f, 0f)
+            pc.session.hands.clear()
         }
     }
     private val io = Executors.newSingleThreadExecutor()
@@ -328,6 +337,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        current = this
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val booted = intent.getBooleanExtra(BOOTED, false)
         // Only a lock screen without PIN or pattern goes away by this.
@@ -341,7 +351,8 @@ class MainActivity : Activity(), SensorEventListener {
                 browserSurface = web
                 browser?.setSurface(web)
             }
-        }, mediaScene)
+        }, mediaScene, pc.scene)
+        pc.session.bitrate = settings.getInt("pcBitrate", 0)
         renderer.lens = lens.value
         readVolume()
         renderer.viewer = Viewer.load(settings.getString("viewer", null))
@@ -421,6 +432,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun setAway(now: Boolean) {
         if (away == now) return
         away = now
+        if (!now) inVrApp = false
         tellSight()
     }
 
@@ -442,6 +454,7 @@ class MainActivity : Activity(), SensorEventListener {
             if (active && stopped && windows.isEmpty()) release()
         }
         if (page == Page.MEDIA && inSight) player.restore()
+        showPc()
     }
 
     /** The view gets a new surface and graphics context by this, which the renderer handles like a lost one. */
@@ -874,7 +887,7 @@ class MainActivity : Activity(), SensorEventListener {
     /** The ambience plays in the home environment, quietly behind the browser and not over apps. */
     private fun updateAmbient() {
         val player = ambient ?: return
-        val play = resumed && !appOpen && !theatre.open && viewing?.video != true && settings.getBoolean("sound", true)
+        val play = resumed && !appOpen && !theatre.open && viewing?.video != true && !pcFocus.playing && settings.getBoolean("sound", true)
         val volume = if (page == Page.BROWSER) 0.2f else 0.8f
         player.setVolume(volume, volume)
         if (play != player.isPlaying) { if (play) player.start() else player.pause() }
@@ -937,6 +950,7 @@ class MainActivity : Activity(), SensorEventListener {
         rowYaw = 0f
         arrange(ordered(), center = rowYaw)
         beam.recenter(0f)
+        pc.session.recenter()
     }
 
     private fun placeMenu(yaw: Float) {
@@ -985,6 +999,8 @@ class MainActivity : Activity(), SensorEventListener {
         if (page == Page.BROWSER && next != Page.BROWSER) browser?.pause()
         if (next != Page.PICKER) { previewRound++; previews.clear() }
         page = next
+        if (from == Page.PCVR && next != Page.PCVR) pcFocus.reset()
+        showPc()
         if (next != from) { theatre.close(); showTheatre() }
         if (next == Page.MEDIA && from != Page.MEDIA) { hover = null; returnToMedia() }
         if (next != Page.APP) faceMenu()
@@ -1011,6 +1027,7 @@ class MainActivity : Activity(), SensorEventListener {
         if (next == Page.BROWSER && !openBrowser()) return render()
         go(next)
         if (next == Page.QUICK) music.start()
+        if (next == Page.PCVR) checkPc()
     }
 
     private fun openBrowser(): Boolean {
@@ -1035,7 +1052,7 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun updateTheatre(seconds: Float) {
-        if (!theatre.active && page != Page.MEDIA) return
+        if (!theatre.active && page != Page.MEDIA && page != Page.PCVR) return
         val before = inTheatre
         val busy = browserPointer.moving || page == Page.MEDIA && cursor.moving || touching || layout != null || beam.moving(SystemClock.uptimeMillis())
         theatre.update(seconds, aim(Pose.forward(renderer.view)), busy,
@@ -1047,7 +1064,8 @@ class MainActivity : Activity(), SensorEventListener {
     private fun showTheatre() {
         renderer.theatre = theatre.time
         renderer.barAlpha = if (watching) theatre.bar else 1f
-        renderer.dotsHidden = watching && theatre.still
+        // In PC VR they only help to choose on the bar or a notification with a tap.
+        renderer.dotsHidden = watching && if (page == Page.PCVR) theatre.bar == 0f && layout == null else theatre.still
     }
 
     private fun openGallery(video: Boolean) {
@@ -1150,11 +1168,109 @@ class MainActivity : Activity(), SensorEventListener {
         if (next != look) setLook(next)
         if (player.state == PlayState.ENDED) savePlace()
         if (page != Page.MEDIA) return
-        // The highlight stays in its place, though the label may be new.
+        renewDock()
+    }
+
+    /** Draws the bar again. The highlight stays in its place, though the label may be new. */
+    private fun renewDock() {
         val old = hover?.takeIf { onDock }
         dockTiles = dock()
         if (old != null) hover = dockTiles.firstOrNull { it.covers(old) }
         repaintDock()
+    }
+
+    /** Tells PC VR whether it is on. The PC sends nothing while VR is out of sight. */
+    private fun showPc() = pc.show(page == Page.PCVR, inSight)
+
+    private fun checkPc() {
+        pc.check(renderer.pcViews(), refreshRate)
+        if (pc.present == pcAnnounced) return
+        pcAnnounced = pc.present
+        if (setup != null) return // its bar has no PC VR
+        if (pcAnnounced && page != Page.PCVR) toast(PC_NEWS)
+        renewDock()
+    }
+
+    /** From [PcAttached]. False if VR has to be opened. */
+    fun pcAttached(): Boolean {
+        checkPc()
+        return !isFinishing && (inSight || inVrApp)
+    }
+
+    /** Something about the PC is new. */
+    private fun pcChanged() {
+        if (page != Page.PCVR || isDestroyed || pcFocus.immersed) return
+        val old = hover?.takeIf { it in windowSpec?.tiles.orEmpty() }
+        render()
+        if (old != null && hover == null) focus(windowSpec?.tiles?.firstOrNull())
+    }
+
+    /** Once per frame: shows the page while there is no picture from the PC, and only the picture while there is one. */
+    private fun updatePc() {
+        if (page != Page.PCVR) return
+        if (pcFocus.update(renderer.pcSeen, SystemClock.uptimeMillis())) {
+            faceMenu()
+            render()
+            if (pcFocus.immersed) focus(null)
+        }
+        if (handOver() && pc.session.hands.leaves()) openPcMenu()
+    }
+
+    /** Whether the controllers are the PC's hands now. What is held does not stay held where they were before. */
+    private fun handOver(): Boolean {
+        // A popup needs them, and so does the notification you look at.
+        val now = page == Page.PCVR && pcFocus.immersed && !binding && popup == null && inSight && layout?.tiles.orEmpty().none { it === gazed }
+        if (now != pcPlays) {
+            if (now) {
+                letGo("")
+                stickMoved(0f, 0f)
+                highlight()
+            }
+            pcPlays = now
+            if (!now) pc.session.hands.release("")
+        }
+        return now
+    }
+
+    /** The menu before the picture, which goes on behind it. */
+    private fun openPcMenu() {
+        pcFocus.openMenu()
+        faceMenu()
+        render()
+        focus(windowSpec?.tiles?.firstOrNull())
+    }
+
+    /** The bar's button leads to the menu and back, also for those who only look and tap. */
+    private fun pressPcTile() {
+        if (page != Page.PCVR) open(Page.PCVR) else if (pcFocus.immersed) openPcMenu() else if (pcFocus.playing) closePcMenu()
+    }
+
+    private fun closePcMenu() {
+        pcFocus.closeMenu()
+        hidePointer()
+        render()
+        focus(null)
+    }
+
+    private fun pcSpec(): WindowSpec? {
+        if (pcFocus.immersed) return null
+        val step = pc.status.step(pcFocus.playing)
+        return WindowSpec(step.title, pc.status.pc ?: "PC VR", pcTiles(step, pc.session.bitrate, ::pressPc), R.drawable.ic_pcvr, pc.status.text(step))
+    }
+
+    private fun pressPc(button: PcButton) {
+        when (button) {
+            PcButton.CONTINUE -> closePcMenu()
+            PcButton.ASK -> pc.askAgain()
+            PcButton.RECENTER -> { recenter(); closePcMenu() }
+            PcButton.LEAVE -> home()
+            PcButton.BITRATE -> {
+                pc.session.bitrate = nextBitrate(pc.session.bitrate)
+                settings.edit().putInt("pcBitrate", pc.session.bitrate).apply()
+                toast(if (pc.session.bitrate > 0) "At most ${pc.session.bitrate} Mbit/s" else "The PC chooses, from the next connection on")
+                renderChoice()
+            }
+        }
     }
 
     /** From a menu that was opened over the photo or video. */
@@ -1363,6 +1479,7 @@ class MainActivity : Activity(), SensorEventListener {
         settings.edit().clear().putBoolean("askedStorage", settings.getBoolean("askedStorage", false)).apply()
         lens.set(Lens.DEFAULT)
         brightness.set(DEFAULT_BRIGHTNESS)
+        pc.session.bitrate = 0
         readBrightness()
         windowSizes.edit().clear().apply()
         windows.forEach { if (it.at.size != WindowSize.NORMAL) reshape(it, it.at.landscape, WindowSize.NORMAL) }
@@ -1449,7 +1566,7 @@ class MainActivity : Activity(), SensorEventListener {
             if (theatre.open) dockTile(2, "Tap video", R.drawable.ic_pointer, false) { click(BROWSER_WIDTH / 2f, BROWSER_HEIGHT / 2f) }
             else if (open != null) dockTile(2, if (open.video) "Video" else "Photo", if (open.video) R.drawable.ic_video else R.drawable.ic_image, false) {
                 go(Page.MEDIA)
-            } else dockTile(2, "PC VR", R.drawable.ic_pcvr, page == Page.PCVR) { open(Page.PCVR) },
+            } else dockTile(2, if (pc.present && page != Page.PCVR) "PC ready" else "PC VR", R.drawable.ic_pcvr, page == Page.PCVR) { pressPcTile() },
             dockTile(3, "Alerts", R.drawable.ic_alerts, page == Page.NOTICES || page == Page.NOTICE) { open(Page.NOTICES) },
             dockTile(4, "Settings", R.drawable.ic_settings, page in setOf(Page.SETTINGS, Page.CONTROLLERS, Page.VR_APPS, Page.RESET, Page.VIEWER, Page.BACKGROUND, Page.PICKER)) { open(Page.SETTINGS) },
             dockTile(5, "Bring here", R.drawable.ic_bring, false) { bringWindows() },
@@ -1543,8 +1660,7 @@ class MainActivity : Activity(), SensorEventListener {
             Page.FORMAT -> formatSpec()
             Page.LAYOUTS -> layoutsSpec()
             Page.LAYOUT -> chosen?.let { layoutSpec(it) }
-            Page.PCVR -> WindowSpec("PC VR", "Not available yet", listOf(button("Close") { home() }),
-                R.drawable.ic_pcvr, "Streaming from a PC is planned but not built yet.")
+            Page.PCVR -> pcSpec()
             else -> null
         }
     }
@@ -1816,6 +1932,7 @@ class MainActivity : Activity(), SensorEventListener {
             page == Page.APP -> Screen.APPS
             page == Page.BROWSER -> Screen.BROWSER
             page == Page.MEDIA -> Screen.MEDIA
+            page == Page.PCVR -> Screen.PC
             else -> Screen.NONE
         }
         updateAmbient()
@@ -1942,6 +2059,7 @@ class MainActivity : Activity(), SensorEventListener {
             @Suppress("DEPRECATION")
             online = (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).activeNetworkInfo?.isConnected == true
         }
+        checkPc()
         // Android's own volume buttons may have changed it.
         if (page == Page.QUICK && !volume.moving && audio.getStreamVolume(AudioManager.STREAM_MUSIC) != volumeNow) { readVolume(); drawSliders() }
         if (statusLine() != shownStatus || now() != minute) repaintDock()
@@ -1980,6 +2098,7 @@ class MainActivity : Activity(), SensorEventListener {
             if (touching) browser?.touch(MotionEvent.ACTION_MOVE, browserPointer.x, browserPointer.y)
         }
         updateMedia(seconds)
+        updatePc()
         updateTheatre(seconds)
         updateSliders(seconds)
         checkTimer()
@@ -2267,7 +2386,7 @@ class MainActivity : Activity(), SensorEventListener {
         val focusable = if (useGaze) tile else null
         if (focusable !== looked) {
             looked = focusable
-            if (focusable != null || page == Page.MEDIA) focus(focusable) // else the bar would stay over a picture
+            if (focusable != null || page == Page.MEDIA || page == Page.PCVR && windowSpec == null) focus(focusable) // else the bar would stay over a picture
         }
         // A selection may put a new tile under a resting gaze. Look away first, so it is not selected too.
         val last = clicked
@@ -2348,7 +2467,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun trigger(down: Boolean) {
         val token = DualSense.token(DualSense.Button.R2)
         if (!down) { releaseTouch(MotionEvent.ACTION_UP); letGo(token) }
-        else if (hidden || binding || prefs.contains(token)) press(token)
+        else if (handOver() || hidden || binding || prefs.contains(token)) press(token)
         else if (appOpen || popup != null || page == Page.BROWSER && pointerShown) pointerDown()
         else press(token) // browser without a pointer: click where you look
     }
@@ -2379,6 +2498,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** A button, D-pad or stick was released: its token without the value, or empty for all of them. */
     private fun letGo(name: String) {
+        if (pcPlays) return pc.session.hands.release(name)
         sliders.forEach { it.release() }
         winding.release()
         making?.release(name)
@@ -2518,10 +2638,13 @@ class MainActivity : Activity(), SensorEventListener {
             R.drawable.ic_vrapp, (notes.ifEmpty { listOf("It takes over the whole screen.") }).joinToString("\n"))
     }
 
+    private var inVrApp = false // one was opened and VR has not come back since
+
     /** Hands the phone's screen to an app that draws its own VR. The helper watches for the way back. */
     private fun openVrApp() {
         val app = opening ?: return
         opening = null
+        inVrApp = true
         if (helper != null) {
             val homes = launchers().filter { it != app.pkg }
             // On a DualSense only PS leaves, as games need the other buttons.
@@ -2732,6 +2855,10 @@ class MainActivity : Activity(), SensorEventListener {
             if (if (bound != null) bound == Action.HOME.name else DualSense.defaultAction(token) == Action.HOME) send("M")
             return
         }
+        if (handOver()) { // the user's own Home button always leads out, and PS or a held Menu button too
+            if (prefs.getString(token, null) == Action.HOME.name) return openPcMenu()
+            return pc.session.hands.press(token)
+        }
         theatre.wake()
         making?.let { return bind(it, token) }
         // A stick moves a focused slider even if only other buttons are bound to Left and Right.
@@ -2857,6 +2984,7 @@ class MainActivity : Activity(), SensorEventListener {
         Page.GALLERY -> if (gallery.back()) showGallery() else open(Page.LIBRARY)
         Page.MEDIA -> leaveMedia()
         Page.FORMAT -> go(Page.MEDIA)
+        Page.PCVR -> if (pcFocus.playing) pressPcTile() else home()
         Page.LAYOUTS -> open(Page.QUICK)
         Page.LAYOUT -> open(Page.LAYOUTS)
         Page.LIBRARY -> if (keyboard != null) closeSearch() else if (library.back()) render() else home()
@@ -2926,6 +3054,7 @@ class MainActivity : Activity(), SensorEventListener {
                     lines.forEachLine { line ->
                         later {
                             if (line.startsWith("B ")) press(line.substring(2))
+                            else if (handOver() && pc.session.hands.line(line)) {}
                             else if (line.startsWith("S ")) { toast(line.substring(2)); repaintDock() }
                             else if (line.startsWith("R ")) trigger(line.substring(2) != "0")
                             else if (line.startsWith("Z ")) turnedHand(line)
@@ -2933,7 +3062,10 @@ class MainActivity : Activity(), SensorEventListener {
                             else if (line.startsWith("N ")) line.split(" ").let { adopt(it[1], it[2]) }
                             else if (line.startsWith("X ")) windows.firstOrNull { it.id == line.substring(2).toInt() }?.let { removeWindow(it) }
                             else if (line.startsWith("Y ")) windows.firstOrNull { it.id == line.substring(2).toInt() }?.let { session.opened(it.pkg) }
-                            else if (line.startsWith("J ")) controllerCount(line)?.let { controllers = it }
+                            else if (line.startsWith("J ")) controllerCount(line)?.let {
+                                if (it < controllers ?: 0) pc.session.hands.clear() // the others come back when they are used
+                                controllers = it
+                            }
                             else if (line == "U" || line.startsWith("U ")) letGo(line.drop(2))
                             else if (line == "E") { setAway(false); updateOverlay() } // the VR app did not open
                             else if (line.startsWith("D ")) { if (!hidden) swiped(line.substring(2).toFloatOrNull() ?: 0f) }
@@ -2955,6 +3087,7 @@ class MainActivity : Activity(), SensorEventListener {
                 if (wasConnected && SystemClock.uptimeMillis() - connectedAt > 60_000) askedRoot = false
                 if (wasConnected) later { render(); watchPopups() }
                 later {
+                    if (wasConnected) pc.session.hands.clear()
                     making?.release("")
                     if (mine == generation) controllers = null
                     sliders.forEach { it.release() }
@@ -3030,6 +3163,7 @@ class MainActivity : Activity(), SensorEventListener {
             restMedia()
             if (windows.isEmpty()) release()
         }
+        showPc()
         super.onStop()
     }
 
@@ -3069,6 +3203,8 @@ class MainActivity : Activity(), SensorEventListener {
         browser?.destroy()
         browser = null
         player.destroy()
+        pc.close()
+        if (current === this) current = null
         mediaLibrary.close()
         ambient?.release()
         ambient = null
@@ -3190,6 +3326,7 @@ class MainActivity : Activity(), SensorEventListener {
         val y = Math.round(event.getAxisValue(MotionEvent.AXIS_HAT_Y))
         val pad = event.device
         val dualSense = pad != null && DualSense.matches(pad.vendorId, pad.productId)
+        val plays = handOver()
         if (x != hatX) { hatX = x; turned(true, x, "x", dualSense) }
         if (y != hatY) { hatY = y; turned(false, y, "y", dualSense) }
         // A right Joy-Con reports its only stick on the right stick's axes.
@@ -3200,6 +3337,17 @@ class MainActivity : Activity(), SensorEventListener {
             else MotionEvent.AXIS_X to MotionEvent.AXIS_Y
         val sx = DualSense.stick(stickX, event.getAxisValue(axisX))
         val sy = DualSense.stick(stickY, event.getAxisValue(axisY))
+        if (plays) {
+            stickX = sx
+            stickY = sy
+            pc.session.hands.stick(!rightJoyCon, event.getAxisValue(axisX), event.getAxisValue(axisY))
+            if (pad != null && !rightJoyCon) rightStick(pad, dualSense)?.let { (rightX, rightY) ->
+                pc.session.hands.stick(false, event.getAxisValue(rightX), event.getAxisValue(rightY))
+            }
+            pc.session.hands.trigger(true, maxOf(event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE)))
+            pc.session.hands.trigger(false, maxOf(event.getAxisValue(MotionEvent.AXIS_RTRIGGER), event.getAxisValue(MotionEvent.AXIS_GAS)))
+            return true
+        }
         if (sx != stickX) { stickX = sx; turned(true, sx, "ax", dualSense) }
         if (sy != stickY) { stickY = sy; turned(false, sy, "ay", dualSense) }
         // Without the helper the right stick still drives the pointer in the menus and browser.
@@ -3255,6 +3403,7 @@ class MainActivity : Activity(), SensorEventListener {
         @Suppress("DEPRECATION")
         val display = windowManager.defaultDisplay
         tracker.turn = display.rotation
+        refreshRate = display.refreshRate
         renderer.lead = Tracker.displayLead(display.refreshRate)
         renderer.framePeriod = (1e9f / display.refreshRate.coerceAtLeast(30f)).toLong()
         @Suppress("DEPRECATION")
@@ -3288,9 +3437,16 @@ class MainActivity : Activity(), SensorEventListener {
             Sensor.TYPE_MAGNETIC_FIELD -> tracker.magnet(event.values, event.timestamp, arrival)
             else -> tracker.rotation(event.values, event.timestamp, arrival)
         }
+        pc.session.track(tracker, renderer.yawOffset)
     }
 
     override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) {
         if (sensor.type == Sensor.TYPE_GAME_ROTATION_VECTOR || sensor.type == Sensor.TYPE_ROTATION_VECTOR) health.accuracy(accuracy)
+    }
+
+    companion object {
+        /** The one there is, for [PcAttached]. Main thread only. */
+        var current: MainActivity? = null
+            private set
     }
 }

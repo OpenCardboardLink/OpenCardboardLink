@@ -37,7 +37,7 @@ Setup runs until you finish it once. To run it again, use **Settings > Reset set
 
 ## Menus
 
-The bar below you has **Apps, Browser, PC VR** (not built yet), **Alerts, Settings, Bring here,
+The bar below you has **Apps, Browser, PC VR, Alerts, Settings, Bring here,
 Recenter** and **Quick**.
 
 - **The bar follows you:** turn past its side and it glides back in front of you. It rests while you look at or above
@@ -187,6 +187,24 @@ goes to the bar. Back leaves. A video continues where you stopped.
 
 The format is guessed from the name (such as `Dive_360_TB.mp4`), the size and a photo's 360 data. If it looks wrong, choose
 **Format**; the choice is remembered. **Swap eyes** helps if depth looks inside out.
+
+## PC VR
+
+Shows SteamVR from a Linux PC. It needs no helper or root, but a hardware video decoder that is fast enough. Not tried on a real
+phone yet.
+
+1. Start the [PC client](../linux/README.md#use) and connect the phone with a USB cable.
+2. Open **PC VR** on the bar and allow the connection. The page says what is missing, and the picture appears by itself.
+
+- Controllers connected to the phone are your hands in VR: a gamepad is both, a Joy-Con is one. Only rotation is tracked. Joy-Cons
+  connected to the PC instead can also [move the hands](../linux/README.md) with buttons.
+- **Menu:** press PS, Home or your own Home button, or hold a Menu button for 1.5 seconds. It has Continue, Recenter, Bitrate and Leave.
+- **Looking down** shows the bar, for a screen tap or gaze select. Controllers stay with the game.
+- **Bitrate** is the highest one. Auto leaves it to the PC, about 40 Mbit/s for the largest picture, and returns with the next connection.
+- If you connect a PC while you do something else in VR, you only get a message, and the button reads "PC ready".
+- There is no sound from the PC and no rumble.
+- Debug builds also listen on 127.0.0.1:5000 once PC VR was opened, for development: `adb forward tcp:5000 tcp:5000`, then
+  `opencardboardlink --port 5000`. Any app on the phone can connect there. Release builds do not listen.
 
 ## Popups and notifications
 

@@ -1,5 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-feature android:glEsVersion="0x00020000" android:required="true" />
+    <!-- For PC VR. Everything else works without it. -->
+    <uses-feature android:name="android.hardware.usb.accessory" android:required="false" />
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Says "Offline" below the clock while the browser is open. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -20,6 +22,14 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
+        <!-- Android starts this when a PC with the PC client is connected. It leaves a VR session as it is. -->
+        <activity android:name=".PcAttached" android:exported="true" android:taskAffinity="org.opencardboardlink.attached"
+            android:excludeFromRecents="true" android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_ACCESSORY_ATTACHED" />
+            </intent-filter>
+            <meta-data android:name="android.hardware.usb.action.USB_ACCESSORY_ATTACHED" android:resource="@xml/pc_accessory" />
         </activity>
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>

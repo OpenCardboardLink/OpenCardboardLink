@@ -38,7 +38,7 @@ Status is **done**, **working**, **paused** (waits for another change to the sam
 | 18 | [Quick settings](#18-quick-settings) | done | 14 |
 | 19 | [Window layouts](#19-window-layouts) | done | 14 |
 | 20 | [Built-in scenes](#20-built-in-scenes) | done | 14 |
-| 21 | [Third review](#21-third-review) | next | 15 to 20 |
+| 21 | [Third review](#21-third-review) | done | 15 to 20 |
 
 ### 0. Popups and notifications in VR
 
@@ -162,13 +162,13 @@ folder, so that parts can be built side by side.
 | P4 | SteamVR driver: headset and two controllers | done | P1 |
 | P5 | Taking the picture from SteamVR and encoding it | done | P1 |
 | P6 | The Linux client that joins P1 to P5, with setup and a phone simulator for tests | done | P2 to P5 |
-| P7 | Android: protocol and USB connection | working | P6 |
-| P8 | Android: decode and show the video, send head rotation and controllers | paused | P7 |
-| P9 | Android: PC VR page, reconnecting and messages | paused | P8 |
-| P10 | Review of all PC VR parts, and a try with a real phone, PC and SteamVR | next | P9 |
+| P7 | Android: protocol and USB connection | done | P6 |
+| P8 | Android: decode and show the video, send head rotation and controllers | done | P7 |
+| P9 | Android: PC VR page, reconnecting and messages | done | P8 |
+| P10 | Review of all PC VR parts, and a try with a real phone, PC and SteamVR | working | P9 |
 | P11 | Windows client | next | P10 |
 
-P1 to P6 have not been tried with SteamVR, a phone or Joy-Cons.
+P1 to P9 have not been tried with SteamVR, a phone or Joy-Cons.
 
 Simulated 6DoF moves the hands with buttons and sticks. It does not measure where they are, and the head stays 3DoF.
 
@@ -186,7 +186,7 @@ Several agents work on this. These rules keep their changes from colliding.
 
 | Files | Owner now | After that |
 | --- | --- | --- |
-| `MainActivity.kt`, `VrRenderer.kt`, `Ui.kt`, `UiPainter.kt`, `Theatre.kt`, `Pointer.kt` | 15, 16 | |
+| `MainActivity.kt`, `VrRenderer.kt`, `Ui.kt`, `UiPainter.kt`, `Theatre.kt`, `Pointer.kt` | P10 | |
 | `Helper.kt`, `Controls.kt`, `Motion.kt` | nobody | |
 | `Browser.kt`, `Downloads.kt`, `DownloadInfo.kt`, `Bookmarks.kt`, `AdBlock.kt`, `Tabs.kt` | nobody | |
 | `linux/`, `windows/`, `docs/PROTOCOL.md`, `.github/workflows/linux.yml` | P1 to P6 | P11 |
@@ -213,6 +213,7 @@ None of the steps count as confirmed until they were tried on a phone. Android 6
 - [ ] Quick: brightness, music buttons and the timer
 - [ ] Changing a window's size, and saving and opening a layout
 - [ ] Photos and videos: flat, 3D, 180 and 360
+- [ ] PC VR: the PC is found over USB, the picture is steady, controllers work, and PS or Home opens its menu
 - [ ] 30 minutes of use without overheating
 
 ## After this

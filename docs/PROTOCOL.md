@@ -1,6 +1,7 @@
 # OCL Protocol, version 1
 
-How the phone and the PC talk while the phone shows PC VR. The PC's side is in `linux/protocol/`; the phone's side does not exist yet.
+How the phone and the PC talk while the phone shows PC VR. The PC's side is in `linux/protocol/`, the phone's in
+`Ocl.kt` and `PcLink.kt`.
 Change this page, `protocol.h` and its tests together.
 
 This is not the [helper protocol](ARCHITECTURE.md#helper-protocol) inside the phone, and not the socket between the PC client and its SteamVR
@@ -29,6 +30,8 @@ must match them exactly:
 | Version | `1` |
 | URI | `https://github.com/OpenCardboardLink/OpenCardboardLink` |
 | Serial | empty |
+
+The app's filter leaves out the version on purpose: both sides agree on that in the handshake.
 
 Accessory mode gives one stream of bytes in each direction. For development the same bytes can go over TCP to `127.0.0.1`,
 where the phone (through `adb forward`) or the simulator `ocl-phone-sim` listens and the PC connects.
@@ -274,4 +277,4 @@ What keeps it there without lowering the resolution:
 - `40` to `4F` are kept free for sound.
 
 [`linux/protocol/vectors.txt`](../linux/protocol/vectors.txt) holds one message of each type and some that must be refused, as hex with their values. The
-tests of the PC read it, and those of the phone should too. `linux/protocol/tests/protocol_test.cpp` also checks payload sizes, cut messages and random bytes.
+tests of both sides read it. `linux/protocol/tests/protocol_test.cpp` also checks payload sizes, cut messages and random bytes.
