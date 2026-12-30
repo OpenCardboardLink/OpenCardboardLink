@@ -187,15 +187,17 @@ std::optional<Identity> make_identity(const std::string& path) {
     X509* x = identity.certificate.get();
     if (!identity.key || !x) return std::nullopt;
     uint64_t serial = 0;
-    X509_NAME* name = X509_get_subject_name(x);
+    // A name of our own, because from OpenSSL 4 on the certificate's may not be changed.
+    const std::unique_ptr<X509_NAME, Deleter<X509_NAME_free>> owned(X509_NAME_new());
+    X509_NAME* name = owned.get();
     const bool good =
-        RAND_bytes(reinterpret_cast<unsigned char*>(&serial), sizeof serial) == 1 && X509_set_version(x, 2) == 1 &&
+        name && RAND_bytes(reinterpret_cast<unsigned char*>(&serial), sizeof serial) == 1 && X509_set_version(x, 2) == 1 &&
         ASN1_INTEGER_set_uint64(X509_get_serialNumber(x), serial >> 1) == 1 &&
         ASN1_TIME_set_string(X509_getm_notBefore(x), "20200101000000Z") == 1 &&
         ASN1_TIME_set_string(X509_getm_notAfter(x), "20491231235959Z") == 1 &&
         X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("OpenCardboardLink"),
                                    -1, -1, 0) == 1 &&
-        X509_set_issuer_name(x, name) == 1 && X509_set_pubkey(x, identity.key.get()) == 1 &&
+        X509_set_subject_name(x, name) == 1 && X509_set_issuer_name(x, name) == 1 && X509_set_pubkey(x, identity.key.get()) == 1 &&
         X509_sign(x, identity.key.get(), EVP_sha256()) != 0 && set_fingerprint(identity);
     if (!good) return std::nullopt;
 
