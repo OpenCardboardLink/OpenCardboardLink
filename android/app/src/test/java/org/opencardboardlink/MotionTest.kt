@@ -462,6 +462,15 @@ class MotionTest {
         assertTrue(pace.next(now + 2011 * ms) > 0)
     }
 
+    @Test fun lostReportsStillCount() {
+        val pace = ReportPace()
+        var now = 5_000 * ms
+        var sum = 0.0
+        for (i in 0..30) { sum += pace.next(now); now += 330 * ms }
+        assertEquals(9.9, sum, 0.4) // all but the first gap
+        assertEquals(0.0, pace.next(now + 1000 * ms), 0.0)
+    }
+
     private fun Beam.swing(name: String, from: Float, to: Float, start: Long, look: Float = 0f) {
         for (i in 0..10) ray("Z $name ${from + (to - from) * i / 10} 0.0", look, start + i * 20)
     }

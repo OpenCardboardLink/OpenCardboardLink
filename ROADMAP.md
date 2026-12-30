@@ -216,6 +216,7 @@ None of the steps count as confirmed until they were tried on a phone. Android 6
 - [ ] Full-screen video opens the theatre, and Back leaves it
 - [ ] A Joy-Con points where it is aimed, and recentering it works
 - [ ] Joy-Cons stop blinking in VR, say "is ready", and every press counts
+- [ ] On Android 6: after Settings > Controllers > Fix Joy-Cons, no "Weak connection" message comes and other pairings still work
 - [ ] Two Joy-Cons: both rays and models show, tilt the right way, and a button moves the pointer to its hand
 - [ ] Several browser tabs, and they return after a restart
 - [ ] Quick: brightness, music buttons and the timer

@@ -310,6 +310,7 @@ object Helper {
             var told = false
             var counting = 0L // since when, or 0
             var before = 0
+            var weak = false
             val poll = pollFor(fd)
             val bytes = ByteArray(RAW_BYTES)
             var problem: String? = null
@@ -326,10 +327,16 @@ object Helper {
                     }
                     if (counting != 0L && SystemClock.uptimeMillis() - counting >= 10_000) {
                         val rate = (link.reports - before) / 10
-                        counting = 0
-                        println("${device.kind.title}: $rate reports a second")
+                        counting = SystemClock.uptimeMillis()
+                        before = link.reports
                         // It sends about 66, a Pro Controller 120.
-                        if (rate < 45) send("S Weak connection: $rate of 66 reports a second arrive from the ${device.kind.title}")
+                        if (rate < 45 != weak) {
+                            weak = !weak
+                            println("${device.kind.title}: $rate reports a second")
+                            send(if (weak) "S Weak connection: $rate of 66 reports a second from the ${device.kind.title}" +
+                                (if (Build.VERSION.SDK_INT == 23) ". See Settings > Controllers" else "")
+                                else "S ${device.kind.title}: good connection, $rate reports a second")
+                        }
                     }
                     if (Os.poll(poll, 50) == 0) continue
                     link.read(bytes, Os.read(fd, bytes, 0, bytes.size), SystemClock.elapsedRealtimeNanos(), ::send)
@@ -479,10 +486,35 @@ object Helper {
             "O" -> attempt("Launch") { openVrApp(c[1], c[2].split(",").toSet(), c.drop(3).toSet()) }
             "C" -> attempt("Close") { close(c[1].toInt()) }
             "Z" -> motion(c[1] == "1")
+            "R" -> Thread { // the app turns Bluetooth on again when this is done
+                out?.println("S " + try { repairPairings() } catch (e: Exception) { "Could not fix the Joy-Cons: $e" })
+                out?.println("K")
+            }.start()
             "V" -> attempt("Watching windows") { sight(c[1] == "1") }
             "M" -> sh("am start -n $PKG/.MainActivity")
             "Q" -> attempt("Close") { synchronized(windows) { windows.values.toList().forEach { stop(it) }; forgetWindows() } }
         }
+    }
+
+    /** Changes what Bluetooth, which the app has turned off, saved about Joy-Cons. Returns what to tell. */
+    private fun repairPairings(): String {
+        if (Process.myUid() != 0) return "Fixing the Joy-Cons needs root"
+        // It saves once more while it ends, and would do so again later if something keeps it running.
+        fun bluetooth() = File("/proc").listFiles().orEmpty().mapNotNull { it.name.toIntOrNull() }.filter {
+            try { File("/proc/$it/cmdline").readText().substringBefore('\u0000') == "com.android.bluetooth" } catch (e: IOException) { false }
+        }
+        for (i in 0 until 20) { if (bluetooth().isEmpty()) break; Thread.sleep(250) }
+        bluetooth().forEach { Process.killProcess(it) }
+        Thread.sleep(300)
+        val file = File(JoyConPairing.FILE)
+        val old = file.readText(Charsets.ISO_8859_1) // keeps bytes that are no text
+        val new = JoyConPairing.fixed(old) ?: return "No paired Joy-Con found: pair it, let it connect once and try again"
+        if (new == old) return "The Joy-Cons were fixed already. Press a button on them to connect"
+        // Written in place, so that the file keeps its owner and Bluetooth may still read it.
+        fun write(text: String) = FileOutputStream(file).use { it.write(text.toByteArray(Charsets.ISO_8859_1)); it.fd.sync() }
+        try { write(new); if (file.readText(Charsets.ISO_8859_1) != new) throw IOException("the change was not kept") }
+        catch (e: IOException) { write(old); throw e }
+        return "Joy-Cons fixed. Press a button on them to connect"
     }
 
     private fun attempt(what: String, run: () -> Unit) {

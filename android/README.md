@@ -56,7 +56,7 @@ Recenter** and **Quick**.
 - Nothing needs the phone's own buttons. In menus, they change the volume, and holding volume up recenters. While app
   windows are shown they go to the app.
 - **Phone Back button:** leaves a menu page.
-- **Settings:** controllers (setup, gaze select, Joy-Con motion), background, Exit VR, lens correction, [viewer](#viewer), [start with phone](#start-with-phone), theatre, reset and [VR apps](#vr-apps).
+- **Settings:** controllers (setup, gaze select, Joy-Con motion, on Android 6 Fix Joy-Cons), background, Exit VR, lens correction, [viewer](#viewer), [start with phone](#start-with-phone), theatre, reset and [VR apps](#vr-apps).
 - **Reset settings** asks first. It returns all settings to their defaults, clears brightness, window sizes, the controller layout, your viewer, favorites, recent apps, your
   [VR apps](#vr-apps) choices and your background, then starts [setup](#first-run) again. Open apps, downloads and browser data are kept. Saved window layouts are kept.
 
@@ -367,9 +367,15 @@ use Minus or Plus. Put the controller down to hide the ray. It senses rotation o
 helper, and on most phones probably root. It is off while a VR app runs. Switch it off under **Settings > Controllers**.
 
 **Joy-Cons on Android 11 and older:** a Joy-Con blinks until it is told which player it is, which Android leaves out. The app
-does that itself, also without the helper: the first light stays on for a left one, the second for a right one. Android 10 and older also save
-Bluetooth power in a way that seems to lose presses. The helper therefore keeps a Joy-Con reporting all the time, also with motion
-switched off. On a Galaxy Note 4 with Android 6 the blinking stops. Motion and the lost presses are still to be confirmed there.
+does that itself, also without the helper: the first light stays on for a left one, the second for a right one. The helper keeps a Joy-Con
+reporting all the time, also with motion switched off. On a Galaxy Note 4 with Android 6 the blinking stops, but only about 3 of 66 reports a
+second arrived (2026-12-30), so presses were lost and motion hardly moved. The likely cause is that Android 10 and older save Bluetooth power
+on a connection they have not written to for 30 seconds. Against that, neither tried on a phone yet:
+- The app writes to each Joy-Con every other second while VR is open. A connection that is slow already stays so, so turn the
+  Joy-Con off and on after opening VR.
+- On Android 6, **Settings > Controllers > Fix Joy-Cons** turns that power saving off for all paired Joy-Cons and Pro Controllers. It
+  needs the helper with root, and restarts Bluetooth. It lasts until the Joy-Con is paired again.
+
 If something stays wrong, a message says what the helper received from the Joy-Con, and it tries again every 30 seconds.
 
 ## Troubleshooting
@@ -379,6 +385,7 @@ If something stays wrong, a message says what the helper received from the Joy-C
 | "No helper" above the app grid | Start the helper; on Android 6 or 7 check that root was granted |
 | Joy-Con keeps blinking in VR | Turn Bluetooth off and on and press a button on the Joy-Con. If it still blinks, Android refuses the app's commands |
 | Joy-Con has no ray | Wait for "is ready" above the bar, then swing it. If a message says that pointing is not possible, switch Joy-Con motion off and on to try again |
+| "Weak connection", lost presses or slow motion | Turn the Joy-Con off (small round button on its side) and on again while VR is open. On Android 6 with root, use Settings > Controllers > Fix Joy-Cons |
 | App screen stays blank | Close it with the X and open it again; read any message above the bottom bar |
 | "Old helper running" | Start the helper again, or restart the phone |
 | Taps or typing do nothing | Look for "Touch failed" or "Typing failed" above the bottom bar or keyboard |

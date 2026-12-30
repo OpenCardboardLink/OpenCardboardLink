@@ -16,6 +16,9 @@ import android.util.Log
  * interrupt channel instead, which a hidden method of Android's HID profile reaches. Also stops the blinking: a
  * Joy-Con blinks until it is told which player it is. Later versions of Android do not let apps do this, and do not need it.
  *
+ * It also writes every other second, as Android slows a connection down that it has not written to for 30 seconds
+ * (see [JoyConPairing]).
+ *
  * Main thread only. If Android refuses anything here, the helper goes on by itself.
  */
 @SuppressLint("MissingPermission") // granted at installation on the versions that use this
@@ -24,6 +27,9 @@ class JoyConRadio(private val context: Context, private val found: (JoyCon) -> U
     private val main = Handler(Looper.getMainLooper())
     private var profile: BluetoothProfile? = null
     private var asked = false
+    private var checks = 0
+    private val giveUp = Runnable { edited() }
+    private var repairing: ((Boolean) -> Unit)? = null // told how it ended
     private val connected = HashMap<String, PlayerLights>() // by address
     private val switched = HashSet<JoyCon>() // may send full reports
     private val listener = object : BluetoothProfile.ServiceListener {
@@ -40,9 +46,11 @@ class JoyConRadio(private val context: Context, private val found: (JoyCon) -> U
             if (!asked) { asked = true; adapter.getProfileProxy(context, listener, HID_HOST) }
             val devices = devices()
             connected.keys.retainAll(devices.map { it.first.address })
+            checks++
             for ((device, kind) in devices) {
                 val lights = connected.getOrPut(device.address) { found(kind); PlayerLights() }
                 if (lights.due()) write(device, JoyConLink.lights(kind))
+                else if (checks % 2 == 0) write(device, JoyConLink.AWAKE)
             }
         }
     }
@@ -56,6 +64,37 @@ class JoyConRadio(private val context: Context, private val found: (JoyCon) -> U
         if (JoyConLink.switchesOn(bytes)) switched.add(kind)
         attempt { for ((device, its) in devices()) if (its == kind) write(device, bytes) }
     }
+
+    /**
+     * Turns Bluetooth off, lets [edit] change the saved pairings, which ends with [edited], and turns it on again. [done] hears
+     * whether Bluetooth was turned off and on. It goes on when VR closes, as Bluetooth must come back.
+     */
+    fun repair(edit: () -> Unit, done: (Boolean) -> Unit) {
+        if (repairing != null) return
+        val adapter = adapter
+        if (adapter == null || adapter.state != BluetoothAdapter.STATE_OFF && !turn(false)) { done(false); return }
+        repairing = done
+        waitForOff(adapter, 40, edit)
+    }
+
+    private fun waitForOff(adapter: BluetoothAdapter, tries: Int, edit: () -> Unit) {
+        if (adapter.state == BluetoothAdapter.STATE_OFF) {
+            main.postDelayed(giveUp, EDIT_MILLIS) // in case the helper is gone
+            edit()
+        } else if (tries == 0) edited()
+        else main.postDelayed({ waitForOff(adapter, tries - 1, edit) }, 250)
+    }
+
+    /** The helper is done with the saved pairings. */
+    fun edited() {
+        val done = repairing ?: return
+        repairing = null
+        main.removeCallbacks(giveUp)
+        done(turn(true))
+    }
+
+    private fun turn(on: Boolean): Boolean =
+        try { if (on) adapter?.enable() == true else adapter?.disable() == true } catch (e: SecurityException) { false }
 
     /** VR closes. Joy-Cons go back to the reports that Android understands. */
     fun stop() {
@@ -88,6 +127,7 @@ class JoyConRadio(private val context: Context, private val found: (JoyCon) -> U
     companion object {
         private const val TAG = "JoyConRadio"
         private const val HID_HOST = 4 // BluetoothProfile.INPUT_DEVICE, later HID_HOST, which is hidden
+        private const val EDIT_MILLIS = 15_000L
         /** The last version of Android that needs and allows this: 11. */
         const val LAST = 30
     }
