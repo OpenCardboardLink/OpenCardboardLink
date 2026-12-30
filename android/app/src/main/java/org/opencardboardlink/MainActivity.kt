@@ -55,6 +55,8 @@ import kotlin.math.tan
 
 private const val APP_DPI = 240
 private const val TOAST_MILLIS = 5000L
+private const val PAIRING_SAVED = 10_000L // until Android has written down a new pairing, with some room
+private const val MAX_PAIRING_FIXES = 3
 private const val TILES_PER_PAGE = APPS_PER_PAGE
 private const val ROWS_PER_PAGE = 4
 private const val TRIAL_MILLIS = 10_000L // to keep a viewer that a link described
@@ -130,7 +132,12 @@ class MainActivity : Activity(), SensorEventListener {
     private val browserPointer = Pointer(BROWSER_WIDTH, BROWSER_HEIGHT)
     private var pointerShown = false
     private val beam = Beam() // the ray of a Joy-Con, which places both pointers
-    private val joyCons by lazy { JoyConRadio(applicationContext) { toast("${it.title} connected"); repaintDock() } }
+    private val joyCons by lazy { JoyConRadio(applicationContext) {
+        toast("${it.title} connected"); repaintDock()
+        checkPairings(PAIRING_SAVED)
+    } }
+    private var pairingFixes = 0 // done without asking since the app started
+    private val pairingCheck = Runnable { send("R ?") }
     private val arms = Arms() // where the Joy-Cons are drawn
     private var aimed = false // it moved since the last frame
     private var beside = false // it points at something else than the web page
@@ -1838,10 +1845,30 @@ class MainActivity : Activity(), SensorEventListener {
         renderChoice()
     }
 
+    /** Asks the helper whether a Joy-Con needs the fix, on phones that get it without asking. */
+    private fun checkPairings(delay: Long = 0) {
+        if (!JoyConPairing.automatic(Build.VERSION.SDK_INT, Build.MODEL)) return
+        val view = window.decorView
+        view.removeCallbacks(pairingCheck)
+        view.postDelayed(pairingCheck, delay)
+    }
+
+    /** A Joy-Con needs the fix. Limited, so that Bluetooth does not restart over and over where it does not last. */
+    private fun pairingNeedsFix() {
+        if (pairingFixes >= MAX_PAIRING_FIXES || !JoyConPairing.automatic(Build.VERSION.SDK_INT, Build.MODEL)) return
+        pairingFixes++
+        repairPairings("Fixing the Joy-Cons: Bluetooth restarts")
+    }
+
     private fun fixJoyCons() {
         go(Page.CONTROLLERS)
         if (helper == null) { toast("Fixing the Joy-Cons needs the helper"); return }
-        toast("Restarting Bluetooth")
+        repairPairings("Restarting Bluetooth")
+    }
+
+    private fun repairPairings(note: String) {
+        toast(note)
+        repaintDock()
         joyCons.repair({ send("R") }) { if (!it) toast("Android did not restart Bluetooth: turn it on in the phone's settings") }
     }
 
@@ -3091,7 +3118,7 @@ class MainActivity : Activity(), SensorEventListener {
                     replaced = false
                     connectedAt = SystemClock.uptimeMillis()
                     helper = PrintWriter(s.getOutputStream(), true)
-                    later { if (away) tellSight(); if (motion) send("Z 1"); render(); watchPopups() }
+                    later { if (away) tellSight(); if (motion) send("Z 1"); checkPairings(); render(); watchPopups() }
                     lines.forEachLine { line ->
                         later {
                             if (line.startsWith("B ")) press(line.substring(2))
@@ -3102,6 +3129,7 @@ class MainActivity : Activity(), SensorEventListener {
                             else if (line.startsWith("Z ")) turnedHand(line)
                             else if (line.startsWith("H ")) joyCons.send(line)
                             else if (line == "K") joyCons.edited()
+                            else if (line == "K 1") pairingNeedsFix()
                             else if (line.startsWith("G ")) grip(line.substring(2) != "0")
                             else if (line.startsWith("N ")) line.split(" ").let { adopt(it[1], it[2]) }
                             else if (line.startsWith("X ")) windows.firstOrNull { it.id == line.substring(2).toInt() }?.let { removeWindow(it) }

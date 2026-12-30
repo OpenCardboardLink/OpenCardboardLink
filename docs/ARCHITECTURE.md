@@ -237,6 +237,8 @@ another build.
 | --- | --- | --- |
 | App to helper | `H` | First line. The helper closes a connection that starts with anything else, such as a request from a web page in the VR browser, which has the app's user ID too |
 | App to helper | `Z <0 or 1>` | Joy-Con motion off or on. Off for each new connection |
+| App to helper | `R ?` | Is a saved Joy-Con pairing not fixed yet? Asked on a Galaxy Note 4 with Android 6. Without root there is no answer |
+| Helper to app | `K 1` | Yes. The app then goes on as after Fix Joy-Cons |
 | App to helper | `R` | Bluetooth is off: change the saved Joy-Con pairings. Answered with `S` and `K` |
 | Helper to app | `K` | Done with the saved pairings, or failed: Bluetooth may be turned on |
 | Helper to app | `H <LEFT, RIGHT or PRO> <hex>` | A command for a Joy-Con that the app sends. Up to Android 11 a write to the raw device leaves as SET_REPORT on the control channel, which Joy-Cons may ignore. Without an answer the helper writes it itself. It keeps the raw devices open as long as they exist, as closing one can make Android drop the controller's input |

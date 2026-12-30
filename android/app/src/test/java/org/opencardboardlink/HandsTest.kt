@@ -15,8 +15,8 @@ class HandsTest {
     @Test fun handsHangInFrontOfTheirShoulders() {
         val arms = Arms()
         val right = arms.place(false, pointing(0f, 0f))
-        assertArrayEquals(floatArrayOf(0.2f, -0.36f, -0.47f), right, 1e-5f)
-        assertArrayEquals(floatArrayOf(-0.2f, -0.36f, -0.47f), arms.place(true, pointing(0f, 0f)), 1e-5f)
+        assertArrayEquals(floatArrayOf(0.17f, -0.29f, -0.35f), right, 1e-5f)
+        assertArrayEquals(floatArrayOf(-0.17f, -0.29f, -0.35f), arms.place(true, pointing(0f, 0f)), 1e-5f)
         assertTrue(arms.place(false, pointing(0f, 0.8f))[1] > right[1] + 0.1f) // pointing up raises it
         assertTrue(arms.place(false, pointing(-0.8f, 0f))[0] < right[0] - 0.1f) // and to the left moves it there
     }
