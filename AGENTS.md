@@ -51,7 +51,7 @@ in `linux/` ([guide](linux/README.md)). They talk through OCL Protocol ([docs/PR
 **Verified on hardware:** only showing an app and pointer taps with a DualSense on a rooted Galaxy Note 4
 (Android 6.0.1), before the current menus. The current menus, app windows, VR apps, popups and notifications, setup, file picker, gaze, browser,
 environment, sound, lens correction, viewer profiles, head tracking prediction, reopening
-windows, battery and heat warnings, ad blocker, theatre, Joy-Con motion, Joy-Con models, built-in surroundings, browser tabs, quick settings, window sizes and layouts, photos and videos, PC VR, and start with phone have not been run on any device. The Joy-Con player lights work on that phone (2026-12-30), motion hardly: about 3 of 66 reports a second arrived. The fix for that (`JoyConPairing.kt`, `JoyConRadio.kt`) has not been tried. The phone's PC connection code
+windows, battery and heat warnings, ad blocker, theatre, built-in surroundings, browser tabs, quick settings, window sizes and layouts, photos and videos, PC VR, and start with phone have not been run on any device. The Joy-Con player lights work on that phone (2026-12-30), and so do its buttons and motion since the fix for slow connections (`JoyConPairing.kt`, `JoyConRadio.kt`). Applying that fix by itself on a Note 4 has not been tried. The phone's PC connection code
 was run against the real Linux client over TCP on one computer. Nothing has been tried with SteamVR.
 
 **Build and test**, from `android/`:

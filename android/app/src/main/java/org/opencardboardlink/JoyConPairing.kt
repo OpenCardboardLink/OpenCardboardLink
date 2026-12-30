@@ -8,6 +8,16 @@ package org.opencardboardlink
 object JoyConPairing {
     /** Where Bluetooth keeps its pairings. It reads this when it starts, and writes it while it runs. */
     const val FILE = "/data/misc/bluedroid/bt_config.conf"
+
+    /**
+     * Whether the phone is one on which the fix is known to work, a Galaxy Note 4 with Android 6, so that it needs no
+     * question. [model] is such as SM-N910F; SM-N916 is the Korean one with faster LTE.
+     */
+    fun automatic(sdk: Int, model: String) = sdk == 23 && Regex("SM-N91(0|6).*").matches(model.uppercase(java.util.Locale.ROOT))
+
+    /** Whether the saved pairings [text] have one of Nintendo's controllers that is not fixed. */
+    fun needed(text: String) = fixed(text).let { it != null && it != text }
+
     private const val LATENCY = "HidSSRMaxLatency"
 
     /**

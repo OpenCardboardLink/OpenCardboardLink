@@ -1,7 +1,9 @@
 package org.opencardboardlink
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class JoyConPairingTest {
@@ -22,6 +24,19 @@ class JoyConPairingTest {
     @Test fun fixedStaysTheSame() {
         val done = other + joyCon("HidSSRMaxLatency = 0\n")
         assertEquals(done, JoyConPairing.fixed(done))
+    }
+
+    @Test fun neededUntilFixed() {
+        assertTrue(JoyConPairing.needed(other + joyCon("HidSSRMaxLatency = 65535\n")))
+        assertFalse(JoyConPairing.needed(other + joyCon("HidSSRMaxLatency = 0\n")))
+        assertFalse(JoyConPairing.needed(other))
+    }
+
+    @Test fun automaticOnlyOnTheNote4() {
+        for (model in listOf("SM-N910F", "SM-N910C", "SM-N9100", "SM-N916S", "sm-n910v")) assertTrue(JoyConPairing.automatic(23, model))
+        assertFalse(JoyConPairing.automatic(23, "SM-N920F"))
+        assertFalse(JoyConPairing.automatic(23, "SM-G900F"))
+        assertFalse(JoyConPairing.automatic(25, "SM-N910F"))
     }
 
     @Test fun nothingToFix() {

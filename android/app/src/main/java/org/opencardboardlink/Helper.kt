@@ -486,7 +486,11 @@ object Helper {
             "O" -> attempt("Launch") { openVrApp(c[1], c[2].split(",").toSet(), c.drop(3).toSet()) }
             "C" -> attempt("Close") { close(c[1].toInt()) }
             "Z" -> motion(c[1] == "1")
-            "R" -> Thread { // the app turns Bluetooth on again when this is done
+            "R" -> if (c.getOrNull(1) == "?") {
+                if (Process.myUid() == 0) attempt("Checking the Joy-Cons") {
+                    if (JoyConPairing.needed(File(JoyConPairing.FILE).readText(Charsets.ISO_8859_1))) out?.println("K 1")
+                }
+            } else Thread { // the app turns Bluetooth on again when this is done
                 out?.println("S " + try { repairPairings() } catch (e: Exception) { "Could not fix the Joy-Cons: $e" })
                 out?.println("K")
             }.start()

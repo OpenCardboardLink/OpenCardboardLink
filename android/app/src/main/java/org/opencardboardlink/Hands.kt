@@ -25,10 +25,10 @@ class HandView(
 /**
  * Where the hands are. A Joy-Con senses only its rotation, so this assumes an arm: the shoulder and a mostly resting elbow
  * hang on a body that slowly turns after the head, and the forearm and hand follow the way the controller points. This
- * is a likely place and no measurement: moving a hand without turning it changes nothing. The PC client does the same.
+ * is a likely place and no measurement: moving a hand without turning it changes nothing. The PC client does the same,
+ * with its hands further away.
  *
- * Meters, with the eyes at 0, x to the right, y up and z backwards. The elbow is higher and further ahead than that of most
- * people, so that the hands are in view with a phone's narrow lenses.
+ * Meters, with the eyes at 0, x to the right, y up and z backwards. The elbow is higher than that of most people, so that the hands are in view with a phone's narrow lenses.
  */
 class Arms {
     /** The yaw of the body in the scene. */
@@ -103,7 +103,7 @@ class Arms {
 
     private companion object {
         val SHOULDER = floatArrayOf(0.18f, -0.2f, 0f) // of the right arm; the left one is its mirror image
-        val ELBOW = floatArrayOf(0.2f, -0.36f, -0.14f)
+        val ELBOW = floatArrayOf(0.17f, -0.29f, -0.02f)
         const val FOREARM = 0.25f
         const val PALM = 0.08f // from the wrist to the controller's middle
         const val REACH = 0.72f
