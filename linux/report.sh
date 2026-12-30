@@ -24,6 +24,17 @@ report() {
     journalctl -k -b --no-pager -o short-iso 2>/dev/null | grep -Ei 'amdgpu.*(error|timeout|reset|fault|hang)|xid|i915.*(error|hang)' |
         cut -d' ' -f1,3- | tail -n 30
 
+    section "Kernel, USB"
+    journalctl -k -b --no-pager -o short-iso 2>/dev/null | grep -Ei 'usb [0-9]' | grep -vi serialnumber |
+        cut -d' ' -f1,3- | tail -n 40
+
+    # Whether Android follows the request to switch to accessory mode. Needs USB debugging.
+    section "Phone's USB"
+    if command -v adb >/dev/null; then
+        timeout 10 adb shell getprop sys.usb.config 2>&1
+        timeout 10 adb logcat -d -s UsbDeviceManager UsbSettingsManager 2>&1 | tail -n 40
+    else echo "adb is not installed"; fi
+
     # What the app found out about the phone's video decoder. Needs USB debugging.
     section "Phone's video sizes"
     if command -v adb >/dev/null; then timeout 10 adb logcat -d -s PcVideo 2>&1 | tail -n 40; else echo "adb is not installed"; fi
