@@ -7,8 +7,8 @@ It has two goals of equal weight:
 - **Standalone VR:** the phone runs everything itself and stays in the viewer.
 - **PC VR:** the phone becomes a USB-connected display and head tracker for SteamVR on Linux or Windows.
 
-**Status: early prototype.** The Android client and a [Linux PC client](linux/README.md) exist and can connect over USB. PC VR has not
-been tried on a real phone or with SteamVR. There is no Windows client.
+**Status: early prototype.** The Android client and a [Linux PC client](linux/README.md) exist and can connect over USB. SteamVR's own
+picture has been seen on a Galaxy Note 4, but no game yet. There is no Windows client.
 
 ## What works today
 

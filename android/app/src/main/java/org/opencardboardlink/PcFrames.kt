@@ -305,11 +305,13 @@ data class VideoLimit(val width: Int, val height: Int, val fps: Int) {
          * The largest video with the shape of the screen that keeps up with it. If none does, every second picture is
          * better than a very coarse one. [rate] tells the most frames a second for a size, or 0 if it does not work.
          * Null if nothing does.
+         *
+         * @param wanted the width that the user chose, or 0. Its rate is then not questioned, as phones often tell too little.
          */
-        fun of(screenWidth: Int, screenHeight: Int, refresh: Float, rate: (Int, Int) -> Double): VideoLimit? {
+        fun of(screenWidth: Int, screenHeight: Int, refresh: Float, wanted: Int = 0, rate: (Int, Int) -> Double): VideoLimit? {
             if (screenWidth <= 0 || screenHeight <= 0) return null
             val hertz = if (refresh.isFinite() && refresh >= 30f) refresh else 60f
-            val most = min(screenWidth, WIDTHS[0])
+            val most = min(screenWidth, if (wanted > 0) min(wanted, WIDTHS[0]) else WIDTHS[0])
             val widths = listOf(most) + WIDTHS.filter { it < most }
             // The stream has to be a whole part of the screen's rate, or it stutters.
             var first = 1
@@ -318,11 +320,23 @@ data class VideoLimit(val width: Int, val height: Int, val fps: Int) {
                 val even = width / 2 * 2
                 val height = min((even.toLong() * screenHeight / screenWidth).toInt() / 2 * 2, MOST_HEIGHT)
                 val fps = hertz / part
-                if (height >= 16 && rate(even, height) >= fps - 1) return VideoLimit(even, height, fps.roundToInt())
+                val able = if (height >= 16) rate(even, height) else 0.0
+                if (able >= fps - 1 || wanted > 0 && able > 0) return VideoLimit(even, height, fps.roundToInt())
             }
             return null
         }
     }
+}
+
+/**
+ * The frames a second to expect of a decoder in the chip. [declared] comes from numbers that the maker wrote down, and [measured] from
+ * trying it, if the maker did. On Android 6 only few did, and the written numbers are often far below what the chip does, so
+ * there twice as much is expected. A guess: if it is wrong, the user can choose a smaller video.
+ */
+fun expectedRate(declared: Double, measured: Double?, sdk: Int) = when {
+    measured != null -> maxOf(declared, measured)
+    sdk <= 23 -> declared * 2
+    else -> declared
 }
 
 /** Whether a decoder is part of the chip, from its name. Android tells only from version 10 on. */
