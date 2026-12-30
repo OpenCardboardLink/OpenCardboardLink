@@ -1,0 +1,5 @@
+add_library(ocl_ipc STATIC src/ipc.cpp)
+target_include_directories(ocl_ipc PUBLIC include)
+target_link_libraries(ocl_ipc PUBLIC ocl_common)
+ocl_target(ocl_ipc)
+ocl_test(ipc_test SOURCES tests/ipc_test.cpp LIBS ocl_ipc Threads::Threads)

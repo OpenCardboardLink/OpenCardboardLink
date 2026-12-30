@@ -1,0 +1,2 @@
+No files are copied from here. src/direct_mode.cpp and src/vulkan.cpp follow the way ASVR's Linux driver (driver_asvr/linux,
+MIT, see LICENSE) gets swap textures from SteamVR's resource manager and imports them into Vulkan.
