@@ -206,12 +206,16 @@ was seen on a Galaxy Note 4 (2026-12-30); games were not shown yet.
 
 - Controllers connected to the phone are your hands in VR: a gamepad is both, a Joy-Con is one. Only rotation is tracked. Joy-Cons
   connected to the PC instead can also [move the hands](../linux/README.md) with buttons.
-- **Menu:** press PS, Home or your own Home button, or hold a Menu or Select (Create, Minus) button for 1.5 seconds. It has Continue, Recenter, Bitrate, Video and Leave.
+- **Menu:** press PS, Home or your own Home button, or hold a Menu or Select (Create, Minus) button for 1.5 seconds. It has Continue, Recenter, Bitrate, Video, Wi-Fi and Leave.
 - **Looking down** shows the bar, for a screen tap or gaze select. Controllers stay with the game.
 - **Bitrate** is the highest one. Auto leaves it to the PC, about 40 Mbit/s for the largest picture, and returns with the next connection.
 - **Video** is the width of the picture for both eyes together: 1280, 1920 or 2560. Auto goes by what Android says about the decoder, which is
   often too little on old phones; on Android 6 the app expects twice as much. Take a smaller one if the picture stutters. The page shows the
   size in use. What the decoder says is in the log: `adb logcat -s PcVideo`.
+- **Wi-Fi:** connect the cable once and choose **Set up Wi-Fi** in the menu. Then pull the cable: the phone finds the PC in the same network by itself, also
+  later. It asks for 1280 pixels in width and half the frames (30 a second on a 60 Hz screen), and Video changes the width. The head still
+  moves the picture at the screen's rate. **Wi-Fi: on** turns it off, which goes back to the cable. A cable plugged in meanwhile only charges.
+  Use 5 GHz if the PC and phone can. The connection is encrypted, and each side only accepts the other. Not run on a phone yet.
 - If you connect a PC while you do something else in VR, you only get a message, and the button reads "PC ready".
 - There is no sound from the PC and no rumble.
 - Debug builds also listen on 127.0.0.1:5000 once PC VR was opened, for development: `adb forward tcp:5000 tcp:5000`, then

@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Says "Offline" below the clock while the browser is open. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Keeps Wi-Fi from sleeping while a PC sends its picture over it. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Saves browser downloads in the shared Download folder. Without it they go to the app's own folder. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
     <!-- For choosing a background image and audio file. -->

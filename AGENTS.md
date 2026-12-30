@@ -43,7 +43,7 @@ in `linux/` ([guide](linux/README.md)). They talk through OCL Protocol ([docs/PR
   (`BootReceiver.kt`), off by default.
 - Battery, heat and connection status below the clock, with warnings (`Status.kt`). Lower eye image resolution when hot
   or slow, only with lens correction.
-- PC VR (`Pc*.kt`, `Ocl.kt`): USB accessory, OCL Protocol, video, head and controllers, page.
+- PC VR (`Pc*.kt`, `Ocl.kt`): USB accessory or, once set up over the cable, Wi-Fi with TLS (`PcWifi.kt`, not run on a device), OCL Protocol, video, head and controllers, page.
 - Ad blocker in the browser (`AdBlock.kt`), and a virtual cinema for full-screen web video (`Theatre.kt`).
 - A GitHub workflow runs the unit tests on pull requests.
 
@@ -53,7 +53,7 @@ in `linux/` ([guide](linux/README.md)). They talk through OCL Protocol ([docs/PR
 (Android 6.0.1), before the current menus. The current menus, app windows, VR apps, popups and notifications, setup, file picker, gaze, browser,
 environment, sound, lens correction, viewer profiles, head tracking prediction, reopening
 windows, battery and heat warnings, ad blocker, theatre, built-in surroundings, browser tabs, quick settings, window sizes and layouts, photos and videos, PC VR, and start with phone have not been run on any device. The Joy-Con player lights work on that phone (2026-12-30), and so do its buttons and motion since the fix for slow connections (`JoyConPairing.kt`, `JoyConRadio.kt`). Applying that fix by itself on a Note 4 has not been tried. The phone's PC connection code
-was run against the real Linux client over TCP on one computer. SteamVR's own picture
+was run against the real Linux client over TCP on one computer, and so was Wi-Fi with pairing and TLS. SteamVR's own picture
 reached the Note 4 on 2026-12-30, at 1280x720; a game (The Lab) stayed on "Waiting".
 
 **Build and test**, from `android/`:
@@ -69,7 +69,7 @@ reached the Note 4 on 2026-12-30, at 1280x720; a game (The Lab) stayed on "Waiti
 - targetSdk stays 23 (requested by the maintainer). Android 15+ refuses ordinary installation of such apps.
 - Gaze navigation is unimportant (maintainer's call). The existing gaze selection is not a requirement for new features.
 - Menus are drawn with Canvas into textures; Android views are used only inside the browser.
-- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Setup.kt`, `Files.kt`, `Lens.kt`, `Viewer.kt`, `Bookmarks.kt`, `Library.kt`, `Session.kt`, `Status.kt`, `AdBlock.kt`, `Theatre.kt`, `Motion.kt`, `Hands.kt`, `JoyConModel.kt`, `JoyConPairing.kt`, `Json.kt`, `HomeFiles.kt`, `Gltf.kt`, `Ktx.kt`, `Teleport.kt`, `Scenes.kt`, `Tabs.kt`, `Quick.kt`, `Layouts.kt`, `Media.kt`, `Projection.kt`, `Ocl.kt`, `PcTypes.kt`, `PcStream.kt`, `PcLink.kt`, `PcSession.kt`, `PcInput.kt`, `PcPage.kt`, `PcFrames.kt`,
+- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Setup.kt`, `Files.kt`, `Lens.kt`, `Viewer.kt`, `Bookmarks.kt`, `Library.kt`, `Session.kt`, `Status.kt`, `AdBlock.kt`, `Theatre.kt`, `Motion.kt`, `Hands.kt`, `JoyConModel.kt`, `JoyConPairing.kt`, `Json.kt`, `HomeFiles.kt`, `Gltf.kt`, `Ktx.kt`, `Teleport.kt`, `Scenes.kt`, `Tabs.kt`, `Quick.kt`, `Layouts.kt`, `Media.kt`, `Projection.kt`, `Ocl.kt`, `PcTypes.kt`, `PcStream.kt`, `PcLink.kt`, `PcSession.kt`, `PcInput.kt`, `PcPage.kt`, `PcPairing.kt`, `PcFrames.kt`,
   `Workspace.kt`, `Keyboard.kt`, `Tasks.kt`, `Pointer.kt`, `Tracking.kt`, `DualSense.kt`, `Controls.kt`, `DownloadInfo.kt`, `VrApps.kt`, `Alerts.kt`) with tests.
 - Bundled assets `bg.jpg` and `bg.mp3` are CC0. `adblock.txt` is MIT (Anudeep ND). Only add assets that may be redistributed.
 

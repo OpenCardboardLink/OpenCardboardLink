@@ -324,6 +324,15 @@ class PcFramesTest {
         assertNull(VideoLimit.of(0, 0, 60f) { _, _ -> 60.0 })
     }
 
+    @Test fun everySecondPictureOverWifi() {
+        val view = EyeView(1f, 1f, 1f, 1f)
+        fun fps(hertz: Int, fps: Int) = PhoneInfo(2560, 1440, hertz * 1000, true, false, 1280, 720, fps, 0.063f, view, view, "").halfRate().videoFps
+        assertEquals(30, fps(60, 60))
+        assertEquals(30, fps(60, 30)) // a slow decoder is at half already
+        assertEquals(45, fps(90, 90))
+        assertEquals(30, fps(120, 60))
+    }
+
     @Test fun oldPhonesTellTooLittle() {
         val declared = 244800.0 // full HD at 30, on a chip that does more
         fun of(sdk: Int, wanted: Int = 0) = VideoLimit.of(2560, 1440, 60f, wanted) { w, h ->

@@ -313,5 +313,9 @@ class PcVideo(private val reports: PcReports, private val problem: (String) -> U
             return PhoneInfo(width, height, (refresh * 1000).toInt(), h264 != null, h265 != null, most.width, most.height, most.fps,
                 eyeDistance.coerceIn(0.03f, 0.1f), left, right, Build.MODEL ?: "")
         }
+
+        /** The same over Wi-Fi: at most [WIFI_WIDTH] unless the user chose a size, and every second picture. */
+        fun wifiInfo(width: Int, height: Int, refresh: Float, wanted: Int, eyeDistance: Float, left: EyeView, right: EyeView) =
+            phoneInfo(width, height, refresh, if (wanted > 0) wanted else WIFI_WIDTH, eyeDistance, left, right)?.halfRate()
     }
 }

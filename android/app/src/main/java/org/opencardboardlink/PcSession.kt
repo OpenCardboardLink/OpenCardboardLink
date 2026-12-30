@@ -15,6 +15,7 @@ class PcSession(private val picture: PcPicture, private val status: PcStatus, pr
     @Volatile private var link: PcLink? = null
     private var next: PcStream? = null // until the connection before has ended
     private var info: PhoneInfo? = null
+    private var airInfo: PhoneInfo? = null
     private var ended: (() -> Unit)? = null // once closed: what to do when nothing calls the picture any more
 
     val hands = PcHands(clock) { link?.hand(it) }
@@ -39,7 +40,26 @@ class PcSession(private val picture: PcPicture, private val status: PcStatus, pr
     private var toldYaw = Float.NaN
 
     /** What this phone can show. Needed before the first [open]. */
-    fun phone(info: PhoneInfo) { this.info = info; link?.phone(info) }
+    fun phone(info: PhoneInfo, overWifi: PhoneInfo = info) {
+        this.info = info
+        airInfo = overWifi
+        link?.phone(if (wireless) overWifi else info)
+    }
+
+    /** Whether the connection that there is goes over Wi-Fi. */
+    var wireless = false
+        private set
+    /** The PC's answer to [askWifi]. */
+    var offered: (WifiOffer) -> Unit = {}
+    /** A session over Wi-Fi was ended by the PC, or never began. */
+    var refused: (PcEnd) -> Unit = {}
+
+    /** Asks the PC on the cable for what is needed without it. False without a session over a cable. */
+    fun askWifi(): Boolean {
+        if (wireless || status.pc == null) return false
+        link?.askWifi() ?: return false
+        return true
+    }
 
     /** The view is recentered, so everything that points does so ahead. The PC is told by [track]. */
     fun recenter() = hands.recenter()
@@ -70,9 +90,10 @@ class PcSession(private val picture: PcPicture, private val status: PcStatus, pr
      * so this waits for its end.
      */
     fun open(stream: PcStream) {
-        val phone = info
+        val phone = if (stream.login != null) airInfo else info
         if (ended != null || phone == null) return stream.close()
         if (link != null) { next?.close(); next = stream; return }
+        wireless = stream.login != null
         lateinit var mine: PcLink
         mine = PcLink(stream, phone, mode, picture, object : PcEvents {
             override fun connected(pc: String) {
@@ -82,7 +103,11 @@ class PcSession(private val picture: PcPicture, private val status: PcStatus, pr
             override fun otherVersion(pc: String) = tell { status.refusedVersion() }
             override fun status(state: Int, text: String) = tell { status.told(state, text) }
             override fun haptic(haptic: PcHaptic) {} // the app cannot make a controller rumble yet
-            override fun ended(why: PcEnd) = tell { status.ended() }
+            override fun offer(offer: WifiOffer) = tell { offered(offer) }
+            override fun ended(why: PcEnd) = tell {
+                status.ended()
+                if (stream.login != null && (why == PcEnd.REPLACED || why == PcEnd.UNPAIRED)) refused(why)
+            }
             override fun closed() = post {
                 link = null
                 val done = ended

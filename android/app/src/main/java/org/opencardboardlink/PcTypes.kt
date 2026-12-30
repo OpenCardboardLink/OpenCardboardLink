@@ -14,7 +14,13 @@ data class PhoneInfo(
     val width: Int, val height: Int, val milliHertz: Int, val h264: Boolean, val h265: Boolean,
     val videoWidth: Int, val videoHeight: Int, val videoFps: Int,
     val eyeDistance: Float, val left: EyeView, val right: EyeView, val model: String,
-)
+) {
+    /** With half the pictures, unless there are few already because the decoder is slow. */
+    fun halfRate() = if (videoFps > 45) copy(videoFps = videoFps / 2) else this
+}
+
+/** The width of the video over Wi-Fi unless the user chooses another: half of the largest over a cable. */
+const val WIFI_WIDTH = 1280
 
 /** What the PC made of [PhoneInfo], for one eye. The picture is drawn with these views. */
 data class HmdConfig(val width: Int, val height: Int, val milliHertz: Int, val eyeDistance: Float, val left: EyeView, val right: EyeView)

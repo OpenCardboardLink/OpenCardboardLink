@@ -14,6 +14,10 @@ enum class PcEnd {
     SILENT,
     /** The PC said goodbye. */
     PC_LEFT,
+    /** The PC goes on with another phone or connection. */
+    REPLACED,
+    /** Over Wi-Fi: the PC does not know this phone any more. Can come without a session. */
+    UNPAIRED,
     /** The PC started again. The next session has begun. */
     RESTARTED,
     /** One side sent something that the other does not understand. */
@@ -28,6 +32,8 @@ interface PcEvents {
     /** 0 SteamVR is not running, 1 waiting for its picture, 2 streaming, 3 problem; and a text for the user. */
     fun status(state: Int, text: String)
     fun haptic(haptic: PcHaptic)
+    /** The answer to [PcLink.askWifi]. */
+    fun offer(offer: WifiOffer) {}
     fun ended(why: PcEnd)
     /** Comes once, as the last call: the stream is closed. */
     fun closed()
@@ -38,7 +44,7 @@ class PcTiming(val silence: Int = 3000, val ping: Int = 1000, val hands: Int = 1
 
 /**
  * The phone's side of OCL Protocol over one [stream]. It waits for the PC's HELLO, and waits again after a session ended,
- * until the stream ends or [close] is called.
+ * until the stream ends or [close] is called. Over Wi-Fi it says who it is first, and ends with the session.
  *
  * Threads: "pc-read" reads the stream, notices silence and makes all calls to [picture] and [events]. "pc-write" alone
  * writes. All other functions may be called from any thread and never wait for the connection: they only note what is to be
@@ -65,6 +71,8 @@ class PcLink(
     private var ack = -1 // the status of a HELLO_ACK to send
     private var ackSession = 0
     private var infoDue = false
+    private var login = stream.login // until it is sent
+    private var wifiDue = false
     private var modeDue = false
     private val pongs = LongRing(2, 8)
     private var pingAt = 0L
@@ -90,6 +98,7 @@ class PcLink(
     private val piece = VideoPiece()
     private val frames = FrameBuilder()
     private var session = 0
+    private var served = false // there was a session
     private var greeted = false
     private var heardAt = 0L
     private var skippedBefore = 0L
@@ -120,6 +129,9 @@ class PcLink(
     fun phone(info: PhoneInfo) = change { if (this.info != info) { this.info = info; infoDue = true } }
 
     fun mode(mode: PcMode) = change { if (this.mode != mode) { this.mode = mode; modeDue = true } }
+
+    /** Asks the PC on the cable for what is needed without it. A PC client from before Wi-Fi does not answer. */
+    fun askWifi() = change { wifiDue = true }
 
     /** The highest bitrate, in kbit/s. */
     fun bitrate(kbps: Int) = configure(Ocl.BITRATE, kbps.toFloat())
@@ -179,10 +191,12 @@ class PcLink(
     /** Puts all that is due into [out]. True if that was the end. */
     private fun fill(now: Long): Boolean {
         if (goodbye >= 0) { out.disconnect(goodbye, now); goodbye = -1 }
+        login?.let { out.wifiLogin(it, now); login = null }
         if (ack >= 0) { out.helloAck(ack, ackSession, now); ack = -1 }
         if (!connected) return leaving >= 0
         if (infoDue) { out.deviceInfo(info, now); infoDue = false }
         if (modeDue) { out.modeChange(mode.ordinal, now); modeDue = false }
+        if (wifiDue) { out.wifiRequest(now); wifiDue = false }
         while (pongs.count > 0) { out.pong(pongs.get(0), pongs.get(1), now); pongs.remove() }
         if (headDue) { out.headPose(headTime, headRotation, headSpin, headTracked, now); headDue = false }
         for (i in 0..1) {
@@ -219,6 +233,7 @@ class PcLink(
 
     private fun read() {
         val poll = min(200, max(1, timing.silence / 4))
+        val since = clock()
         while (true) {
             val count = stream.read(input.bytes, input.room(), poll)
             if (count < 0) break
@@ -235,6 +250,7 @@ class PcLink(
                 if (stream.whole) input.dropRest()
                 if (greeted && input.skipped != skippedBefore) fail()
             } else if (greeted && now - heardAt > timing.silence * MILLI) end(PcEnd.SILENT)
+            if (stream.login != null && !greeted && (served || now - since > 2 * timing.silence * MILLI)) close()
             // The writing thread closes the stream, unless the PC takes nothing.
             if (synchronized(lock) { leaving >= 0 && now - leavingAt > timing.flush * MILLI }) break
         }
@@ -246,6 +262,11 @@ class PcLink(
 
     private fun handle(now: Long) {
         if (input.type == Ocl.HELLO) return hello(now)
+        if (!greeted && stream.login != null && input.type == Ocl.DISCONNECT) {
+            served = true // no session will come
+            if (input.disconnect() == Ocl.UNPAIRED) events.ended(PcEnd.UNPAIRED)
+            return
+        }
         if (!greeted) return // left over from an earlier session
         if (input.version != Ocl.VERSION) return fail()
         when (input.type) {
@@ -256,7 +277,10 @@ class PcLink(
             Ocl.PONG -> if (input.pong(times)) measure(now) else fail()
             Ocl.HMD_CONFIG -> picture.hmd(input.hmdConfig() ?: return fail())
             Ocl.APP_STATUS -> input.appStatus()?.let { events.status(it.first, it.second) } ?: fail()
-            Ocl.DISCONNECT -> end(PcEnd.PC_LEFT)
+            Ocl.WIFI_OFFER -> events.offer(input.wifiOffer() ?: return fail())
+            Ocl.DISCONNECT -> end(when (input.disconnect()) {
+                Ocl.REPLACED -> PcEnd.REPLACED; Ocl.UNPAIRED -> PcEnd.UNPAIRED; else -> PcEnd.PC_LEFT
+            })
             Ocl.CONTROLLER_HAPTIC -> events.haptic(input.haptic() ?: return fail())
             Ocl.VIDEO_CONFIG -> {
                 val config = input.videoConfig() ?: return fail()
@@ -291,6 +315,7 @@ class PcLink(
         if (!fits) return events.otherVersion(hello.name)
         session = hello.session
         greeted = true
+        served = true
         skippedBefore = input.skipped
         streaming = false
         tripCount = 0
@@ -353,6 +378,7 @@ class PcLink(
             handDue.fill(false)
             configDue.fill(false)
             requestDue = false
+            wifiDue = false
             pongs.clear()
             stats.clear()
         }
