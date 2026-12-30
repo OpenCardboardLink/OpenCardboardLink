@@ -1,0 +1,154 @@
+#include "decisions.h"
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+namespace ocl::server {
+
+VideoPlan plan_video(const protocol::DeviceInfo& phone) {
+    const uint32_t panel_width = phone.panel_width, panel_height = phone.panel_height;
+    uint32_t width = std::min<uint32_t>({panel_width, phone.max_video_width, protocol::kMaxVideoWidth});
+    uint32_t height = std::min<uint32_t>({panel_height, phone.max_video_height, protocol::kMaxVideoHeight});
+    // Shrink the side that is too large for the panel's shape.
+    if (uint64_t{width} * panel_height > uint64_t{height} * panel_width) {
+        width = height * panel_width / panel_height;
+    } else {
+        height = width * panel_height / panel_width;
+    }
+    VideoPlan plan;
+    plan.eye_width = static_cast<uint16_t>(std::max(width / 2 / 16 * 16, 16u));
+    plan.eye_height = static_cast<uint16_t>(std::max(height / 2 * 2, 16u));
+    plan.refresh_mhz = std::min(phone.refresh_mhz, phone.max_video_fps * 1000u);
+    plan.fps = static_cast<uint16_t>((plan.refresh_mhz + 500) / 1000);
+    return plan;
+}
+
+uint32_t default_bitrate_kbps(uint32_t width, uint32_t height, uint32_t fps, VideoCodec codec) {
+    const double share = double(width) * height * fps / (2560.0 * 1440.0 * 60.0);
+    const double kbps = 40000 * share * (codec == VideoCodec::H265 ? 0.7 : 1.0);
+    return static_cast<uint32_t>(std::clamp(kbps, 2000.0, 80000.0));
+}
+
+void ClockSync::add(uint64_t pc_sent, uint64_t phone_received, uint64_t phone_sent, uint64_t pc_received) {
+    if (pc_sent > pc_received || phone_received > phone_sent) return;
+    const uint64_t total = pc_received - pc_sent, inside = phone_sent - phone_received;
+    if (inside > total || total > 3000 * kMs) return;
+    const uint64_t round_trip = total - inside;
+    samples_.push_back({phone_received - pc_sent - round_trip / 2, round_trip});
+    if (samples_.size() > 16) samples_.pop_front();
+    best_ = *std::min_element(samples_.begin(), samples_.end(),
+                              [](const Sample& a, const Sample& b) { return a.round_trip < b.round_trip; });
+}
+
+uint64_t ClockSync::to_pc_unchecked(uint64_t phone_ns) const { return best_ ? phone_ns - best_->offset : 0; }
+
+uint64_t ClockSync::to_pc(uint64_t phone_ns, uint64_t now) const {
+    if (!best_) return now;
+    const uint64_t time = to_pc_unchecked(phone_ns);
+    return time > now || now - time > 100 * kMs ? now : time;
+}
+
+bool FrameGate::open(uint64_t now) {
+    if (!unanswered_.empty() && now - unanswered_.front().sent_at > kAnswerTimeout) {
+        unanswered_.clear();
+        keyframe_ = true;
+    }
+    return !busy_ && unanswered_.size() < kMaxUnanswered;
+}
+
+void FrameGate::sent(uint32_t frame, uint64_t render_time, uint64_t now) {
+    busy_ = false;
+    unanswered_.push_back({frame, render_time, now});
+}
+
+std::optional<uint64_t> FrameGate::answered(uint32_t frame) {
+    std::optional<uint64_t> render_time;
+    while (!unanswered_.empty() && static_cast<int32_t>(frame - unanswered_.front().frame) >= 0) {
+        if (unanswered_.front().frame == frame) render_time = unanswered_.front().render_time;
+        unanswered_.pop_front();
+    }
+    return render_time;
+}
+
+bool FrameGate::take_keyframe() { return std::exchange(keyframe_, false); }
+
+uint32_t BitrateController::lowest() const { return std::min(max_, std::max(max_ / 8, 2000u)); }
+
+void BitrateController::set_max(uint32_t kbps) {
+    if (kbps == max_) return;
+    max_ = kbps;
+    wanted_ = kbps;
+}
+
+void BitrateController::frame_sent(uint64_t send_ns, uint64_t frame_ns) {
+    const double load = double(send_ns) / double(std::max<uint64_t>(frame_ns, 1));
+    ++sent_;
+    load_ += load;
+    if (load > 0.6) ++slow_;
+}
+
+void BitrateController::phone_dropped(uint32_t total) {
+    if (dropped_total_ && total > *dropped_total_) dropped_ += std::min(total - *dropped_total_, 1000u);
+    dropped_total_ = total;
+}
+
+void BitrateController::started(uint64_t now, uint32_t kbps) {
+    current_ = wanted_ = kbps;
+    changed_at_ = clean_since_ = now;
+    start_window(now);
+}
+
+void BitrateController::start_window(uint64_t now) {
+    window_start_ = now;
+    sent_ = slow_ = skipped_ = dropped_ = 0;
+    load_ = 0;
+}
+
+void BitrateController::end_window(uint64_t now) {
+    const uint32_t total = sent_ + skipped_;
+    // A single slow frame or keyframe says nothing about the link.
+    const bool behind = (slow_ + skipped_) * 5 >= total && slow_ + skipped_ >= 5;
+    const bool dropping = dropped_ >= 2 && dropped_ * 20 >= total;
+    if (behind || dropping) {
+        const double load = sent_ > 0 ? load_ / sent_ : 0;
+        const double factor = load > 0.6 ? std::clamp(0.45 / load, 0.5, 0.8) : 0.75;
+        wanted_ = std::max(lowest(), static_cast<uint32_t>(current_ * factor));
+        clean_since_ = now;
+        // The last raise was too much: wait longer before the next one.
+        if (raised_at_ != 0 && now - raised_at_ < 15'000 * kMs) raise_wait_ = std::min(raise_wait_ * 2, 120'000 * kMs);
+        raised_at_ = 0;
+    } else if (now - clean_since_ >= raise_wait_ && current_ < max_) {
+        const auto next = static_cast<uint32_t>(std::min(current_ * 1.25, 1e9));
+        wanted_ = next >= max_ - max_ / 10 ? max_ : next;
+        raised_at_ = now;
+        clean_since_ = now;
+    }
+    start_window(now);
+}
+
+bool BitrateController::change_due(uint64_t now) {
+    if (current_ == 0) return false;
+    if (now - changed_at_ < 3000 * kMs) {
+        if (now - window_start_ >= 1000 * kMs) start_window(now);  // too early to act on it
+        return false;
+    }
+    if (wanted_ == current_ && now - window_start_ >= 1000 * kMs && sent_ + skipped_ >= 10) end_window(now);
+    const uint32_t step = wanted_ > current_ ? wanted_ - current_ : current_ - wanted_;
+    if (uint64_t{step} * 10 < current_) wanted_ = current_;
+    return wanted_ != current_;
+}
+
+protocol::AppStatus app_status(const AppInputs& in) {
+    using protocol::AppState;
+    if (in.encoder_problem) return {AppState::Problem, "The PC cannot encode video. See its messages."};
+    if (!in.driver && !in.test_pattern) return {AppState::NoSteamVr, "Start SteamVR on the PC"};
+    if (in.wrong_size) return {AppState::Problem, "Restart SteamVR on the PC"};
+    if (!in.wants_video) return {AppState::Waiting, "The PC is ready"};
+    if (!in.video_flows)
+        return {AppState::Waiting,
+                in.test_pattern ? "Starting the test pattern" : "Waiting for a picture from SteamVR"};
+    return {AppState::Streaming, in.test_pattern ? "Test pattern" : ""};
+}
+
+}  // namespace ocl::server

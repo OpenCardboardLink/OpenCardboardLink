@@ -148,7 +148,10 @@ class MediaLibrary(private val context: Context) {
     }
 
     private fun decode(item: MediaItem, sample: Int): Bitmap {
-        val image = read(item, BitmapFactory.Options().apply { inSampleSize = sample }) ?: throw IOException("the image is damaged")
+        val read = read(item, BitmapFactory.Options().apply { inSampleSize = sample }) ?: throw IOException("the image is damaged")
+        // Some GIFs come with a palette, which OpenGL may not take.
+        val image = if (read.config == Bitmap.Config.ARGB_8888) read
+            else (read.copy(Bitmap.Config.ARGB_8888, false) ?: throw IOException("the image is damaged")).also { read.recycle() }
         if (item.rotation % 360 == 0) return image
         val turned = Bitmap.createBitmap(image, 0, 0, image.width, image.height,
             Matrix().apply { setRotate(item.rotation.toFloat()) }, true)

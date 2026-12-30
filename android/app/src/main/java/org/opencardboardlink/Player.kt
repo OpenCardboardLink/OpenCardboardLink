@@ -140,9 +140,16 @@ class VideoPlayer(private val context: Context, private val changed: () -> Unit,
         }
         if (state != PlayState.PAUSED && state != PlayState.ENDED) return
         if (interrupted) focused = false // ask again: the other sound may still be there
-        if (!takeSound()) { state = PlayState.PAUSED; message("Another app is using the sound"); return changed() }
+        if (!takeSound()) {
+            interrupted = false // so that nothing promises to go on by itself
+            state = PlayState.PAUSED
+            if (position == 0L) seek(0) // or it would stay black
+            message("Another app is using the sound")
+            return changed()
+        }
         interrupted = false
-        try { it.start() } catch (e: IllegalStateException) { return fail("the phone's player stopped") }
+        try { it.setVolume(1f, 1f); it.start() } // it may have been paused while it was turned down
+        catch (e: IllegalStateException) { return fail("the phone's player stopped") }
         state = PlayState.PLAYING // from the start if it had ended
         changed()
     }

@@ -1,0 +1,4 @@
+<!-- What the PC client calls itself over USB, see docs/PROTOCOL.md. Without the version: the app and the PC agree on that themselves. -->
+<resources>
+    <usb-accessory manufacturer="OpenCardboardLink" model="OpenCardboardLink PC" />
+</resources>

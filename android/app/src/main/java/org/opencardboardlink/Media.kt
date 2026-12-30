@@ -302,11 +302,12 @@ internal fun parsePano(xmp: String): PanoArea? {
  */
 fun photoSample(width: Int, height: Int, format: ViewFormat, maxPixels: Int): Int {
     val flat = format.around == Around.FLAT
-    val across = if (!flat) 8192 else if (format.stereo == Stereo.SIDE) 4096 else 2048
-    val down = if (!flat) 8192 else if (format.stereo == Stereo.STACKED) 4096 else 2048
+    val across = if (!flat) 8192 else if (format.stereo == Stereo.SIDE) 8192 else 4096
+    val down = if (!flat) 8192 else if (format.stereo == Stereo.STACKED) 8192 else 4096
+    val most = if (flat && format.stereo == Stereo.MONO) minOf(maxPixels, 8_000_000) else maxPixels
     var sample = 1
     // Decoders round up, and a little too large is fine.
-    while (width / sample > across || height / sample > down || width.toLong() * height / sample / sample > maxPixels) sample *= 2
+    while (width / sample > across || height / sample > down || width.toLong() * height / sample / sample > most) sample *= 2
     return sample
 }
 
@@ -396,7 +397,9 @@ class SeekAim {
     }
 
     fun by(delta: Long, position: Long, duration: Long, now: Long): Boolean {
-        val from = if (wanted >= 0 && (busy(now) || now - pressed < TOGETHER)) wanted else position
+        // Before Android 8 it lands on a key frame before the target. Counting from there might never get past that frame.
+        val behind = delta > 0 && position < wanted
+        val from = if (wanted >= 0 && (busy(now) || now - pressed < TOGETHER || behind)) wanted else position
         return to(from + delta, duration, now)
     }
 
