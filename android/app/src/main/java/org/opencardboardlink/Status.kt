@@ -123,7 +123,7 @@ internal class Presence(private val patience: Long) {
  */
 class PhoneStatus {
     /** What a message is about, the most urgent first. A newer message replaces an unseen one about the same. */
-    enum class Topic { TRACKING, HEAT, BATTERY, HELPER, CONTROLLER }
+    enum class Topic { TRACKING, HEAT, BATTERY, TIMER, HELPER, CONTROLLER }
 
     private val heatWatch = HeatWatch()
     private val chargeWatch = ChargeWatch()

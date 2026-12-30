@@ -7,8 +7,8 @@ It has two goals of equal weight:
 - **Standalone VR:** the phone runs everything itself and stays in the viewer.
 - **PC VR:** the phone becomes a USB-connected display and head tracker for SteamVR on Linux or Windows.
 
-**Status: early prototype.** The standalone Android client exists. No PC server, SteamVR driver or USB
-streaming has been written yet.
+**Status: early prototype.** The Android client and a [Linux PC client](linux/README.md) exist and can connect over USB. PC VR has not
+been tried on a real phone or with SteamVR. There is no Windows client.
 
 ## What works today
 
@@ -18,11 +18,16 @@ The Android client has:
 - A bottom bar of icon buttons that follows your view, and a paged grid of your installed apps, with search, favorites and recent apps
 - A first-run setup that checks for root and sets up a controller
 - DualSense, Joy-Con, gamepad and screen tap input, plus optional gaze selection (off by default)
-- A web browser with its own on-screen keyboard, bookmarks, downloads, an ad blocker and a virtual theatre for full-screen video
+- A web browser with its own on-screen keyboard, bookmarks, downloads, tabs, an ad blocker and a virtual theatre for full-screen video
 - 2D Android apps in windows side by side, in portrait or landscape (needs a [helper](android/README.md#helper))
 - A keyboard for typing in those windows
 - Android's notifications, dialogs and messages shown in VR instead of over it (turned on by the helper, or by hand)
 - Opening apps made for VR, and returning with PS or Home (needs the helper)
+- Photos and videos from the phone: flat, 3D, 180 and 360, with flat videos in the theatre
+- Quick settings: brightness, volume, music buttons and a timer
+- Saved window layouts, and four built-in surroundings
+- A Joy-Con as a laser pointer (rotation only)
+- PC VR from the [Linux client](linux/README.md) over USB: picture, head rotation and controllers
 - 3DoF head tracking (rotation only, not position) and recentering
 - Lens correction with an adjustable strength, and viewer profiles
 
@@ -31,7 +36,7 @@ The Android client has:
 | Area | Status |
 | --- | --- |
 | Showing an app and tapping it with a DualSense pointer | Tried on a rooted Samsung Galaxy Note 4 (Android 6.0.1), before the current menus |
-| Current menus, app windows and keyboard, VR apps, setup, file picker, gaze, browser, environment, sound, lens correction, viewer profiles and head tracking prediction | Built, **not run on any device** |
+| Everything else: PC VR, current menus, photos and videos, app windows and keyboard, VR apps, setup, file picker, gaze, browser, environment, sound, lens correction, viewer profiles and head tracking prediction | Built, **not run on any device** |
 | R2 drag, Joy-Cons, ADB helper, other devices and Android versions | Not verified |
 
 ## Getting started
@@ -40,12 +45,11 @@ See the [Android client guide](android/README.md) for building, installing and c
 
 ## Planned
 
-In rough order. [ROADMAP.md](ROADMAP.md) has the steps for the Android client:
+In rough order. [ROADMAP.md](ROADMAP.md) has the steps:
 
-1. Linux USB connection (Android Open Accessory) and a versioned protocol, OCL Protocol
-2. SteamVR virtual headset and PC video streaming
-3. Controller motion input, then Windows support
-4. Research: 6DoF, wireless streaming, OpenXR, Quest app compatibility
+1. Trying PC VR on real hardware
+2. Windows support
+3. Research: 6DoF, wireless streaming, OpenXR, Quest app compatibility
 
 ## Limits of an ordinary Android app
 

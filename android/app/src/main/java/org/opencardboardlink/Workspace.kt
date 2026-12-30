@@ -48,7 +48,10 @@ class Placement {
     /** The user dragged this window, so automatic layout leaves it alone. */
     var moved = false
         private set
-    val shape get() = if (landscape) LANDSCAPE_SHAPE else PORTRAIT_SHAPE
+    @Volatile var size = WindowSize.NORMAL
+        private set
+    val shape get() = size.shape(landscape)
+    val arc get() = size.arc(landscape)
     val titleShape get() = if (landscape) LANDSCAPE_TITLE_SHAPE else TITLE_SHAPE
     val titleY get() = y + (shape.height + TITLE_SHAPE.height) / 2 + TITLE_GAP
 
@@ -64,7 +67,7 @@ class Placement {
     }
 
     /** Hands the window back to the automatic layout. */
-    fun reset() { glide = null; y = CENTER_Y; moved = false }
+    fun reset() { glide = null; y = if (size == WindowSize.LARGE) clampY(CENTER_Y) else CENTER_Y; moved = false }
 
     /** Starts at another position and glides from there to the current one. */
     fun glideFrom(oldYaw: Float, oldY: Float) {
@@ -86,6 +89,8 @@ class Placement {
     private fun finishGlide() { update(Float.MAX_VALUE) }
 
     fun rotate(toLandscape: Boolean) { finishGlide(); landscape = toLandscape; y = clampY(y) }
+
+    fun resize(to: WindowSize) { finishGlide(); size = to; if (moved) y = clampY(y) else reset() }
 
     /** Position on the window's screen as fractions from the top left, or null. */
     fun hit(atYaw: Float, atY: Float) = hit(shape, y, atYaw, atY)
@@ -111,16 +116,16 @@ class Placement {
  */
 fun arrange(all: List<Placement>, added: Placement? = null, around: Float = 0f, center: Float = 0f) {
     if (all.none { it.moved }) {
-        var left = center - (all.sumOf { it.shape.arc.toDouble() }.toFloat() + GAP * (all.size - 1)) / 2
+        var left = center - (all.sumOf { it.arc.toDouble() }.toFloat() + GAP * (all.size - 1)) / 2
         for (window in all) {
-            window.place(left + window.shape.arc / 2)
-            left += window.shape.arc + GAP
+            window.place(left + window.arc / 2)
+            left += window.arc + GAP
         }
         return
     }
     val window = added ?: return
     val others = all.filter { it !== window }
-    fun apart(other: Placement) = (other.shape.arc + window.shape.arc) / 2 + GAP
+    fun apart(other: Placement) = (other.arc + window.arc) / 2 + GAP
     val spots = listOf(around) + others.flatMap { listOf(it.yaw - apart(it), it.yaw + apart(it)) }
     fun free(yaw: Float) = others.all { abs(wrap(yaw - it.yaw)) >= apart(it) - 1e-3f }
     window.place(spots.filter(::free).minByOrNull { abs(wrap(it - around)) } ?: around)

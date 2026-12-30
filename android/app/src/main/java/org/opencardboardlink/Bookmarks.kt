@@ -133,7 +133,7 @@ class Pages {
         if (!allow) { withAds.removeAll { adsAllowed(host, listOf(it)) }; return true }
         if (adsAllowed(host, withAds)) return true
         if (host.isEmpty() || withAds.size >= MAX_AD_SITES) return false
-        withAds.add(host.removePrefix("www."))
+        withAds.add(host.removePrefix("www.").takeIf { '.' in it } ?: host) // www.com is a site, com is not
         return true
     }
 

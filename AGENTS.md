@@ -13,15 +13,19 @@ Standalone VR is a core product, not a fallback or a temporary demo. PC VR is al
 
 Long-term research areas include additional tracking hardware, OpenXR integration, wireless PC streaming, and experimental compatibility with selected Meta Quest applications. These are not reasons to delay the core standalone or PC experiences.
 
-## Current state (2026-12-28)
+## Current state (2026-12-30)
 
 The sections below describe direction and rules. This one describes what exists. Update it when that changes.
 
-**Built:** only the Android client in `android/` (one Gradle module, `app`, version 0.1.0).
+**Built:** the Android client in `android/` (one Gradle module, `app`, version 0.1.0), and the Linux PC client with its SteamVR driver
+in `linux/` ([guide](linux/README.md)). They talk through OCL Protocol ([docs/PROTOCOL.md](docs/PROTOCOL.md)).
 - Kotlin and OpenGL ES 2.0, with no libraries beyond the Kotlin standard library. minSdk 23, targetSdk 23, compileSdk 35.
 - Stereo VR home with a 360 environment and ambient sound, curved menus, icon bar that follows the view, app grid with search, favorites and recent apps, optional gaze selection (off by default).
+- Four built-in surroundings drawn by the app (`Scenes.kt`), chosen in Settings > Background.
 - User-chosen background: JPG image and MP3 sound, picked from storage inside VR.
-- WebView browser with bookmarks, history, full-screen video and downloads on a private virtual display.
+- Quick settings (`Quick.kt`, `Music.kt`): brightness, volume, music, timer. Window sizes and saved window layouts (`Layouts.kt`).
+- Photos and videos of the phone (`Media.kt`, `Player.kt`, `MediaScene.kt`): flat, 3D, 180, 360.
+- WebView browser with tabs (restored after a restart), bookmarks, history, full-screen video and downloads on a private virtual display.
 - 2D apps in up to six draggable windows, each on its own virtual display, controlled through a privileged helper (root, or ADB on Android 8+).
 - VR apps (detected from the manifest, or chosen in Settings) open full screen; the helper returns on PS or Home.
 - VR keyboard for app windows, which sends ASCII key events through the helper.
@@ -37,15 +41,17 @@ The sections below describe direction and rules. This one describes what exists.
   (`BootReceiver.kt`), off by default.
 - Battery, heat and connection status below the clock, with warnings (`Status.kt`). Lower eye image resolution when hot
   or slow, only with lens correction.
+- PC VR (`Pc*.kt`, `Ocl.kt`): USB accessory, OCL Protocol, video, head and controllers, page.
 - Ad blocker in the browser (`AdBlock.kt`), and a virtual cinema for full-screen web video (`Theatre.kt`).
 - A GitHub workflow runs the unit tests on pull requests.
 
-**Not built:** PC server, SteamVR driver, USB transport, OCL Protocol.
+**Not built:** Windows client, sound from the PC, rumble.
 
 **Verified on hardware:** only showing an app and pointer taps with a DualSense on a rooted Galaxy Note 4
 (Android 6.0.1), before the current menus. The current menus, app windows, VR apps, popups and notifications, setup, file picker, gaze, browser,
 environment, sound, lens correction, viewer profiles, head tracking prediction, reopening
-windows, battery and heat warnings, ad blocker, theatre, Joy-Con motion, and start with phone have not been run on any device.
+windows, battery and heat warnings, ad blocker, theatre, Joy-Con motion, built-in surroundings, browser tabs, quick settings, window sizes and layouts, photos and videos, PC VR, and start with phone have not been run on any device. The phone's PC connection code
+was run against the real Linux client over TCP on one computer. Nothing has been tried with SteamVR.
 
 **Build and test**, from `android/`:
 
@@ -60,7 +66,7 @@ windows, battery and heat warnings, ad blocker, theatre, Joy-Con motion, and sta
 - targetSdk stays 23 (requested by the maintainer). Android 15+ refuses ordinary installation of such apps.
 - Gaze navigation is unimportant (maintainer's call). The existing gaze selection is not a requirement for new features.
 - Menus are drawn with Canvas into textures; Android views are used only inside the browser.
-- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Setup.kt`, `Files.kt`, `Lens.kt`, `Viewer.kt`, `Bookmarks.kt`, `Library.kt`, `Session.kt`, `Status.kt`, `AdBlock.kt`, `Theatre.kt`, `Motion.kt`,
+- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Setup.kt`, `Files.kt`, `Lens.kt`, `Viewer.kt`, `Bookmarks.kt`, `Library.kt`, `Session.kt`, `Status.kt`, `AdBlock.kt`, `Theatre.kt`, `Motion.kt`, `Scenes.kt`, `Tabs.kt`, `Quick.kt`, `Layouts.kt`, `Media.kt`, `Projection.kt`, `Ocl.kt`, `PcTypes.kt`, `PcStream.kt`, `PcLink.kt`, `PcSession.kt`, `PcInput.kt`, `PcPage.kt`, `PcFrames.kt`,
   `Workspace.kt`, `Keyboard.kt`, `Tasks.kt`, `Pointer.kt`, `Tracking.kt`, `DualSense.kt`, `Controls.kt`, `DownloadInfo.kt`, `VrApps.kt`, `Alerts.kt`) with tests.
 - Bundled assets `bg.jpg` and `bg.mp3` are CC0. `adblock.txt` is MIT (Anudeep ND). Only add assets that may be redistributed.
 
@@ -185,7 +191,7 @@ The initial PC headset target is 3DoF. Games requiring positional tracking will 
 
 ### USB and OCL Protocol
 
-None of this section is implemented yet. The app's localhost helper protocol (see `docs/ARCHITECTURE.md`) is separate from OCL Protocol.
+AOA and OCL Protocol exist for Android and Linux (see `docs/PROTOCOL.md`), not for Windows, and were not tried on hardware. The app's localhost helper protocol (see `docs/ARCHITECTURE.md`) is separate from OCL Protocol.
 
 The preferred initial wired connection is direct USB using Android Open Accessory Protocol (AOA), not USB tethering or a virtual IP network. ADB may be used for development and debugging but must not be a normal runtime requirement.
 

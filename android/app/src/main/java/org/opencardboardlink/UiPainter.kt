@@ -140,11 +140,7 @@ class UiPainter(private val context: Context) {
                     box(canvas, cx + 22, tile.y + 92, 66f, 40f, 20f, ACCENT)
                     write(canvas, "VR", cx + 55, tile.y + 122, 28f, Color.WHITE, Paint.Align.CENTER, bold = true)
                 }
-                if (tile.badge != 0) {
-                    paint.color = PANEL
-                    canvas.drawCircle(cx - 55, tile.y + 34, 26f, paint)
-                    icon(canvas, tile.badge, cx - 55, tile.y + 34, 38f, Color.WHITE)
-                }
+                badge(canvas, tile, cx)
                 write(canvas, tile.label, cx, tile.y + 166f, 26f, Color.WHITE, Paint.Align.CENTER, maxWidth = tile.w - 16)
             }
             Tile.Kind.FILE -> {
@@ -158,6 +154,7 @@ class UiPainter(private val context: Context) {
                     preview.setBounds((cx - w).toInt(), (tile.y + 71 - h).toInt(), (cx + w).toInt(), (tile.y + 71 + h).toInt())
                     preview.draw(canvas)
                 }
+                badge(canvas, tile, cx)
                 write(canvas, tile.label, cx, tile.y + 166f, 26f, Color.WHITE, Paint.Align.CENTER, maxWidth = tile.w - 16)
             }
             Tile.Kind.CARD -> {
@@ -173,8 +170,8 @@ class UiPainter(private val context: Context) {
                 card(canvas, tile, hover)
                 val percent = Math.round(tile.value * 100)
                 write(canvas, tile.label, tile.trackX, tile.y + 54f, 32f, Color.WHITE, Paint.Align.LEFT)
-                write(canvas, if (percent == 0) "Off" else "$percent%", tile.trackX + tile.trackWidth, tile.y + 54f, 32f,
-                    if (percent == 0) MUTED else Color.WHITE, Paint.Align.RIGHT)
+                val value = tile.detail.ifEmpty { if (percent == 0) "Off" else "$percent%" }
+                write(canvas, value, tile.trackX + tile.trackWidth, tile.y + 54f, 32f, if (value == "Off") MUTED else Color.WHITE, Paint.Align.RIGHT)
                 val y = tile.y + tile.h - 42f
                 val knob = tile.trackX + tile.value * tile.trackWidth
                 box(canvas, tile.trackX, y - 6f, tile.trackWidth, 12f, 6f, MUTED)
@@ -205,6 +202,13 @@ class UiPainter(private val context: Context) {
             }
         }
         canvas.restore()
+    }
+
+    private fun badge(canvas: Canvas, tile: Tile, cx: Float) {
+        if (tile.badge == 0) return
+        paint.color = PANEL
+        canvas.drawCircle(cx - 55, tile.y + 34, 26f, paint)
+        icon(canvas, tile.badge, cx - 55, tile.y + 34, 38f, Color.WHITE)
     }
 
     private fun card(canvas: Canvas, tile: Tile, hover: Boolean) {

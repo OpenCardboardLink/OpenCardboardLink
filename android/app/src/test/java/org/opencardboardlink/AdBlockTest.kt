@@ -83,4 +83,20 @@ class AdBlockTest {
             "www.paypal.com", "js.stripe.com", "www.apple.com", "login.microsoftonline.com", "www.bbc.co.uk", "client.perimeterx.net"))
             assertEquals(host, 0L, list.rule(host))
     }
+
+    @Test fun `asks once for a chain of ad links`() {
+        val ads = blocker("ads.com", "track.net")
+        ads.open("https://news.org/")
+        assertTrue(ads.isAdLink("https://ads.com/go"))
+        ads.open("https://ads.com/go") // the user agreed
+        assertFalse(ads.isAdLink("https://track.net/next"))
+        assertTrue(ads.isAd("https://track.net/pixel.gif"))
+    }
+
+    @Test fun `a listed site keeps its own files just after a redirect`() {
+        val ads = blocker("ads.com", "track.net")
+        ads.open("https://a.org/")
+        assertFalse(ads.isAd("https://x.ads.com/a.css", "https://www.ads.com/"))
+        assertTrue(ads.isAd("https://track.net/a.js", "https://www.ads.com/"))
+    }
 }

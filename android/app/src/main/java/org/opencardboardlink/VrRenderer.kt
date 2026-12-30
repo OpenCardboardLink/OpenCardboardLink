@@ -17,8 +17,6 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.*
 
-private const val APP_SHORT_SIDE = 720
-private const val APP_LONG_SIDE = 1280
 private const val EXTERNAL = 0x8D65 // GL_TEXTURE_EXTERNAL_OES
 private const val EYE = 0.032f // half the distance between the eyes, unless a viewer is chosen
 private const val RETICLE_DISTANCE = 2.3f
@@ -29,21 +27,23 @@ const val BROWSER_HEIGHT = 800
 val WINDOW_SHAPE = Curved(2.5f, 2.56f, 0.12f, 2.56f * WINDOW_HEIGHT / PANEL_WIDTH, WIDE_BEND)
 val DOCK_SHAPE = Curved(2.4f, 2.1f, -0.95f, 2.1f * DOCK_HEIGHT / PANEL_WIDTH)
 
-enum class Screen { NONE, APPS, BROWSER }
+enum class Screen { NONE, APPS, BROWSER, MEDIA, PC }
 
 /** An app window in the scene. [ready] is called on the GL thread with the surface its display draws into. */
 class AppPanel(val ready: (Surface) -> Unit) {
     val placement = Placement()
     @Volatile var title: Bitmap? = null
     // Apps start in portrait: many phone apps do not work in a widescreen window.
-    val width get() = if (placement.landscape) APP_LONG_SIDE else APP_SHORT_SIDE
-    val height get() = if (placement.landscape) APP_SHORT_SIDE else APP_LONG_SIDE
+    val width get() = placement.size.width(placement.landscape)
+    val height get() = placement.size.height(placement.landscape)
     @Volatile internal var frames: SurfaceTexture? = null
     internal var texture = 0 // GL thread only, like the title's
     internal val titleSlot = Slot()
 
-    fun rotate(landscape: Boolean) {
+    /** Its display must be resized to [width] and [height] after this. */
+    fun reshape(landscape: Boolean, size: WindowSize) {
         placement.rotate(landscape)
+        placement.resize(size)
         frames?.setDefaultBufferSize(width, height)
     }
 }
@@ -54,6 +54,10 @@ class VrRenderer(
     private val tracker: Tracker,
     /** Called on the GL thread with the surface the browser's display draws into. */
     private val browserReady: (Surface) -> Unit,
+    /** The photo or video, for [Screen.MEDIA]. */
+    private val media: MediaScene,
+    /** The picture from the PC, for [Screen.PC]. */
+    private val pc: PcScene,
 ) : GLSurfaceView.Renderer {
     /** Nanoseconds from drawing a frame until it is seen, which the head's rotation is predicted for. */
     @Volatile var lead = Tracker.displayLead(60f)
@@ -79,7 +83,7 @@ class VrRenderer(
     /** How far to the right the hand is that a ray comes from to the pointer, in meters, or 0 without a ray. */
     @Volatile var raySide = 0f
     @Volatile var dwell = 0f
-    /** The state of the cinema that the browser is shown in, as [Theatre.time]. 0 is the home environment. */
+    /** The state of the cinema that the browser or a video is shown in, as [Theatre.time]. 0 is the home environment. */
     @Volatile var theatre = 0f
     /** How visible the bottom bar is, 0..1. */
     @Volatile var barAlpha = 1f
@@ -99,6 +103,9 @@ class VrRenderer(
     @Volatile var framePeriod = 1_000_000_000L / 60
     /** App windows, the frontmost last. Replaced, never mutated. */
     @Volatile var panels = listOf<AppPanel>()
+    /** Whether the picture from the PC was in the last frame. */
+    @Volatile var pcSeen = false
+        private set
     @Volatile private var recenterRequested = true
     fun recenter() { recenterRequested = true }
 
@@ -132,7 +139,7 @@ class VrRenderer(
     private var eyeBuffer = 0
     private var eyeWidth = 0
     private var eyeHeight = 0
-    private var eyeFailed = false
+    @Volatile private var eyeFailed = false // written on the GL thread
     private val pace = FramePace()
     private var lensMesh: Mesh? = null
     private var lensMeshFor = 0f to 0f // strength and aspect
@@ -146,7 +153,9 @@ class VrRenderer(
     // Written on the GL thread.
     @Volatile private var width = 1
     @Volatile private var height = 1
-    private var yawOffset = 0f
+    /** The degrees to the right that count as ahead. */
+    @Volatile var yawOffset = 0f
+        private set
 
     private fun buffer(v: FloatArray): FloatBuffer = ByteBuffer.allocateDirect(v.size * 4)
         .order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(v); position(0) }
@@ -214,6 +223,8 @@ class VrRenderer(
         val browser = SurfaceTexture(browserTexture).apply { setDefaultBufferSize(BROWSER_WIDTH, BROWSER_HEIGHT) }
         browserFrames = browser
         browserReady(Surface(browser))
+        media.created(::program)
+        pc.created(::program)
         // After a lost context the open windows need new textures too.
         for (panel in panels) { panel.frames?.release(); panel.titleSlot.texture = 0; panel.titleSlot.source = null; attach(panel) }
     }
@@ -340,6 +351,16 @@ class VrRenderer(
     /** Whether a viewer can be used on this screen. Otherwise the scene is drawn as without one. Any thread. */
     fun fits(viewer: Viewer) = opticsOf(viewer, metrics, lens) != null
 
+    /** How the scene is drawn, for the PC. Null before there is a screen. Any thread. */
+    fun pcViews(): PcViews? {
+        val w = width
+        val h = height
+        if (w < 2 || h < 2) return null
+        val strength = if (eyeFailed) 0f else lens
+        val optics = opticsOf(viewer, metrics, strength)
+        return PcViews(w, h, 2 * (optics?.eyeOffset ?: EYE), PcMath.eyeView(0, optics, strength, w, h), PcMath.eyeView(1, optics, strength, w, h))
+    }
+
     private fun currentOptics(strength: Float): ViewerOptics? {
         val chosen = viewer
         val screen = metrics
@@ -367,6 +388,8 @@ class VrRenderer(
             panel.title?.let { upload(panel.titleSlot, it) }
         }
         browserFrames?.updateTexImage()
+        media.update()
+        pc.update(SystemClock.elapsedRealtimeNanos() + lead)
         backdrop?.let { showBackdrop(it) }
         window?.let { upload(windowSlot, it) }
         dock?.let { upload(dockSlot, it) }
@@ -375,10 +398,14 @@ class VrRenderer(
         val card = popup
         card?.let { upload(popupSlot, it) }
         val shown = screen
-        val showWindow = shown == Screen.NONE && window != null
-        val scene = if (shown == Screen.BROWSER) theatre else 0f
+        val onPc = shown == Screen.PC && pc.ready
+        pcSeen = onPc
+        val showWindow = (shown == Screen.NONE || shown == Screen.PC) && window != null
+        val scene = if (shown == Screen.BROWSER || shown == Screen.MEDIA) theatre else 0f
         val inTheatre = Theatre.inside(scene)
         val shade = Theatre.shade(scene)
+        // Between two pictures from the PC it stays dark.
+        val surrounded = shown == Screen.MEDIA && media.surrounds || onPc || shown == Screen.PC && window == null
         if (scene > 0f && roomBuffer == 0) loadRoom()
 
         glViewport(0, 0, width, height)
@@ -440,7 +467,7 @@ class VrRenderer(
             val vp = FloatArray(16)
             Matrix.multiplyMM(vp, 0, projection, 0, eyeView, 0)
 
-            if (shownBackdrop != null && !inTheatre) draw(flat, sphere, distant, sky.texture, red = shade, green = shade, blue = shade)
+            if (shownBackdrop != null && !inTheatre && !surrounded) draw(flat, sphere, distant, sky.texture, red = shade, green = shade, blue = shade)
             if (shown == Screen.APPS) for (panel in open) {
                 val at = panel.placement
                 if (panel.frames != null) draw(external, curved(at.shape), placed(vp, at.yaw, at.y), panel.texture, EXTERNAL)
@@ -452,6 +479,8 @@ class VrRenderer(
             if (inTheatre) drawRoom(menu, Theatre.lights(scene) * shade, shade)
             if (shown == Screen.BROWSER) draw(external, curved(if (inTheatre) THEATRE_SCREEN else WINDOW_SHAPE), menu, browserTexture,
                 EXTERNAL, red = shade, green = shade, blue = shade)
+            if (shown == Screen.MEDIA && (inTheatre || !media.inTheatre)) media.draw(eye, projection, current, vp, menuYaw, shade)
+            if (onPc) pc.draw(eye, projection, current)
             if (showWindow) draw(flat, curved(WINDOW_SHAPE), menu, windowSlot.texture)
             if (keys != null) draw(flat, curved(KEYBOARD_SHAPE), bar, keyboardSlot.texture)
             else if (dockSlot.texture != 0 && barAlpha > 0f) draw(flat, curved(DOCK_SHAPE), bar, dockSlot.texture, alpha = barAlpha)

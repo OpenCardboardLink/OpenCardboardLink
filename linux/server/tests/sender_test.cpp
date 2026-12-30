@@ -116,6 +116,12 @@ TEST(queue_is_bounded) {
     const auto transport = pipe.pc_end();
     Sender sender(*transport, 5s);
     size_t accepted = 0;
+    // More than fit in the queue means that the sender thread took the first ones, and is now stuck in write(). Before that it
+    // could still empty the queue at any moment.
+    CHECK(eventually([&] {
+        accepted += sender.send(Pong{});
+        return accepted > Sender::kMaxControl;
+    }));
     for (int i = 0; i < 1000; ++i) accepted += sender.send(Pong{});
     CHECK(accepted <= Sender::kMaxControl * 3 && !sender.failure());  // at most what is being written, too
     CHECK(!sender.send(AppStatus{}) && sender.failure());             // this one may not get lost

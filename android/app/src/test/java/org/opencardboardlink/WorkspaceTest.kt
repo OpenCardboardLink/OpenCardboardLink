@@ -150,4 +150,31 @@ class WorkspaceTest {
         bar.look(yaw, y = y)
         assertEquals(0f, bar.yaw, 0f)
     }
+
+    @Test fun aLargeWindowStaysAboveTheBarAndASmallOneKeepsRoomForItsTitle() {
+        for (landscape in listOf(false, true)) {
+            val window = Placement()
+            window.rotate(landscape)
+            window.resize(WindowSize.LARGE)
+            assertSame(WindowSize.LARGE.shape(landscape), window.shape)
+            assertTrue(window.y - window.shape.height / 2 >= -0.701f)
+            window.reset()
+            assertTrue(window.y - window.shape.height / 2 >= -0.701f)
+        }
+        val row = List(3) { Placement().apply { resize(WindowSize.SMALL) } }
+        arrange(row)
+        assertTrue(row[1].yaw - row[0].yaw > TITLE_SHAPE.arc)
+        assertEquals(row[2].yaw - row[1].yaw, row[1].yaw - row[0].yaw, 1e-4f)
+        row[0].drag(0f, 0.5f)
+        val added = Placement().apply { resize(WindowSize.LARGE) }
+        arrange(row + added, added)
+        for (other in row) assertTrue(kotlin.math.abs(wrap(added.yaw - other.yaw)) > (added.arc + other.arc) / 2)
+    }
+
+    @Test fun `a window that was not dragged returns to its height after changing its size`() {
+        val at = Placement()
+        val y = at.y
+        for (size in listOf(WindowSize.LARGE, WindowSize.SMALL, WindowSize.NORMAL)) at.resize(size)
+        assertEquals(y, at.y, 0.001f)
+    }
 }

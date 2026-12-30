@@ -55,7 +55,7 @@ class AdHosts private constructor(private val hashes: LongArray) {
 }
 
 /**
- * Decides what the page that is open may load. Requests are checked on threads of the WebView; everything else is
+ * Decides what the page in one tab may load. Requests are checked on threads of the WebView; everything else is
  * called on the main thread, except [open]. Nothing here waits for a lock.
  */
 class AdBlock {
@@ -92,8 +92,15 @@ class AdBlock {
         if (page.allowed) return false
         val rule = hosts.rule(webHost(url))
         if (rule == 0L || rule == hosts.rule(page.host)) return false
-        return referer == null || !adsAllowed(webHost(referer), sites)
+        val from = webHost(referer ?: return true)
+        return hosts.rule(from) != rule && !adsAllowed(from, sites)
     }
+
+    /**
+     * Whether to ask before the page is replaced by [url]. Not while a listed host is open: the user agreed to that one,
+     * and ad links often lead through several.
+     */
+    fun isAdLink(url: String) = hosts.rule(page.host) == 0L && isAd(url)
 
     fun countBlocked() { page.blocked.incrementAndGet() }
 }

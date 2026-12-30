@@ -144,6 +144,21 @@ class TrackingTest {
         assertArrayEquals(expected(tilted), t.at(start + 90 * ms), 1e-6f)
     }
 
+    @Test fun thePcGetsWhatWasMeasured() {
+        val t = tracker()
+        val q = DoubleArray(4)
+        val rates = DoubleArray(3)
+        assertEquals(0L, t.measured(q, rates))
+        t.gyro(floatArrayOf(0f, 3f, 0f), start, start)
+        t.rotation(tilted, start, start)
+        assertEquals(start, t.measured(q, rates))
+        for (i in 0..2) assertEquals(tilted[i].toDouble(), q[i + 1], 1e-6) // not predicted
+        assertArrayEquals(doubleArrayOf(0.0, 3.0, 0.0), rates, 0.0)
+        t.rotation(tilted, start + 60 * ms, start + 60 * ms)
+        assertEquals(start + 60 * ms, t.measured(q, rates))
+        assertArrayEquals(DoubleArray(3), rates, 0.0) // too old by now
+    }
+
     @Test fun spinIsForgottenAtStart() {
         val t = tracker()
         t.gyro(floatArrayOf(0f, 3f, 0f), start, start)

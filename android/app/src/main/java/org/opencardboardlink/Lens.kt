@@ -65,18 +65,19 @@ object Lens {
 }
 
 /**
- * A 0..1 setting moved by touchpad swipes, or by a stick or D-pad: one step at once, then a steady slide while held.
+ * A 0..1 setting moved by touchpad swipes, or by a stick or D-pad: one [step] at once, then a steady slide while held.
  * Not thread safe.
  */
-class Slider(value: Float) {
+class Slider(value: Float, private val step: Float = 0.02f) {
     var value = value.coerceIn(0f, 1f)
         private set
     private var direction = 0
     private var held = 0f // seconds
+    val moving get() = direction != 0
 
     fun set(to: Float) { if (!to.isNaN()) value = to.coerceIn(0f, 1f) }
 
-    fun press(sign: Int) { direction = sign; held = 0f; set(value + sign * STEP) }
+    fun press(sign: Int) { direction = sign; held = 0f; set(value + sign * step) }
 
     fun release() { direction = 0 }
 
@@ -88,7 +89,6 @@ class Slider(value: Float) {
     }
 
     private companion object {
-        const val STEP = 0.02f
         const val HOLD_DELAY = 0.35f // seconds
         const val SPEED = 0.4f // of the full range per second
     }

@@ -32,6 +32,15 @@ class CustomMedia(private val context: Context) {
     // Bundled image: the ocean view faces the viewer.
     fun defaultImage() = Backdrop(context.assets.open("bg.jpg").use { BitmapFactory.decodeStream(it)!! }, 0.8f)
 
+    /** Draws a scene. Only one row is held besides the bitmap. */
+    fun sceneImage(scene: Scene): Backdrop {
+        val drawing = SceneImage(scene)
+        val bitmap = Bitmap.createBitmap(drawing.width, drawing.height, Bitmap.Config.ARGB_8888)
+        val row = IntArray(drawing.width)
+        for (y in 0 until drawing.height) { drawing.row(y, row); bitmap.setPixels(row, 0, row.size, 0, y, row.size, 1) }
+        return Backdrop(bitmap, 0.5f)
+    }
+
     /** Saves a JPG as the background. Ordinary photos are placed ahead of the viewer instead of stretched all around. */
     fun importImage(source: File): Backdrop {
         val (width, height) = jpegSize(source)

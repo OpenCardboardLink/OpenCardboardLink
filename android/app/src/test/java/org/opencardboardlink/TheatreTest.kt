@@ -9,7 +9,21 @@ class TheatreTest {
     private val ahead = 0f to 0.2f
 
     private fun Theatre.run(seconds: Float, look: (Int) -> Pair<Float, Float> = { ahead }, busy: Boolean = false, message: Boolean = false) =
-        repeat((seconds * 50).roundToInt()) { update(0.02f, look(it), busy, message) }
+        repeat((seconds * 50).roundToInt()) { update(0.02f, look(it), busy, message, Theatre.inside(time)) }
+
+    @Test fun barHidesOverAPictureOutsideOfTheTheatreToo() {
+        val theatre = Theatre()
+        repeat(100) { theatre.update(0.02f, ahead, false, false, true) }
+        assertEquals(0f, theatre.time, 0f)
+        assertEquals(0f, theatre.bar, 0f)
+        theatre.showBar()
+        repeat(50) { theatre.update(0.02f, ahead, false, false, true) }
+        assertEquals(1f, theatre.bar, 0f)
+        repeat(150) { theatre.update(0.02f, ahead, false, false, true) }
+        assertEquals(0f, theatre.bar, 0f)
+        repeat(50) { theatre.update(0.02f, ahead, false, false, false) }
+        assertEquals(1f, theatre.bar, 0f)
+    }
 
     @Test fun lightsGoDownAndComeBack() {
         val theatre = Theatre()

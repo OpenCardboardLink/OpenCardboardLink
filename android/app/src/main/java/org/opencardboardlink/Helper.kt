@@ -219,7 +219,7 @@ object Helper {
      */
     private fun scanMotion(info: String, pads: List<Pad>) {
         val nintendo = pads.filter { it.name != null }
-        if (nintendo.isEmpty()) return
+        if (nintendo.isEmpty()) return synchronized(controllers) { refused.clear(); checked.clear() }
         val devices = rawDevices()
         synchronized(controllers) {
             val paths = devices.map { it.path }
@@ -228,7 +228,7 @@ object Helper {
             val wanted = motionOn && vrApp == null
             val sensors = MotionDevice.parse(info)
             if (wanted) for (sensor in sensors) if (sensor.path !in controllers)
-                open(sensor.path, exclusive = false, counted = false, motion = true) { MotionReader(sensor)::event }
+                open(sensor.path, exclusive = false, counted = false, motion = sensor.name) { MotionReader(sensor)::event }
             for (device in devices) {
                 if (device.hasDriver || device.path in controllers) continue
                 val pad = nintendo.firstOrNull { it.path in device.events } ?: continue
@@ -369,13 +369,14 @@ object Helper {
 
     /**
      * Reads a controller. Without [exclusive], Android and the VR app on the screen get its events too. A touchpad is
-     * not [counted], as its controller already is, and neither are [motion] sensors.
+     * not [counted], as its controller already is, and neither are motion sensors, which
+     * belong to the controller named [motion].
      */
-    private fun open(path: String, exclusive: Boolean, counted: Boolean = true, motion: Boolean = false,
+    private fun open(path: String, exclusive: Boolean, counted: Boolean = true, motion: String? = null,
                      reader: () -> (Int, Int, Int) -> String?) {
         val input = try { FileInputStream(path) } catch (e: IOException) { return }
         if (exclusive) grab(input.fd)
-        val controller = Controller(counted, motion)
+        val controller = Controller(counted, motion != null)
         controllers[path] = controller
         val read = reader()
         fun wanted() = synchronized(controllers) { controllers[path] === controller }
@@ -407,6 +408,7 @@ object Helper {
                 out?.println("G 0")
                 out?.println("P 0 0")
                 out?.println("U")
+                motion?.let { out?.println("Z $it") } // its ray ends too
                 tellControllers()
             } finally { input.close() }
         }.apply { start() }
