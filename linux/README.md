@@ -30,7 +30,7 @@ Ubuntu 24.04 or newer:
 
 ```bash
 sudo apt install build-essential cmake ninja-build pkg-config libusb-1.0-0-dev libssl-dev \
-  libavcodec-dev libavutil-dev libvulkan-dev glslang-tools
+  libavcodec-dev libavutil-dev libvulkan-dev glslang-tools qt6-base-dev
 cmake -S linux -B build -G Ninja
 cmake --build build
 ```
@@ -39,7 +39,7 @@ Fedora:
 
 ```bash
 sudo dnf install gcc-c++ libstdc++-static cmake ninja-build pkgconf-pkg-config libusb1-devel openssl-devel \
-  ffmpeg-free-devel vulkan-loader-devel glslang
+  ffmpeg-free-devel vulkan-loader-devel glslang qt6-qtbase-devel
 ```
 
 Then build in the same way. Fedora leaves H.264 out of its video drivers, so without
@@ -64,6 +64,14 @@ You also need:
 
 ## Set up
 
+The window does steps 1, 2 and 4 on its **Setup** page:
+
+```bash
+build/gui/opencardboardlink-gui
+```
+
+By hand:
+
 1. Give yourself access to the phone and the Joy-Cons, then unplug and connect them again:
 
    ```bash
@@ -87,7 +95,7 @@ You also need:
 
 ## Use
 
-1. Run `build/server/opencardboardlink` and leave it running.
+1. Run `build/gui/opencardboardlink-gui` and leave it open. Without a window: `build/server/opencardboardlink`. Only one of them can run at a time.
 2. Connect the phone with a USB cable, and open **PC VR** in the app.
 3. Start SteamVR. It looks for headsets only when it starts, so do this last.
 
@@ -109,7 +117,7 @@ Ctrl+C ends it. SteamVR stays open and picks it up again when it returns.
 
 ## Settings
 
-Options on the command line win over `~/.config/opencardboardlink/client.conf`, which has lines like `bitrate_mbps = 30`.
+The window's **Settings** page changes the common ones in the same file, and keeps the rest of it. Options on the command line win over `~/.config/opencardboardlink/client.conf`, which has lines like `bitrate_mbps = 30`.
 
 | Option | In the file | Meaning |
 | --- | --- | --- |
@@ -165,7 +173,7 @@ Flatpak Steam keeps its files elsewhere, so `install-driver` does not find it.
 
 ### Report a problem
 
-After trying it, run this and send what it prints. It has the GPU, `status-check`, and the lines about this driver, games and errors from SteamVR's
+After trying it, choose **Save a report** on the Setup page, or run this, and send the text. It has the GPU, `status-check`, and the lines about this driver, games and errors from SteamVR's
 logs. It sends nothing by itself.
 
 ```bash
@@ -196,6 +204,7 @@ Each folder is a library or program with its own tests. They only meet in the he
 | `transport/` | USB (Android Open Accessory), Wi-Fi with its pairing, and TCP to this PC for tests |
 | `joycon/` | [Joy-Cons](joycon/README.md): motion, buttons, simulated position |
 | `driver/` | [SteamVR driver](driver/README.md), loaded by SteamVR |
+| `gui/` | The window, with Qt 6. It runs the same client in its own process, and is left out if Qt is missing |
 | `ipc/` | Socket and shared memory between the driver and the client |
 | `video/` | Encoding with FFmpeg |
 | `server/` | The program `opencardboardlink`, and the simulated phone |

@@ -132,6 +132,35 @@ std::vector<std::string> load_config(const std::string& path, bool missing_is_fi
     return errors;
 }
 
+std::string change_config(std::string_view text, std::string_view key, std::string_view value) {
+    const std::string wanted = value.empty() ? "" : std::string(key) + " = " + std::string(value);
+    std::string out;
+    bool done = false;
+    while (!text.empty()) {
+        const size_t end = text.find('\n');
+        const std::string_view line = text.substr(0, end);
+        text = end == std::string_view::npos ? std::string_view{} : text.substr(end + 1);
+        const std::string_view setting = line.substr(0, line.find('#'));
+        const size_t equals = setting.find('=');
+        if (equals == std::string_view::npos || trim(setting.substr(0, equals)) != key) {
+            out.append(line) += '\n';
+            continue;
+        }
+        const size_t comment = line.find('#');
+        const std::string_view rest = comment == std::string_view::npos ? std::string_view{} : line.substr(comment);
+        if (!done && !wanted.empty()) (out += wanted).append(rest.empty() ? "" : "  ").append(rest) += '\n';
+        else if (!rest.empty()) out.append(rest) += '\n';
+        done = true;
+    }
+    if (!done && !wanted.empty()) (out += wanted) += '\n';
+    return out;
+}
+
+std::string config_path() {
+    const std::string home = config_home();
+    return home.empty() ? home : home + "/opencardboardlink/client.conf";
+}
+
 std::string config_home() {
     if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && xdg[0] == '/') return xdg;
     if (const char* home = std::getenv("HOME"); home && home[0] == '/') return std::string(home) + "/.config";
@@ -228,11 +257,11 @@ std::vector<std::string> parse_command_line(const std::vector<std::string>& argu
             errors.push_back("unknown option: " + name);
         }
     }
-    const std::string home = config_home();
+    const std::string usual = server::config_path();
     if (!config_path.empty()) {
         for (auto& e : load_config(config_path, false, options.config)) errors.push_back(std::move(e));
-    } else if (!home.empty()) {
-        for (auto& e : load_config(home + "/opencardboardlink/client.conf", true, options.config))
+    } else if (!usual.empty()) {
+        for (auto& e : load_config(usual, true, options.config))
             errors.push_back(std::move(e));
     }
     for (const auto& [key, value] : settings) {

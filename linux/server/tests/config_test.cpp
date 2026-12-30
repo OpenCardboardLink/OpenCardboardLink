@@ -83,6 +83,16 @@ TEST(finds_the_file_in_xdg_config_home) {
     unsetenv("XDG_CONFIG_HOME");
 }
 
+TEST(changing_the_file_keeps_the_rest) {
+    const std::string text = "# mine\ncodec = h264  # sharper\n\nbitrate_mbps=30";
+    CHECK(change_config(text, "codec", "auto") == "# mine\ncodec = auto  # sharper\n\nbitrate_mbps=30\n");
+    CHECK(change_config(text, "bitrate_mbps", "") == "# mine\ncodec = h264  # sharper\n\n");
+    CHECK(change_config(text, "codec", "") == "# mine\n# sharper\n\nbitrate_mbps=30\n");
+    CHECK(change_config("", "wifi", "no") == "wifi = no\n" && change_config("", "wifi", "").empty());
+    CHECK(change_config("#codec = h265\n", "codec", "h264") == "#codec = h265\ncodec = h264\n");
+    CHECK(change_config("codec = h264\ncodec = h265\n", "codec", "auto") == "codec = auto\n");  // set twice is a mistake
+}
+
 TEST(commands_and_mistakes) {
     setenv("XDG_CONFIG_HOME", "/nonexistent", 1);
     Options o;

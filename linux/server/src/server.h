@@ -39,6 +39,16 @@ public:
     Server(Parts parts, const Config& config, const Extras& extras);
     ~Server() override;
 
+    /** For the user, in words, and what the words say about each part. */
+    struct Status {
+        std::string phone, steamvr, video, joycons;  // steamvr is empty with the test pattern, joycons without any
+        bool phone_connected = false, steamvr_connected = false, video_flows = false, video_problem = false;
+        double fps = 0, mbit_per_second = 0;  // of the last second
+        double delay_ms = 0;                  // from rendering until the phone showed it; 0 if unknown
+    };
+    /** From any thread, while run() runs. */
+    Status status() const;
+
     /** Returns soon after `stop` becomes true, with everything closed. */
     void run(const std::atomic<bool>& stop);
 
@@ -58,7 +68,8 @@ private:
     void set_phone_status(const std::string& text);
     void send_hmd_config();
     void update_status();
-    void print_measurements();
+    void measure();
+    void print_measurements(double seconds);
 
     const std::unique_ptr<Connector> connector_;
     const std::unique_ptr<WirelessHost> wifi_;
@@ -66,11 +77,12 @@ private:
     const bool verbose_;
     const SessionTiming timing_;
 
-    std::mutex mutex_;  // guards the four below
+    mutable std::mutex mutex_;  // guards the five below
     std::string phone_status_;
     std::string phone_model_;
     protocol::HmdConfig hmd_;
     std::shared_ptr<Sender> sender_;  // null without a phone
+    Status status_;
 
     // Only used by the phone's thread.
     std::string told_video_;
@@ -80,7 +92,8 @@ private:
     std::string shown_phone_, shown_driver_, shown_video_, shown_joycons_;
     std::shared_ptr<Sender> told_sender_;
     std::optional<protocol::AppStatus> told_;
-    uint64_t joycons_checked_at_ = 0, measured_at_ = 0;
+    uint64_t joycons_checked_at_ = 0, measured_at_ = 0, printed_at_ = 0;
+    VideoMeasurements since_print_;
 
     // The destructor takes these apart in the right order.
     std::unique_ptr<VideoPipeline> pipeline_;

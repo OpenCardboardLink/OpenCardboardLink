@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=OpenCardboardLink
+Comment=Use a phone as a SteamVR headset
+Exec=opencardboardlink-gui
+Icon=phone
+Categories=Game;Utility;
+Terminal=false
