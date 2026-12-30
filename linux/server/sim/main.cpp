@@ -3,11 +3,14 @@
  * Listens on 127.0.0.1 only. Ends with 1 if anything was wrong.
  *
  * Threads: main reads the socket. A sender thread writes poses and pings on time; all writes share one mutex.
+ * With --wifi, a second connection carries the same bytes through TLS, on a thread of its own.
  * A decoder thread takes whole frames from a short queue and answers each one with VIDEO_STATS.
  */
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -60,6 +63,8 @@ struct Settings {
     double bandwidth = 0;  // MB/s, 0: unlimited
     uint32_t hold = 0;     // frames
     uint32_t min_frames = 1;
+    bool wifi = false;
+    uint16_t video_fps = 0;  // 0: as fast as the screen
     std::string save;
 };
 
@@ -279,7 +284,7 @@ private:
             info.refresh_mhz = settings_.fps * 1000u;
             info.codecs = kCodecH264 | (settings_.h265 ? kCodecH265 : 0);
             info.max_video_width = settings_.width, info.max_video_height = settings_.height;
-            info.max_video_fps = settings_.fps;
+            info.max_video_fps = settings_.video_fps != 0 ? settings_.video_fps : settings_.fps;
             info.fov = {Fov{0.9f, 0.8f, 0.9f, 0.9f}, Fov{0.8f, 0.9f, 0.9f, 0.9f}};
             info.model = "Galaxy Note 4 (simulated)";
             send({HelloAck{kVersion, HelloStatus::Ok, hello->session}, info, ModeChange{Mode::Streaming}});
@@ -475,6 +480,118 @@ private:
     uint64_t decode_ns_ = 0;
 };
 
+int connect_to(uint16_t port) {
+    const int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    const int on = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(port);
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof address) == 0) return fd;
+    close(fd);
+    return -1;
+}
+
+/** Asks for a key as the phone does over the cable. */
+std::optional<WifiOffer> pair_over(int socket) {
+    TransferWriter writer;
+    const auto send_all = [&](std::initializer_list<Message> messages) {
+        for (const Message& m : messages) writer.add(m, phone_now());
+        const auto bytes = writer.finish(phone_now());
+        const bool sent = ::send(socket, bytes.data(), bytes.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(bytes.size());
+        writer.clear();
+        return sent;
+    };
+    StreamReader reader;
+    std::vector<uint8_t> buffer(16384);
+    bool greeted = false;
+    for (const uint64_t end = now_ns() + 10'000'000'000ULL; now_ns() < end && !g_stop;) {
+        pollfd p{socket, POLLIN, 0};
+        if (poll(&p, 1, 100) <= 0) continue;
+        const ssize_t n = recv(socket, buffer.data(), buffer.size(), 0);
+        if (n <= 0) return std::nullopt;
+        reader.append(std::span(buffer).first(static_cast<size_t>(n)));
+        while (const auto item = reader.next()) {
+            DecodeError error{};
+            const auto message = decode(item->header, item->payload, error);
+            if (!message) return std::nullopt;
+            if (const auto* hello = std::get_if<Hello>(&*message); hello && !greeted) {
+                DeviceInfo info;
+                info.panel_width = info.max_video_width = 2560, info.panel_height = info.max_video_height = 1440;
+                info.model = "Galaxy Note 4 (simulated)";
+                greeted = send_all({HelloAck{kVersion, HelloStatus::Ok, hello->session}, info, ModeChange{}, WifiRequest{}});
+            } else if (const auto* offer = std::get_if<WifiOffer>(&*message)) {
+                send_all({Disconnect{DisconnectReason::UserRequest}});
+                return *offer;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+/** The phone's end of a Wi-Fi connection. socket() carries what goes through it, unencrypted. */
+class Radio {
+public:
+    explicit Radio(const WifiOffer& offer) : context_(SSL_CTX_new(TLS_client_method())) {
+        fd_ = connect_to(offer.port);
+        ssl_ = SSL_new(context_);
+        if (fd_ < 0 || !ssl_ || SSL_set_fd(ssl_, fd_) != 1 || SSL_connect(ssl_) != 1) return;
+        Sha256 fingerprint{};
+        X509* certificate = SSL_get1_peer_certificate(ssl_);
+        if (certificate) X509_digest(certificate, EVP_sha256(), fingerprint.data(), nullptr);
+        X509_free(certificate);
+        if (fingerprint != offer.certificate) return;
+        TransferWriter writer;
+        writer.add(WifiLogin{offer.key}, phone_now());
+        const auto login = writer.finish(phone_now());
+        if (SSL_write(ssl_, login.data(), static_cast<int>(login.size())) <= 0) return;
+        int pair[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) != 0) return;
+        near_ = pair[0], far_ = pair[1];
+        thread_ = std::thread([this] { carry(); });
+    }
+    ~Radio() {
+        if (near_ >= 0) shutdown(near_, SHUT_WR);  // carry() still sends what is on its way
+        if (thread_.joinable()) thread_.join();
+        SSL_free(ssl_);
+        SSL_CTX_free(context_);
+        for (const int fd : {fd_, near_, far_})
+            if (fd >= 0) close(fd);
+    }
+    Radio(const Radio&) = delete;
+    Radio& operator=(const Radio&) = delete;
+
+    /** -1 if the PC let nobody in. */
+    int socket() const { return near_; }
+
+private:
+    void carry() {
+        std::vector<uint8_t> buffer(16384);
+        for (;;) {
+            pollfd p[] = {{fd_, POLLIN, 0}, {far_, POLLIN, 0}};
+            if (SSL_pending(ssl_) == 0 && poll(p, 2, 1000) < 0) break;
+            if (SSL_pending(ssl_) > 0 || p[0].revents) {
+                const int n = SSL_read(ssl_, buffer.data(), static_cast<int>(buffer.size()));
+                if (n <= 0) break;
+                if (send(far_, buffer.data(), static_cast<size_t>(n), MSG_NOSIGNAL) != n) break;
+            }
+            if (p[1].revents) {
+                const ssize_t n = recv(far_, buffer.data(), buffer.size(), MSG_DONTWAIT);
+                if (n == 0) break;
+                if (n > 0 && SSL_write(ssl_, buffer.data(), static_cast<int>(n)) <= 0) break;
+            }
+        }
+        shutdown(far_, SHUT_RDWR);
+        shutdown(fd_, SHUT_RDWR);
+    }
+
+    SSL_CTX* const context_;
+    SSL* ssl_ = nullptr;
+    int fd_ = -1, near_ = -1, far_ = -1;
+    std::thread thread_;
+};
+
 template <class T>
 bool parse(const std::string& text, T& value, T low, T high) {
     T parsed{};
@@ -496,6 +613,8 @@ constexpr const char* kUsage = R"(A simulated phone for the OpenCardboardLink PC
   --bandwidth N     read at most N MB/s, like a slow USB connection
   --hold N          show a picture only after N more arrived, like some decoders
   --save FILE       write the video, playable with ffplay
+  --video-fps N     fastest video the decoder takes (default: the screen's rate)
+  --wifi            pair over that connection, then leave it and come back over Wi-Fi's
   --min-frames N    fail with fewer frames (default 1)
 
 Ends with 0 if everything was as expected, 1 if not, 2 for wrong options, 3 if the port is taken.
@@ -508,6 +627,10 @@ bool parse_options(int argc, char** argv, Settings& s) {
             s.h265 = true;
             continue;
         }
+        if (name == "--wifi") {
+            s.wifi = true;
+            continue;
+        }
         if (name == "--controllers") {
             s.controllers = true;
             continue;
@@ -518,6 +641,7 @@ bool parse_options(int argc, char** argv, Settings& s) {
         if (name == "--port") good = parse<uint16_t>(value, s.port, 1, 65535);
         else if (name == "--seconds") good = parse(value, s.seconds, 0.1, 86400.0);
         else if (name == "--fps") good = parse<uint16_t>(value, s.fps, 20, 240);
+        else if (name == "--video-fps") good = parse<uint16_t>(value, s.video_fps, 20, 240);
         else if (name == "--bandwidth") good = parse(value, s.bandwidth, 0.01, 10000.0);
         else if (name == "--hold") good = parse<uint32_t>(value, s.hold, 0, 7);
         else if (name == "--min-frames") good = parse<uint32_t>(value, s.min_frames, 0, 1'000'000);
@@ -542,6 +666,7 @@ int main(int argc, char** argv) {
     }
     signal(SIGINT, [](int) { g_stop = true; });
     signal(SIGTERM, [](int) { g_stop = true; });
+    signal(SIGPIPE, SIG_IGN);
 
     const ipc::Fd listener(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
     const int on = 1, queue = 64 * 1024;
@@ -571,5 +696,18 @@ int main(int argc, char** argv) {
     const ipc::Fd connection(accept4(listener.get(), nullptr, nullptr, SOCK_CLOEXEC));
     if (!connection) return 1;
     setsockopt(connection.get(), IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
-    return Phone(settings, connection.get()).run();
+    if (!settings.wifi) return Phone(settings, connection.get()).run();
+
+    const auto offer = pair_over(connection.get());
+    if (!offer || offer->state != WifiState::Paired) {
+        log("PROBLEM: the PC did not pair: %s", offer ? offer->text.c_str() : "no answer");
+        return 1;
+    }
+    const Radio radio(*offer);
+    if (radio.socket() < 0) {
+        log("PROBLEM: the PC did not let the paired phone in over port %u", offer->port);
+        return 1;
+    }
+    log("Paired, and connected over Wi-Fi's way");
+    return Phone(settings, radio.socket()).run();
 }

@@ -8,6 +8,7 @@ This is not the [helper protocol](ARCHITECTURE.md#helper-protocol) inside the ph
 driver (`linux/ipc/`).
 
 - [Connection](#connection)
+- [Wi-Fi](#wi-fi)
 - [Messages](#messages)
 - [Session](#session)
 - [Tracking and controllers](#tracking-and-controllers)
@@ -18,7 +19,7 @@ driver (`linux/ipc/`).
 
 ## Connection
 
-The phone is plugged into the PC with USB. The PC switches it to accessory mode
+The phone is plugged into the PC with USB, or connects over [Wi-Fi](#wi-fi) after it was paired by cable once. Over USB, the PC switches it to accessory mode
 ([Android Open Accessory](https://source.android.com/docs/core/interaction/accessories/aoa)), with these strings. The phone app's accessory filter
 must match them exactly:
 
@@ -41,12 +42,57 @@ where the phone (through `adb forward`) or the simulator `ocl-phone-sim` listens
 A **transfer** is one USB write. It holds one or more whole messages, and:
 
 - It is at most **16383 bytes**. Android's accessory driver works with buffers of 16384.
-- Its length is never a multiple of **64**. Such a transfer would end with a full USB packet, and the receiver would keep waiting for more. The sender
+- Its length is never a multiple of **64**, also over Wi-Fi, where it does not matter. Such a transfer would end with a full USB packet, and the receiver would keep waiting for more. The sender
   adds an empty `PADDING` message, which makes it 24 bytes longer.
 
 Read with a buffer of at least 16384 bytes, because Android throws away what does not fit. Do not rely on one read being one transfer: take
 messages out of the byte stream wherever they are cut. The phone makes one exception for USB: if a read ends inside a message, that message was cut
 by a lost connection. The phone drops it, or the next `HELLO` would be taken for the missing rest.
+
+## Wi-Fi
+
+Only a phone that was paired with this PC gets in. **Pairing needs the cable**, so nobody on the network can take part in it and there is no code to
+type:
+
+1. In a session over USB, the user chooses to use the phone without the cable. The phone sends `WIFI_REQUEST`.
+2. The PC makes a random key for this phone and answers with `WIFI_OFFER`. The phone stores it where other apps cannot read it.
+
+**WIFI_REQUEST** has no fields. The PC ignores it in a session over Wi-Fi.
+
+**WIFI_OFFER**
+
+| Offset | Type | Field |
+| --- | --- | --- |
+| 0 | u8 | 0 paired, 1 Wi-Fi is turned off in the PC's settings, 2 the PC cannot use its network. If not 0, ignore everything but the text |
+| 1 | u8 | Number of addresses, at most 8 |
+| 2 | u16 | Port, for TCP and UDP. Normally 47810 |
+| 4 | 32 bytes | SHA-256 of the PC's TLS certificate (DER) |
+| 36 | 32 bytes | Key of this phone |
+| 68 | 4 bytes each | IPv4 addresses of the PC, first byte first, the likeliest first |
+| | text | Name of the PC, or what is wrong |
+
+Later, the phone connects to the PC:
+
+1. **Find it.** The phone sends the query below as UDP broadcast to the port, a few times, 300 ms apart. Without an answer it tries the last address that
+   worked and those of the offer. A wrong PC cannot pass the next step, so the answer need not be trusted.
+2. **TLS 1.2 or newer** over TCP to that port. The phone is the client. It accepts exactly the certificate whose SHA-256 it stored, and
+   checks neither names, dates nor issuers. The PC's key is ECDSA P-256. The PC offers only ECDHE with AES-GCM or ChaCha20-Poly1305.
+3. **WIFI_LOGIN**, the phone's first message: 32 bytes, its key. It must come within 5 seconds after connecting. Never send it before the certificate was checked.
+4. The PC sends `HELLO`, and everything goes on as over USB. If it does not know the key, it sends `DISCONNECT(4)` instead; then the phone has to be paired
+   again.
+
+| Query (phone) | | Answer (PC) | |
+| --- | --- | --- | --- |
+| 4 bytes | `OCLQ` | 4 bytes | `OCLA` |
+| u8 | 1 | u8 | 1 |
+| 16 bytes | Start of the certificate's SHA-256 | 16 bytes | The same |
+| | | u16 | TCP port |
+
+The newest connection wins: the PC ends the session it has, with `DISCONNECT(2)`. After that reason, a phone must not connect again by itself, or two phones would
+push each other out forever.
+
+Wi-Fi is slower than a cable and its delay varies, so a phone should ask for less in `DEVICE_INFO`, about half the width, height and frame rate: 1280x720 at
+30 for the Galaxy Note 4. Both ends set `TCP_NODELAY`. The PC keeps at most about 16 KB unsent in its socket, so that poses, pings and new frames do not wait behind old ones.
 
 ## Messages
 
@@ -82,6 +128,9 @@ Example: a `PING` with sequence 0, written at `0x1112131415161718`, sent time `0
 | `06` | [MODE_CHANGE](#session) | phone | 1 |
 | `07` | [APP_STATUS](#session) | PC | 2 + text |
 | `08` | [DISCONNECT](#session) | both | 1 |
+| `09` | [WIFI_REQUEST](#wi-fi) | phone, USB only | 0 |
+| `0A` | [WIFI_OFFER](#wi-fi) | PC, USB only | 69 + addresses + text |
+| `0B` | [WIFI_LOGIN](#wi-fi) | phone, Wi-Fi only | 32 |
 | `10` | [HEAD_POSE](#tracking-and-controllers) | phone | 52 |
 | `11` | [CONTROLLER_POSE](#tracking-and-controllers) | phone | 60 |
 | `12` | [CONTROLLER_HAPTIC](#tracking-and-controllers) | PC | 12 |
@@ -138,7 +187,8 @@ A view value is the tangent of the angle from straight ahead to that edge, posit
 correction reads from. **The phone corrects the lens distortion**; the PC sends undistorted images. Send `DEVICE_INFO` again if any of it changes, such as
 after choosing another viewer. It must come within 3 seconds of `HELLO_ACK`. Until then the PC ignores everything but `PING`, `PONG` and `DISCONNECT`.
 
-**HMD_CONFIG**: what the PC made of it. u16 width and u16 height of one eye, u32 refresh rate in millihertz, f32 distance between the eyes, then
+**HMD_CONFIG**: what the PC made of it. u16 width and u16 height of one eye, u32 refresh rate of the headset in SteamVR in millihertz (it can be twice
+the video's rate, which `VIDEO_CONFIG` tells), f32 distance between the eyes, then
 the views as in `DEVICE_INFO`. The phone draws with these, not with its own wishes.
 
 **CONFIG_UPDATE**: u8 key, u8 *zero*, u16 *zero*, f32 value. Keys: 1 highest bitrate in kbit/s, 2 distance between the eyes in
@@ -149,7 +199,7 @@ starts a new stream with a keyframe.
 
 **APP_STATUS**: u8: 0 SteamVR is not running, 1 waiting for its picture, 2 streaming, 3 problem; then a text for the user.
 
-**DISCONNECT**: u8: 0 closing, 1 protocol error, 2 replaced by another connection, 3 the user asked for it. Nothing follows it.
+**DISCONNECT**: u8: 0 closing, 1 protocol error, 2 replaced by another connection, 3 the user asked for it, 4 not paired. Nothing follows it.
 
 ### Clocks
 
@@ -267,8 +317,11 @@ What keeps it there without lowering the resolution:
 
 - All lengths are checked before memory is used for them. Numbers that are not finite or out of range are refused.
 - Android asks the user before an app may use the accessory. The PC accepts a phone that is plugged in and answers as this app.
-- The protocol is **not encrypted and has no pairing**. That is acceptable on a cable. It must not be offered on a network like this; the PC only
-  ever connects out to `127.0.0.1`, for development.
+- Over USB the protocol is not encrypted and has no login. That is acceptable on a cable.
+- Over [Wi-Fi](#wi-fi) everything is encrypted. The phone knows the PC by its certificate, and the PC knows the phone by its key.
+  Both were exchanged over the cable. The PC stores only the SHA-256 of the key.
+- The PC opens its port only once a phone is paired, and only answers private IPv4 addresses. Forgetting the phones closes it.
+- Messages before the login are not read, except the login itself.
 
 ## Changing the protocol
 

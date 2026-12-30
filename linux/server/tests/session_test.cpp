@@ -16,7 +16,7 @@ public:
     explicit Runner(
         SessionTiming timing = {.hello = 20ms, .silence = 2000ms, .write = 200ms, .ping_fast = 5ms, .ping_slow = 50ms})
         : transport_(pipe.pc_end()), session_(*transport_, *this, timing), thread_([this] {
-              end_ = session_.run(stop);
+              end_ = session_.run(stop, [this] { return replaced.load(); });
               done = true;
           }) {}
     ~Runner() override {
@@ -38,7 +38,7 @@ public:
     }
 
     Pipe pipe;
-    std::atomic<bool> stop{false}, done{false};
+    std::atomic<bool> stop{false}, done{false}, replaced{false};
     std::atomic<int> ready{0}, gone{0}, poses{0}, hands{0}, requests{0}, updates{0};
     std::atomic<int> mode{-1};
     std::atomic<uint64_t> pose_time{0}, decoded_time{0};
@@ -58,6 +58,7 @@ private:
     void config_update(const ConfigUpdate&) override { ++updates; }
     void video_request(const VideoRequest&) override { ++requests; }
     void video_stats(const VideoStats& s) override { decoded_time = s.decoded_ns; }
+    void wifi_request() override {}
     void phone_gone() override { ++gone; }
 
     std::unique_ptr<Transport> transport_;
@@ -83,6 +84,21 @@ TEST(handshake) {
     const auto bye = r.pipe.expect<Disconnect>();
     CHECK(bye && bye->reason == DisconnectReason::Closing);
     CHECK(r.wait_end() == SessionEnd::Stopped && r.gone == 1);
+}
+
+TEST(another_phone_takes_over) {
+    Runner r;
+    r.connect();
+    CHECK(r.pipe.expect<HmdConfig>());
+    r.replaced = true;
+    const auto bye = r.pipe.expect<Disconnect>();
+    CHECK(bye && bye->reason == DisconnectReason::Replaced);
+    CHECK(r.wait_end() == SessionEnd::Replaced && r.gone == 1);
+
+    Runner unanswered;  // the app is not open on the phone at the cable
+    CHECK(unanswered.pipe.expect<Hello>());
+    unanswered.replaced = true;
+    CHECK(unanswered.wait_end() == SessionEnd::Replaced && unanswered.gone == 0);
 }
 
 TEST(hello_is_repeated_with_the_same_number) {

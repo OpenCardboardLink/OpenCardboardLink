@@ -2,36 +2,20 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
-#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstring>
 
-#include "ocl/clock.h"
 #include "ocl/transport.h"
+#include "socket.h"
 
 namespace ocl {
 namespace {
 
 using namespace std::chrono_literals;
-
-uint64_t deadline_after(std::chrono::milliseconds timeout) {
-    return now_ns() + static_cast<uint64_t>(std::clamp<int64_t>(timeout.count(), 0, 86'400'000)) * 1'000'000;
-}
-
-/** 1: ready (or broken, which the next call will tell), 0: timeout, -1: error */
-int wait_for(int fd, short events, uint64_t deadline) {
-    for (;;) {
-        const uint64_t now = now_ns();
-        pollfd p{fd, events, 0};
-        const int n = poll(&p, 1, now >= deadline ? 0 : static_cast<int>((deadline - now + 999'999) / 1'000'000));
-        if (n >= 0 || errno != EINTR) return n;
-    }
-}
 
 class Socket : public Transport {
 public:

@@ -1,9 +1,9 @@
 # Linux client
 
-Runs on the PC. It shows SteamVR the phone as a VR headset, sends the picture to the phone over USB and reads Joy-Cons.
+Runs on the PC. It shows SteamVR the phone as a VR headset, sends the picture to the phone over USB or Wi-Fi and reads Joy-Cons.
 
 **State:** built, with automatic tests against simulated devices. First try on real hardware (Fedora, Galaxy Note 4 over USB, December 2026): it works, but
-the picture was slow and coarse. Changes since then have not been tried on hardware.
+the picture was slow and coarse. Wi-Fi was only tried with a simulated phone on the same PC.
 
 - [What it does](#what-it-does)
 - [Build](#build)
@@ -28,7 +28,7 @@ the picture was slow and coarse. Changes since then have not been tried on hardw
 Ubuntu 24.04 or newer:
 
 ```bash
-sudo apt install build-essential cmake ninja-build pkg-config libusb-1.0-0-dev \
+sudo apt install build-essential cmake ninja-build pkg-config libusb-1.0-0-dev libssl-dev \
   libavcodec-dev libavutil-dev libvulkan-dev glslang-tools
 cmake -S linux -B build -G Ninja
 cmake --build build
@@ -37,7 +37,7 @@ cmake --build build
 Fedora:
 
 ```bash
-sudo dnf install gcc-c++ libstdc++-static cmake ninja-build pkgconf-pkg-config libusb1-devel \
+sudo dnf install gcc-c++ libstdc++-static cmake ninja-build pkgconf-pkg-config libusb1-devel openssl-devel \
   ffmpeg-free-devel vulkan-loader-devel glslang
 ```
 
@@ -90,6 +90,20 @@ You also need:
 2. Connect the phone with a USB cable, and open **PC VR** in the app.
 3. Start SteamVR. It looks for headsets only when it starts, so do this last.
 
+### Without the cable
+
+The phone has to be paired once by cable. After that it connects over Wi-Fi, encrypted, to this PC only.
+
+1. Connect the phone by cable as above, open **PC VR** in the app and choose Wi-Fi there.
+2. Unplug it. The PC and the phone must be in the same network. It works best with the PC on a network cable and the phone on 5 GHz Wi-Fi, because Bluetooth
+   controllers share the 2.4 GHz band.
+
+- The phone asks for less over Wi-Fi: 1280x720 at 30 frames a second on a Galaxy Note 4. SteamVR still runs at 60 Hz, and the view follows your head at the screen's
+  rate.
+- The PC's firewall must let port 47810 in, TCP and UDP. Fedora Workstation and Ubuntu normally do. Elsewhere with firewalld:
+  `sudo firewall-cmd --permanent --add-port=47810/tcp --add-port=47810/udp && sudo firewall-cmd --reload`
+- The port is only open while a phone is paired. `build/server/opencardboardlink forget-phones` removes them all.
+
 Ctrl+C ends it. SteamVR stays open and picks it up again when it returns.
 
 ## Settings
@@ -103,6 +117,8 @@ Options on the command line win over `~/.config/opencardboardlink/client.conf`, 
 | `--encoder` | `encoder` | `auto`, `nvenc`, `vaapi` or `software` |
 | | `vaapi_device` | For example `/dev/dri/renderD129` |
 | | `eye_height_m` | Height of your eyes in VR, default 1.65 |
+| `--no-wifi` | `wifi` | `yes` or `no`: let paired phones in over Wi-Fi |
+| | `wifi_port` | Default 47810. Pair the phone again after changing it |
 | `--no-joycons` | `joycons` | `yes` or `no` |
 | | `joycon_hand_speed`, `joycon_body_speed` | Meters per second for the alternate controls |
 | | `joycon_stick_deadzone`, `joycon_pointing_pitch_deg`, `joycon_arm_model` | Fine adjustment |
@@ -120,6 +136,8 @@ build/server/ocl-phone-sim --port 5000 --seconds 10
 build/server/opencardboardlink --port 5000 --test-pattern
 ```
 
+With `--wifi`, the simulator pairs first and then comes back the way a phone does over Wi-Fi. It stays in the list of phones until `forget-phones`.
+
 - `ocl-joycon-test` (in `build/joycon`) shows what the Joy-Cons send.
 - `ocl-video-bench --size 2560x1440 --bitrate 40000` (in `build/video`) measures the encoders. A frame may take at most 16.7 ms at 60 frames a second.
 
@@ -132,6 +150,8 @@ build/server/opencardboardlink --port 5000 --test-pattern
 | SteamVR shows no headset | Start this program and connect the phone first, then restart SteamVR. With another headset installed, see [`forcedDriver`](driver/README.md#register) |
 | Tracking works, but no picture | Look for "No picture" in `~/.local/share/Steam/logs/vrserver.txt` |
 | A game stays on "Waiting" | In SteamVR's menu on the PC, choose **Display VR View**. If the game is there but not on the phone, it is this driver. Please send a [report](#report-a-problem) either way |
+| A game stays on "Waiting" on a PC with two GPUs | SteamVR and the game must use the same one. To put a Direct3D game on SteamVR's, add `DXVK_FILTER_DEVICE_NAME=780M %command%` to its launch options in Steam, with part of the name behind "Taking frames with" in SteamVR's `vrserver.txt`. Not confirmed with this project yet |
+| The phone does not find the PC over Wi-Fi | See that both are in the same network, that it is not a guest network, and that the [firewall](#without-the-cable) lets port 47810 in |
 | Slow or coarse picture | See [below](#slow-or-coarse-picture) |
 | SteamVR Home or the tutorial ends with "Unknown error" | Known on Linux without this driver too ([579](https://github.com/ValveSoftware/SteamVR-for-Linux/issues/579), [899](https://github.com/ValveSoftware/SteamVR-for-Linux/issues/899)). Turn SteamVR Home off in SteamVR's settings and start games directly |
 | Torn or old pieces in the picture (NVIDIA) | Raise [`unsyncedFrameDelayMs`](driver/README.md#settings) |
@@ -171,7 +191,7 @@ Each folder is a library or program with its own tests. They only meet in the he
 | Folder | What it is |
 | --- | --- |
 | `protocol/` | [OCL Protocol](../docs/PROTOCOL.md), the language between PC and phone |
-| `transport/` | USB (Android Open Accessory), and TCP to this PC for tests |
+| `transport/` | USB (Android Open Accessory), Wi-Fi with its pairing, and TCP to this PC for tests |
 | `joycon/` | [Joy-Cons](joycon/README.md): motion, buttons, simulated position |
 | `driver/` | [SteamVR driver](driver/README.md), loaded by SteamVR |
 | `ipc/` | Socket and shared memory between the driver and the client |

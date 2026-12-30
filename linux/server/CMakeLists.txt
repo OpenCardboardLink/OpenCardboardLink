@@ -17,7 +17,7 @@ endif()
 
 # A simulated phone, for trying the PC side without one. It listens on 127.0.0.1 only.
 add_executable(ocl-phone-sim sim/main.cpp)
-target_link_libraries(ocl-phone-sim PRIVATE ocl_common ocl_ipc ocl_protocol Threads::Threads)
+target_link_libraries(ocl-phone-sim PRIVATE ocl_common ocl_ipc ocl_protocol OpenSSL::SSL Threads::Threads)
 ocl_target(ocl-phone-sim)
 pkg_check_modules(OCL_SIM_AV IMPORTED_TARGET libavcodec libavutil)
 if(OCL_SIM_AV_FOUND)
@@ -37,10 +37,12 @@ if(TARGET ocl_transport AND TARGET ocl_video AND TARGET ocl_joycon)
       $<TARGET_FILE:opencardboardlink> $<TARGET_FILE:ocl-phone-sim> --size 640x384 --seconds 4 --min-frames 30)
     add_test(NAME end_to_end_decoder_that_holds_frames COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/end_to_end.sh
       $<TARGET_FILE:opencardboardlink> $<TARGET_FILE:ocl-phone-sim> --size 640x384 --hold 4 --seconds 8 --min-frames 150)
+    add_test(NAME end_to_end_wifi COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/end_to_end.sh
+      $<TARGET_FILE:opencardboardlink> $<TARGET_FILE:ocl-phone-sim> --wifi --size 640x384 --video-fps 30 --seconds 5 --min-frames 60)
     # At full size a slow machine manages only a few frames in a second. The test is that they are right, not how many.
     add_test(NAME end_to_end_full_size COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/end_to_end.sh
       $<TARGET_FILE:opencardboardlink> $<TARGET_FILE:ocl-phone-sim> --seconds 6 --min-frames 3)
-    set_tests_properties(end_to_end_small end_to_end_decoder_that_holds_frames end_to_end_full_size PROPERTIES RUN_SERIAL ON TIMEOUT 90)
+    set_tests_properties(end_to_end_small end_to_end_wifi end_to_end_decoder_that_holds_frames end_to_end_full_size PROPERTIES RUN_SERIAL ON TIMEOUT 90)
   endif()
 else()
   message(STATUS "opencardboardlink is not built: the transport, video or joycon module is missing")

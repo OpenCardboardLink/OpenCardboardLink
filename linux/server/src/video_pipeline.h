@@ -33,8 +33,9 @@ struct Picture {
 struct VideoTarget {
     std::shared_ptr<Sender> sender;
     uint32_t max_width = 0, max_height = 0;
-    uint32_t fps = 60;
+    uint32_t fps = 60;   // of the video
     uint32_t codecs = protocol::kCodecH264;
+    uint32_t every = 1;  // encode only every so many of the pictures that come
 };
 
 /** Counts since the last call of VideoPipeline::take_measurements(). */
@@ -92,6 +93,7 @@ private:
     mutable std::mutex mutex_;  // guards everything below, except the encoder, which belongs to the thread
     std::condition_variable changed_;
     std::optional<Picture> next_;
+    uint64_t taken_at_ = 0;  // render time of the last picture that was not left out for `every`
     std::optional<VideoTarget> target_;
     bool streaming_ = false;
     bool stopping_ = false;

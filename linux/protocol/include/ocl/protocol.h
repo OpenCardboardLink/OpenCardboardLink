@@ -23,6 +23,7 @@ inline constexpr size_t kMaxTransfer = 16383;   // one less than Android's 16384
 inline constexpr size_t kMaxPayload = 16320;    // a full message plus PADDING still fits in one transfer
 inline constexpr size_t kMaxText = 64;
 inline constexpr size_t kMaxCodecConfig = 1024;
+inline constexpr size_t kMaxAddresses = 8;
 inline constexpr uint32_t kMaxFrameSize = 8u << 20;
 /** The Galaxy Note 4's screen. Nothing larger is ever streamed. */
 inline constexpr uint16_t kMaxVideoWidth = 2560, kMaxVideoHeight = 1440;
@@ -36,6 +37,9 @@ enum class Type : uint8_t {
     ModeChange = 0x06,
     AppStatus = 0x07,
     Disconnect = 0x08,
+    WifiRequest = 0x09,
+    WifiOffer = 0x0A,
+    WifiLogin = 0x0B,
     HeadPose = 0x10,
     ControllerPose = 0x11,
     ControllerHaptic = 0x12,
@@ -117,10 +121,31 @@ struct AppStatus {
     std::string text;
 };
 
-enum class DisconnectReason : uint8_t { Closing = 0, ProtocolError = 1, Replaced = 2, UserRequest = 3 };
+enum class DisconnectReason : uint8_t { Closing = 0, ProtocolError = 1, Replaced = 2, UserRequest = 3, NotPaired = 4 };
 
 struct Disconnect {
     DisconnectReason reason = DisconnectReason::Closing;
+};
+
+/** Over the cable: the phone wants to come back without it. */
+struct WifiRequest {};
+
+using WifiKey = std::array<uint8_t, 32>;
+using Sha256 = std::array<uint8_t, 32>;
+
+enum class WifiState : uint8_t { Paired = 0, TurnedOff = 1, NoNetwork = 2 };
+
+struct WifiOffer {
+    WifiState state = WifiState::Paired;  // the rest only means something if Paired, except the text
+    uint16_t port = 0;
+    Sha256 certificate{};
+    WifiKey key{};
+    std::vector<std::array<uint8_t, 4>> addresses;  // at most kMaxAddresses
+    std::string text;                               // name of the PC, or what is wrong
+};
+
+struct WifiLogin {
+    WifiKey key{};
 };
 
 struct HeadPose {
@@ -200,7 +225,7 @@ struct Pong {
 struct Padding {};
 
 using Message = std::variant<Hello, HelloAck, DeviceInfo, HmdConfig, ConfigUpdate, ModeChange, AppStatus, Disconnect,
-                             HeadPose, ControllerPose, ControllerHaptic, VideoConfig, VideoFrame, VideoRequest,
+                             WifiRequest, WifiOffer, WifiLogin, HeadPose, ControllerPose, ControllerHaptic, VideoConfig, VideoFrame, VideoRequest,
                              VideoStats, Ping, Pong, Padding>;
 
 /** Collects whole messages into one transfer, which goes to Transport::write in one piece. Reuse it; it does not shrink. */

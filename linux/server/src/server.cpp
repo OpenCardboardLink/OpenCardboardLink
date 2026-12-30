@@ -45,7 +45,7 @@ protocol::ControllerHaptic to_protocol(const Haptic& h) {
 }
 
 Server::Server(Parts parts, const Config& config, const Extras& extras)
-    : connector_(std::move(parts.connector)), joycons_(std::move(parts.joycons)), verbose_(extras.verbose),
+    : connector_(std::move(parts.connector)), wifi_(std::move(parts.wifi)), joycons_(std::move(parts.joycons)), verbose_(extras.verbose),
       timing_(extras.timing) {
     pipeline_ = std::make_unique<VideoPipeline>(std::move(parts.make_encoder), config);
     if (parts.listener) {
@@ -91,21 +91,27 @@ void Server::phone_loop(const std::atomic<bool>& stop) {
     uint64_t last_session = 0;
     while (!stop) {
         std::string problem;
-        const std::unique_ptr<Transport> transport = connector_->try_connect(problem);
+        std::unique_ptr<Transport> transport = wifi_ ? wifi_->take() : nullptr;
+        wireless_ = transport != nullptr;
+        if (!transport) transport = connector_->try_connect(problem);
         if (!transport) {
             // A phone vanishes for a moment while it switches to accessory mode. That is not worth a message.
             if (!problem.empty()) set_phone_status(problem);
             else if (last_session == 0 || now_ns() - last_session > 3000 * kMs)
-                set_phone_status("not connected. Connect it with a USB cable");
+                set_phone_status("not connected. Connect it with a USB cable, or over Wi-Fi if it is paired");
             sleep_unless(stop, 300ms);
             continue;
         }
-        if (last_session == 0 || now_ns() - last_session > 3000 * kMs) set_phone_status(kOpenApp);
-        Session session(*transport, *this, timing_);
+        if (last_session == 0 || now_ns() - last_session > 3000 * kMs)
+            set_phone_status(wireless_ ? "connecting over Wi-Fi" : kOpenApp);
+        SessionTiming timing = timing_;
+        if (wireless_) timing.write = timing.silence;  // radio has gaps that a cable has not
+        Session session(*transport, *this, timing);
         auto wait = 500ms;
-        switch (session.run(stop)) {
+        switch (session.run(stop, [this] { return wifi_ && wifi_->waiting(); })) {
             case SessionEnd::Stopped: break;
-            case SessionEnd::NotOpen: set_phone_status(kOpenApp); break;
+            case SessionEnd::NotOpen: set_phone_status(wireless_ ? "does not answer over Wi-Fi" : kOpenApp); break;
+            case SessionEnd::Replaced: wait = 0ms; break;
             case SessionEnd::Closed:
                 set_phone_status("connection closed");
                 wait = 100ms;  // a loose cable is back at once
@@ -146,7 +152,7 @@ void Server::phone_ready(const protocol::DeviceInfo& phone, const std::shared_pt
         hmd_.refresh_mhz = plan.refresh_mhz;
         hmd_.ipd_m = phone.ipd_m;
         hmd_.fov = phone.fov;
-        phone_status_ = "connected (" + (phone.model.empty() ? std::string("unknown model") : phone.model) + ")";
+        phone_status_ = (wireless_ ? "connected over Wi-Fi (" : "connected (") + (phone.model.empty() ? std::string("unknown model") : phone.model) + ")";
     }
     char text[200];
     std::snprintf(text, sizeof text,
@@ -159,7 +165,8 @@ void Server::phone_ready(const protocol::DeviceInfo& phone, const std::shared_pt
                           .max_width = std::min(phone.max_video_width, protocol::kMaxVideoWidth),
                           .max_height = std::min(phone.max_video_height, protocol::kMaxVideoHeight),
                           .fps = plan.fps,
-                          .codecs = phone.codecs});
+                          .codecs = phone.codecs,
+                          .every = static_cast<uint32_t>((plan.refresh_mhz + 500) / 1000 / plan.fps)});
     send_hmd_config();
 }
 
@@ -174,6 +181,22 @@ void Server::send_hmd_config() {
     if (sender) sender->send(hmd);
     if (driver_) driver_->set_hmd(to_ipc(hmd));
     if (pattern_) pattern_->set_hmd(hmd);
+}
+
+void Server::wifi_request() {
+    if (wireless_) return;  // a key only ever goes over the cable
+    std::string model;
+    std::shared_ptr<Sender> sender;
+    {
+        const std::lock_guard lock(mutex_);
+        model = phone_model_;
+        sender = sender_;
+    }
+    protocol::WifiOffer offer;
+    offer.state = protocol::WifiState::TurnedOff;
+    offer.text = "Wi-Fi is turned off in the PC client's settings.";
+    if (wifi_) offer = wifi_->pair(model);
+    if (sender) sender->send(offer);
 }
 
 void Server::phone_gone() {
