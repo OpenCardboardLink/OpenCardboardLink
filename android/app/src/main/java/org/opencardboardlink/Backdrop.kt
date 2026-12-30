@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.*
 import android.media.ExifInterface
 import android.media.MediaPlayer
+import android.util.Log
 import java.io.File
 import java.io.IOException
 
@@ -22,6 +23,40 @@ class CustomMedia(private val context: Context) {
     private val audio = File(context.filesDir, "background.mp3")
     val hasImage get() = image.exists()
     val hasAudio get() = audio.exists()
+
+    private val home = File(context.filesDir, "home")
+    val hasHome get() = home.exists()
+
+    fun removeHome() { home.deleteRecursively() }
+
+    /** A home that is ready to be shown. */
+    class Home(val spec: HomeSpec, val model: HomeModel?, val traveler: Traveler?, val sky: Backdrop?, val sound: File?)
+
+    /** Unpacks a home from a file and opens it. If that fails, the one from before stays. */
+    fun importHome(source: File): Home {
+        val next = File(context.filesDir, "home.new")
+        val before = File(context.filesDir, "home.old")
+        next.deleteRecursively()
+        before.deleteRecursively()
+        try {
+            if (!next.mkdirs()) throw IOException("no space for it")
+            HomeFiles.unpack(source, next)
+            HomeFiles.open(next).sound?.let { sound ->
+                try { HomeSound.prepare(sound, next) } catch (e: Exception) { Log.w("CustomMedia", "The home's sound", e) } // perhaps it still plays
+            }
+            home.renameTo(before)
+            if (!next.renameTo(home)) { before.renameTo(home); throw IOException("it cannot be saved") }
+            try { return openHome() } catch (e: Throwable) { home.deleteRecursively(); before.renameTo(home); throw e }
+        } finally { next.deleteRecursively(); before.deleteRecursively() }
+    }
+
+    fun openHome(): Home {
+        val spec = HomeFiles.open(home)
+        val model = spec.model?.let { Gltf.read(it, home, spec.floor, spec.hidden) }
+        val sky = spec.sky?.let { Backdrop(readJpeg(it, MAX_WIDTH, MAX_WIDTH), 0.5f) }
+        val sound = File(home, HomeSound.STEREO).takeIf { it.exists() } ?: spec.sound
+        return Home(spec, model, model?.let { Traveler(spec, Ground(it.solid, it.walkable)) }, sky, sound)
+    }
 
     fun removeImage() { image.delete() }
     fun removeAudio() { audio.delete() }
@@ -75,11 +110,12 @@ class CustomMedia(private val context: Context) {
         try { player.setDataSource(file.path); player.prepare() } finally { player.release() }
     }
 
-    /** A prepared looping player for the chosen sound, or the bundled one. */
-    fun player(custom: Boolean): MediaPlayer {
+    /** A prepared looping player for a home's sound, or else the chosen one, or else the bundled one. */
+    fun player(custom: Boolean, home: File? = null): MediaPlayer {
         val player = MediaPlayer()
         try {
-            if (custom) player.setDataSource(audio.path)
+            if (home != null) player.setDataSource(home.path)
+            else if (custom) player.setDataSource(audio.path)
             else context.assets.openFd("bg.mp3").use { player.setDataSource(it.fileDescriptor, it.startOffset, it.length) }
             player.isLooping = true
             player.prepare()

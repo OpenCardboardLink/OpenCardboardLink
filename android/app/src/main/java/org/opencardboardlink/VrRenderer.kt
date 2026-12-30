@@ -18,6 +18,7 @@ import javax.microedition.khronos.opengles.GL10
 import kotlin.math.*
 
 private const val EXTERNAL = 0x8D65 // GL_TEXTURE_EXTERNAL_OES
+private const val DEPTH24 = 0x81A6 // GL_DEPTH_COMPONENT24_OES
 private const val EYE = 0.032f // half the distance between the eyes, unless a viewer is chosen
 private const val RETICLE_DISTANCE = 2.3f
 private const val THEATRE_RETICLE_DISTANCE = 7.4f // near the screen, or it would be seen double
@@ -58,6 +59,8 @@ class VrRenderer(
     private val media: MediaScene,
     /** The picture from the PC, for [Screen.PC]. */
     private val pc: PcScene,
+    /** A custom home. */
+    private val homeScene: HomeScene,
 ) : GLSurfaceView.Renderer {
     /** Nanoseconds from drawing a frame until it is seen, which the head's rotation is predicted for. */
     @Volatile var lead = Tracker.displayLead(60f)
@@ -66,6 +69,17 @@ class VrRenderer(
         private set
     /** The image all around, or null until it has loaded. */
     @Volatile var backdrop: Backdrop? = null
+    /** The model of a custom home, or null. [backdrop] is behind it. */
+    @Volatile var home: HomeModel? = null
+    /** From the home to the scene, column by column: where the user stands in it. Replaced, never mutated. */
+    @Volatile var homeMatrix = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
+    /** Whether the home was in the last frame. */
+    @Volatile var homeSeen = false
+        private set
+    /** When the user was moved, in milliseconds since the start of the phone. The home then comes up from dark. */
+    @Volatile var movedAt = 0L
+    /** The teleport beam, or null. */
+    @Volatile var arc: Arc? = null
     @Volatile var window: Bitmap? = null
     @Volatile var dock: Bitmap? = null
     /** Shown instead of the dock, or null. */
@@ -202,6 +216,8 @@ class VrRenderer(
     private val rayData = FloatArray(20)
     private val rayMeshes = List(2) { Mesh(buffer(rayData), GL_TRIANGLE_STRIP, 4) } // changed every frame
     private val handScene = HandScene()
+    private val arcData = FloatArray(80 * 10)
+    private val arcMesh = Mesh(buffer(arcData), GL_TRIANGLE_STRIP, 160) // changed every frame
     // The dwell progress ring, clockwise from the top.
     private val ring = Mesh(buffer((0..48).flatMap { i ->
         val a = i * 2 * PI.toFloat() / 48
@@ -228,6 +244,7 @@ class VrRenderer(
         media.created(::program)
         pc.created(::program)
         handScene.created(::program)
+        homeScene.created(::program)
         // After a lost context the open windows need new textures too.
         for (panel in panels) { panel.frames?.release(); panel.titleSlot.texture = 0; panel.titleSlot.source = null; attach(panel) }
     }
@@ -333,7 +350,9 @@ class VrRenderer(
         glBindFramebuffer(GL_FRAMEBUFFER, eyeBuffer)
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, eyeTexture, 0)
         glBindRenderbuffer(GL_RENDERBUFFER, eyeDepth)
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h)
+        // Large homes need the finer steps, or far surfaces flicker through each other.
+        val fine = "GL_OES_depth24" in glGetString(GL_EXTENSIONS).orEmpty()
+        glRenderbufferStorage(GL_RENDERBUFFER, if (fine) DEPTH24 else GL_DEPTH_COMPONENT16, w, h)
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, eyeDepth)
         // Lens correction matters more than the parts of a controller that should be hidden.
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
@@ -418,6 +437,12 @@ class VrRenderer(
         // Between two pictures from the PC it stays dark.
         val surrounded = shown == Screen.MEDIA && media.surrounds || onPc || shown == Screen.PC && window == null
         if (scene > 0f && roomBuffer == 0) loadRoom()
+        val model = home
+        val place = homeMatrix
+        val atHome = homeScene.prepare(model) && !inTheatre && !surrounded
+        homeSeen = atHome
+        if (atHome) homeScene.move()
+        val risen = ((SystemClock.elapsedRealtime() - movedAt) / 250f).coerceIn(0f, 1f)
 
         glViewport(0, 0, width, height)
         glClearColor(0f, 0f, 0f, 1f)
@@ -449,6 +474,10 @@ class VrRenderer(
             mesh.data.put(rayData)
         }
 
+        val beam = if (atHome) arc else null
+        val arcCorners = beam?.let { arcStrip(it.points, arcData) } ?: 0
+        if (beam != null) { arcMesh.data.position(0); arcMesh.data.put(arcData) }
+
         for (eye in 0..1) {
             val projection = FloatArray(16)
             if (optics != null) { // a lens is usually not over the middle, so the view reaches further to one side
@@ -461,6 +490,10 @@ class VrRenderer(
             // The environment is infinitely far away: it turns with the head, without the distance between the eyes.
             val distant = FloatArray(16)
             Matrix.multiplyMM(distant, 0, projection, 0, current, 0)
+            if (model != null) { // the sky turns with the home
+                val turned = place.copyOf().also { it[12] = 0f; it[13] = 0f; it[14] = 0f }
+                Matrix.multiplyMM(distant, 0, distant.copyOf(), 0, turned, 0)
+            }
             shownBackdrop?.let { Matrix.rotateM(distant, 0, it.front * 360f, 0f, 1f, 0f) }
             if (strength > 0f) {
                 glBindFramebuffer(GL_FRAMEBUFFER, eyeBuffer)
@@ -479,6 +512,20 @@ class VrRenderer(
             Matrix.multiplyMM(vp, 0, projection, 0, eyeView, 0)
 
             if (shownBackdrop != null && !inTheatre && !surrounded) draw(flat, sphere, distant, sky.texture, red = shade, green = shade, blue = shade)
+            if (atHome && model != null) {
+                // It reaches further than anything else. Only the two numbers for the depth change with that.
+                val near = 0.1f
+                val far = (model.reach * 2 + 10).coerceIn(100f, 50_000f)
+                val wide = projection.copyOf()
+                wide[10] = -(far + near) / (far - near)
+                wide[14] = -2 * far * near / (far - near)
+                val seen = FloatArray(16)
+                val whole = FloatArray(16)
+                Matrix.multiplyMM(seen, 0, wide, 0, eyeView, 0)
+                Matrix.multiplyMM(whole, 0, seen, 0, place, 0)
+                homeScene.draw(whole, shade * risen)
+                glClear(GL_DEPTH_BUFFER_BIT) // the hands are always in front
+            }
             if (shown == Screen.APPS) for (panel in open) {
                 val at = panel.placement
                 if (panel.frames != null) draw(external, curved(at.shape), placed(vp, at.yaw, at.y), panel.texture, EXTERNAL)
@@ -502,6 +549,7 @@ class VrRenderer(
                 draw(flat, mesh, vp, red = 0.45f, green = 0.72f, blue = 1f, alpha = if (hand.active) 0.6f else 0.25f)
                 if (!hand.active) draw(flat, dot, facing(vp, it), alpha = 0.4f)
             }
+            beam?.let { drawArc(vp, it, arcCorners) }
             spot?.let { dots(facing(vp, it)) } // white dot with a dark rim
             handScene.draw(vp, held, if (inTheatre) 0.3f + 0.7f * Theatre.lights(scene) else 1f)
             // Fixed straight ahead of the head.
@@ -521,6 +569,21 @@ class VrRenderer(
                 draw(flat, mesh, identity, eyeTexture)
             }
         }
+    }
+
+    private fun drawArc(vp: FloatArray, beam: Arc, corners: Int) {
+        val red = if (beam.good) 0.35f else 1f
+        val green = if (beam.good) 0.75f else 0.35f
+        val blue = if (beam.good) 1f else 0.3f
+        if (corners > 0) draw(flat, arcMesh, vp, red = red, green = green, blue = blue, alpha = 0.75f, count = corners)
+        if (!beam.good) return
+        val end = beam.points.size - 3
+        val model = FloatArray(16)
+        Matrix.setIdentityM(model, 0)
+        Matrix.translateM(model, 0, beam.points[end], beam.points[end + 1] + 0.02f, beam.points[end + 2])
+        Matrix.rotateM(model, 0, -90f, 1f, 0f, 0f)
+        Matrix.scaleM(model, 0, 7f, 7f, 1f)
+        draw(flat, ring, FloatArray(16).also { Matrix.multiplyMM(it, 0, vp, 0, model, 0) }, red = red, green = green, blue = blue, alpha = 0.9f)
     }
 
     private fun loadRoom() {

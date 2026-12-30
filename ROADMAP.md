@@ -40,6 +40,7 @@ Status is **done**, **working**, **paused** (waits for another change to the sam
 | 20 | [Built-in scenes](#20-built-in-scenes) | done | 14 |
 | 21 | [Third review](#21-third-review) | done | 15 to 20 |
 | 22 | [Two Joy-Con hands](#22-two-joy-con-hands) | done | 13 |
+| 23 | [Custom homes](#23-custom-homes) | done | 20, 22 |
 
 ### 0. Popups and notifications in VR
 
@@ -155,6 +156,11 @@ This stays rotation only (3DoF).
 - A ray from each Joy-Con. The one whose button you press gets the pointer.
 - 3D models of the Joy-Cons, placed by an arm model from their rotation. This is a guess, not measured 6DoF.
 
+### 23. Custom homes
+
+- A [home format](docs/HOMES.md): a 3D model, or only a 360 picture for slow phones. Also opens the `scene.zip` of Quest homes.
+- Teleport and turn in it with the right Joy-Con's stick.
+
 ## PC VR steps
 
 SteamVR support. The Linux client lives in `linux/`; `windows/` stays empty until work on Windows starts. Each part has its own
@@ -218,6 +224,7 @@ None of the steps count as confirmed until they were tried on a phone. Android 6
 - [x] Joy-Cons stop blinking in VR, say "is ready", and every press counts
 - [ ] On a Galaxy Note 4: pair a Joy-Con anew and open VR. Bluetooth restarts once by itself, then the Joy-Con works and other pairings still do
 - [ ] Two Joy-Cons: both rays and models show, tilt the right way, and a button moves the pointer to its hand
+- [ ] A Quest home's scene.zip opens, looks right and moves smoothly, its sound plays, and the right stick teleports and turns
 - [ ] Several browser tabs, and they return after a restart
 - [ ] Quick: brightness, music buttons and the timer
 - [ ] Changing a window's size, and saving and opening a layout

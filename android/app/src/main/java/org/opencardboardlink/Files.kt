@@ -8,6 +8,7 @@ import java.io.IOException
 enum class Media(val label: String, val extensions: Set<String>) {
     IMAGE("JPG", setOf("jpg", "jpeg")),
     AUDIO("MP3", setOf("mp3")),
+    HOME("3D home", setOf("oclhome", "zip", "glb", "ovrscene", "apk")),
 }
 
 class Entry(val file: File, val folder: Boolean)
