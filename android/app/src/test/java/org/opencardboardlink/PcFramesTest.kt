@@ -45,6 +45,20 @@ class PcFramesTest {
         assertEquals(listOf(Stat(1, 1, now, now + 5, 0), Stat(1, 2, now, now + 9, 0)), stats)
     }
 
+    @Test fun aLostDecoderHidesThePictureUntilTheNext() {
+        ready()
+        val a = send(1, true)
+        frames.decoded(a, now)
+        frames.shown(a, now, out)
+        frames.gone()
+        assertFalse(frames.visible)
+        assertFalse(frames.shown(a, now, out))
+        val b = send(2, true)
+        frames.decoded(b, now)
+        assertTrue(frames.shown(b, now, out))
+        assertTrue(frames.visible)
+    }
+
     @Test fun olderPicturesAreGivenUpForTheNewest() {
         ready()
         val times = (1..3).map { send(it, it == 1) }

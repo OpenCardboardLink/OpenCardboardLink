@@ -44,6 +44,9 @@ class PcStatus {
         if (state == STREAMING) trouble = ""
     }
 
+    /** The PC says that no picture is coming, so the last one must not stay. */
+    val over get() = state == NO_STEAMVR || state == PROBLEM
+
     /** [playing] is whether there is a picture. */
     fun step(playing: Boolean) = when {
         fast == null -> PcStep.CHECKING

@@ -254,7 +254,7 @@ class PcHands(private val clock: () -> Long, private val send: (HandPose) -> Uni
         var menu = false
         for (side in sides) if (side.pose.connected) {
             fill(side)
-            if (side.pose.buttons and HandPose.MENU != 0) menu = true
+            if (side.pose.buttons and (HandPose.MENU or HandPose.SYSTEM) != 0) menu = true // a left Joy-Con may have only one
             submit(side)
         }
         if (!menu) menuSince = 0 else if (menuSince == 0L) menuSince = clock()
@@ -280,9 +280,10 @@ class PcHands(private val clock: () -> Long, private val send: (HandPose) -> Uni
         val pose = side.pose
         pose.buttons = buttons or if (side.pull > 0.5f) HandPose.TRIGGER else 0
         // The directions are the same stick as the analog values, only coarser.
-        val analog = side.stick[0] != 0f || side.stick[1] != 0f
+        // A stick at rest is not exactly 0.
+        val analog = x == 0 && y == 0 || abs(side.stick[0]) > 0.2f || abs(side.stick[1]) > 0.2f
         pose.x = (if (analog) side.stick[0] else x.toFloat()).coerceIn(-1f, 1f)
-        pose.y = (if (analog) -side.stick[1] else y.toFloat()).coerceIn(-1f, 1f)
+        pose.y = (if (analog) 0f - side.stick[1] else y.toFloat()).coerceIn(-1f, 1f)
         if (!analog && x != 0 && y != 0) { pose.x *= DIAGONAL; pose.y *= DIAGONAL }
         pose.trigger = if (side.pull > 0f) side.pull.coerceAtMost(1f) else if (buttons and HandPose.TRIGGER != 0) 1f else 0f
         pose.grip = if (buttons and HandPose.GRIP != 0) 1f else 0f

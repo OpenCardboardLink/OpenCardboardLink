@@ -94,6 +94,23 @@ class PcSessionTest {
         assertEquals(2, stream.await(6).get().toInt())
     }
 
+    @Test fun thePcRecentersOnlyWithTheHeadItBelongsTo() {
+        val stream = connect()
+        session.mode = PcMode.PC
+        stream.await(6)
+        val tracker = Tracker().apply { start(TrackingSource.GAME_ROTATION) }
+        session.recenter() // the renderer has not followed yet
+        val now = System.nanoTime()
+        tracker.rotation(floatArrayOf(0f, 0f, 0f, 1f), now, now)
+        session.track(tracker, 0.5f)
+        val types = mutableListOf<Int>()
+        while (5 !in types) {
+            val all = ByteBuffer.wrap(stream.sent.poll(2, TimeUnit.SECONDS) ?: break).order(ByteOrder.LITTLE_ENDIAN)
+            while (all.hasRemaining()) { val at = all.position(); types += all.get(at + 5).toInt(); all.position(at + 24 + all.getInt(at + 12)) }
+        }
+        assertTrue("$types", 16 in types && types.indexOf(16) < types.indexOf(5))
+    }
+
     @Test fun everySessionGetsTheBitrate() {
         session.bitrate = 30
         for (number in 1..2) {

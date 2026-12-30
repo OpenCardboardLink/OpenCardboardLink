@@ -36,12 +36,13 @@ class PcSession(private val picture: PcPicture, private val status: PcStatus, pr
     private val turned = DoubleArray(4)
     private val rates = DoubleArray(3)
     private var measuredAt = 0L
+    private var toldYaw = Float.NaN
 
     /** What this phone can show. Needed before the first [open]. */
     fun phone(info: PhoneInfo) { this.info = info; link?.phone(info) }
 
-    /** The view was recentered, so everything that points does so ahead. */
-    fun recenter() { hands.recenter(); link?.recenter() }
+    /** The view is recentered, so everything that points does so ahead. The PC is told by [track]. */
+    fun recenter() = hands.recenter()
 
     /** On the tracking thread, after each sample. [yawOffset] is the renderer's. */
     fun track(tracker: Tracker, yawOffset: Float) {
@@ -50,7 +51,11 @@ class PcSession(private val picture: PcPicture, private val status: PcStatus, pr
         if (time <= measuredAt) return // also without a pose
         measuredAt = time
         head.set(turned, rates, tracker.turn, yawOffset)
-        link?.head(time, head.rotation, head.spin, true)
+        link?.let {
+            it.head(time, head.rotation, head.spin, true)
+            // Not before the head that it belongs to, or the PC would turn its controllers to where the head was.
+            if (yawOffset != toldYaw) { toldYaw = yawOffset; it.recenter() }
+        }
         hands.head(time, head.rotation, head.spin)
     }
 

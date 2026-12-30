@@ -1208,7 +1208,7 @@ class MainActivity : Activity(), SensorEventListener {
     /** Once per frame: shows the page while there is no picture from the PC, and only the picture while there is one. */
     private fun updatePc() {
         if (page != Page.PCVR) return
-        if (pcFocus.update(renderer.pcSeen, SystemClock.uptimeMillis())) {
+        if (pcFocus.update(renderer.pcSeen && !pc.status.over, SystemClock.uptimeMillis())) {
             faceMenu()
             render()
             if (pcFocus.immersed) focus(null)
@@ -3054,7 +3054,8 @@ class MainActivity : Activity(), SensorEventListener {
                     lines.forEachLine { line ->
                         later {
                             if (line.startsWith("B ")) press(line.substring(2))
-                            else if (handOver() && pc.session.hands.line(line)) {}
+                            // Those two end in press() as well, where your own Home button is known.
+                            else if (!line.startsWith("R ") && !line.startsWith("G ") && handOver() && pc.session.hands.line(line)) {}
                             else if (line.startsWith("S ")) { toast(line.substring(2)); repaintDock() }
                             else if (line.startsWith("R ")) trigger(line.substring(2) != "0")
                             else if (line.startsWith("Z ")) turnedHand(line)

@@ -112,6 +112,14 @@ class PcPageTest {
         assertEquals("Bitrate: auto", bitrateLabel(0))
     }
 
+    @Test fun theLastPictureDoesNotStayWithoutSteamVr() {
+        status.told(2, "")
+        assertFalse(status.over)
+        for (state in listOf(0, 3)) { status.told(state, ""); assertTrue(status.over) }
+        status.told(1, "")
+        assertFalse(status.over)
+    }
+
     @Test fun thePictureHidesThePage() {
         val focus = PcFocus()
         assertFalse(focus.update(false, 100_000))

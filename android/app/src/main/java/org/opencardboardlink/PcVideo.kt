@@ -199,7 +199,7 @@ class PcVideo(private val reports: PcReports, private val problem: (String) -> U
         if (failures > 0 || !worked) plain = true
         worked = false
         failures++
-        if (failures == TELL_AFTER) problem("The phone's video decoder $what")
+        if (failures == TELL_AFTER) { frames.gone(); problem("The phone's video decoder $what") }
         handler.removeCallbacks(opening)
         // At once the first time. What is still to be decoded is of no use then.
         handler.postDelayed(opening, PAUSES[(failures - 1).coerceAtMost(PAUSES.size - 1)])

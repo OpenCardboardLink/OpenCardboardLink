@@ -198,7 +198,7 @@ phone yet.
 
 - Controllers connected to the phone are your hands in VR: a gamepad is both, a Joy-Con is one. Only rotation is tracked. Joy-Cons
   connected to the PC instead can also [move the hands](../linux/README.md) with buttons.
-- **Menu:** press PS, Home or your own Home button, or hold a Menu button for 1.5 seconds. It has Continue, Recenter, Bitrate and Leave.
+- **Menu:** press PS, Home or your own Home button, or hold a Menu or Select (Create, Minus) button for 1.5 seconds. It has Continue, Recenter, Bitrate and Leave.
 - **Looking down** shows the bar, for a screen tap or gaze select. Controllers stay with the game.
 - **Bitrate** is the highest one. Auto leaves it to the PC, about 40 Mbit/s for the largest picture, and returns with the next connection.
 - If you connect a PC while you do something else in VR, you only get a message, and the button reads "PC ready".

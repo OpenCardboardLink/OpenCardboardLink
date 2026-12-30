@@ -87,6 +87,9 @@ class PcFrames(private val reports: PcReports) {
         waiting = true
     }
 
+    /** The decoder does not come back for now. The next picture shows itself again. */
+    @Synchronized fun gone() = hide()
+
     private fun hide() {
         for (slot in ring) slot.hidden = true
         visible = false

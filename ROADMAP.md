@@ -165,7 +165,7 @@ folder, so that parts can be built side by side.
 | P7 | Android: protocol and USB connection | done | P6 |
 | P8 | Android: decode and show the video, send head rotation and controllers | done | P7 |
 | P9 | Android: PC VR page, reconnecting and messages | done | P8 |
-| P10 | Review of all PC VR parts, and a try with a real phone, PC and SteamVR | working | P9 |
+| P10 | Review of the phone's PC VR parts (done), and a try with a real phone, PC and SteamVR | next | P9 |
 | P11 | Windows client | next | P10 |
 
 P1 to P9 have not been tried with SteamVR, a phone or Joy-Cons.
@@ -186,10 +186,10 @@ Several agents work on this. These rules keep their changes from colliding.
 
 | Files | Owner now | After that |
 | --- | --- | --- |
-| `MainActivity.kt`, `VrRenderer.kt`, `Ui.kt`, `UiPainter.kt`, `Theatre.kt`, `Pointer.kt` | P10 | |
+| `MainActivity.kt`, `VrRenderer.kt`, `Ui.kt`, `UiPainter.kt`, `Theatre.kt`, `Pointer.kt` | nobody | |
 | `Helper.kt`, `Controls.kt`, `Motion.kt` | nobody | |
 | `Browser.kt`, `Downloads.kt`, `DownloadInfo.kt`, `Bookmarks.kt`, `AdBlock.kt`, `Tabs.kt` | nobody | |
-| `linux/`, `windows/`, `docs/PROTOCOL.md`, `.github/workflows/linux.yml` | P1 to P6 | P11 |
+| `linux/`, `windows/`, `docs/PROTOCOL.md`, `.github/workflows/linux.yml` | nobody | P11 |
 | `README.md`, `AGENTS.md`, `docs/`, `android/README.md` | Coordinator | |
 | `ROADMAP.md`, `.github/workflows/tests.yml` | Coordinator | |
 

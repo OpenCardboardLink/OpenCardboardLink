@@ -241,6 +241,21 @@ class PcInputTest {
         assertArrayEquals(floatArrayOf(0f, 0f, 0f, 1f), right.rotation, 0f)
     }
 
+    @Test fun aRestingStickLeavesTheDirectionsAlone() {
+        hands.press("ax:-1")
+        hands.stick(true, 0.004f, -0.004f)
+        assertEquals(-1f, left.x)
+        hands.stick(true, 0.6f, 0f)
+        assertEquals(0.6f, left.x)
+    }
+
+    @Test fun aHeldSelectButtonLeavesToo() {
+        hands.press("ds:CREATE")
+        assertFalse(hands.leaves())
+        time += 2_000_000_000
+        assertTrue(hands.leaves())
+    }
+
     @Test fun leavesWithHomeOrAHeldMenuButton() {
         assertFalse(hands.leaves())
         hands.press("ds:PS")

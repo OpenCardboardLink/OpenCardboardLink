@@ -117,6 +117,7 @@ class PcUsb(private val context: Context, private val connected: (PcStream) -> U
     }
 
     private fun use(new: PcStream) {
+        asked = null // losing the permission later is a new question
         stream?.close()
         stream = new
         state = State.OPEN
