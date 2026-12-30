@@ -131,6 +131,7 @@ build/server/opencardboardlink --port 5000 --test-pattern
 | The phone is not found | Set its USB mode to file transfer, or turn on USB debugging. Some cables only charge |
 | SteamVR shows no headset | Start this program and connect the phone first, then restart SteamVR. With another headset installed, see [`forcedDriver`](driver/README.md#register) |
 | Tracking works, but no picture | Look for "No picture" in `~/.local/share/Steam/logs/vrserver.txt` |
+| A game stays on "Waiting" | In SteamVR's menu on the PC, choose **Display VR View**. If the game is there but not on the phone, it is this driver. Please send a [report](#report-a-problem) either way |
 | Slow or coarse picture | See [below](#slow-or-coarse-picture) |
 | SteamVR Home or the tutorial ends with "Unknown error" | Known on Linux without this driver too ([579](https://github.com/ValveSoftware/SteamVR-for-Linux/issues/579), [899](https://github.com/ValveSoftware/SteamVR-for-Linux/issues/899)). Turn SteamVR Home off in SteamVR's settings and start games directly |
 | Torn or old pieces in the picture (NVIDIA) | Raise [`unsyncedFrameDelayMs`](driver/README.md#settings) |
@@ -139,6 +140,15 @@ build/server/opencardboardlink --port 5000 --test-pattern
 | Joy-Con buttons also do something on the desktop | Turn off Steam Input for them |
 
 Flatpak Steam keeps its files elsewhere, so `install-driver` does not find it.
+
+### Report a problem
+
+After trying it, run this and send what it prints. It has the GPU, `status-check`, and the lines about this driver, games and errors from SteamVR's
+logs. It sends nothing by itself.
+
+```bash
+sh linux/report.sh > report.txt
+```
 
 ### Slow or coarse picture
 

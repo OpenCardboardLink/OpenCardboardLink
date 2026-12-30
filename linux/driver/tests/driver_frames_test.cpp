@@ -243,6 +243,20 @@ TEST(destroyed_textures_are_skipped) {
     CHECK(!s.next(frame, 100));
 }
 
+TEST(textures_of_others_are_skipped_and_left_alone) {
+    Session s;
+    vr::SharedTextureHandle_t other = 0;
+    CHECK(s.resources->NewSharedVulkanImage(VK_FORMAT_R8G8B8A8_SRGB, kWidth, kHeight, true, false, false, false, true, 1,
+                                            1, 0, driver::kSharedImageUsage, &other));
+    s.submit(other, kFull, other, kFull);
+    s.present();
+    ipc::FrameReady frame;
+    CHECK(!s.next(frame, 100));
+    CHECK(s.resources->alive() == 1);  // looking at it took nothing away
+    s.resources->UnrefResource(other);
+    CHECK(s.resources->alive() == 0);  // and kept nothing
+}
+
 TEST(indices_rotate) {
     Session s;
     const auto a = s.create(kWidth, kHeight, VK_FORMAT_R8G8B8A8_SRGB);

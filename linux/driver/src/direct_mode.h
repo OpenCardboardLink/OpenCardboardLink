@@ -79,6 +79,8 @@ private:
     void process(const Frame& frame, const Gpu& gpu);
     bool wait_until_written(const Frame& frame, const Gpu& gpu) const;
     void dropped(const char* why);
+    /** Says once for each texture why it cannot be shown. Otherwise the last picture just stays, as if the game hung. */
+    void explain(vr::SharedTextureHandle_t handle, const Eye& eye);
 
     FrameSink& sink_;
     const Vsync& vsync_;
@@ -100,6 +102,8 @@ private:
         vr::HmdMatrix34_t pose;
     };
     std::vector<Submitted> submitted_;  // since the last Present
+    std::vector<vr::SharedTextureHandle_t> explained_;
+    uint32_t created_ = 0;  // sets, for the log
     std::optional<Frame> pending_, active_;
     uint64_t last_present_vsync_ = 0;
     uint32_t missed_vsyncs_ = 0;
