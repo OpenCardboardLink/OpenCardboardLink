@@ -67,14 +67,38 @@ class UiTest {
         assertEquals(-1, neighbor(emptyList(), -1, Action.DOWN))
     }
 
+    /** What the D-pad gets to, starting at [from], where left and right do something else on the [slider]. */
+    private fun reachable(rects: List<FloatArray>, from: Int, slider: Int = -1): Set<Int> {
+        val reached = mutableSetOf(from)
+        do {
+            val before = reached.size
+            for (at in reached.toList()) for (way in listOf(Action.LEFT, Action.RIGHT, Action.UP, Action.DOWN))
+                if (at != slider || way == Action.UP || way == Action.DOWN) reached += neighbor(rects, at, way)
+        } while (reached.size > before)
+        return reached
+    }
+
+    private val dock = (0..7).map { floatArrayOf(236f + it * 129f, 878f, 125f, 176f) }
+
+    @Test fun dpadReachesAllControllerSettings() {
+        val page = listOf(220f, 510f, 800f).map { floatArrayOf(it, 250f, 260f, 260f) } +
+            listOf(floatArrayOf(490f, 640f, 300f, 80f)) + dock
+        for (from in page.indices) assertEquals(page.indices.toSet(), reachable(page, from))
+        for (card in 0..2) assertEquals(3, neighbor(page, card, Action.DOWN))
+    }
+
     @Test fun dpadStopsAtAWideTileBelow() {
-        val settings = listOf(220f, 510f, 800f).map { floatArrayOf(it, 250f, 260f, 260f) } +
-            listOf(floatArrayOf(220f, 560f, 840f, 140f)) + // the slider
-            (0..6).map { floatArrayOf(236f + it * 146f, 878f, 140f, 176f) } // the dock
+        val settings = listOf(220f, 510f, 800f).map { floatArrayOf(it, 150f, 260f, 220f) } +
+            listOf(floatArrayOf(220f, 392f, 840f, 140f)) + // the slider
+            listOf(90f, 462f, 834f).map { floatArrayOf(it, 564f, 356f, 76f) } + // the viewer, start with phone and theatre
+            listOf(90f, 370f, 650f, 930f).map { floatArrayOf(it, 666f, 260f, 76f) } +
+            dock
         for (card in 0..2) assertEquals(3, neighbor(settings, card, Action.DOWN))
-        for (button in 4..10) assertEquals(3, neighbor(settings, button, Action.UP))
-        assertEquals(1, neighbor(settings, 3, Action.UP))
-        assertTrue(neighbor(settings, 3, Action.DOWN) in 4..10)
+        assertEquals(5, neighbor(settings, 3, Action.DOWN))
+        for (button in 4..6) assertEquals(3, neighbor(settings, button, Action.UP))
+        for (button in 7..10) assertTrue(neighbor(settings, button, Action.UP) in 4..6)
+        for (button in 11..18) assertTrue(neighbor(settings, button, Action.UP) in 7..10)
+        assertEquals(settings.indices.toSet(), reachable(settings, 3, slider = 3))
     }
 
     @Test fun dwellActivatesOnceUntilTheGazeMoves() {

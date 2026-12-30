@@ -15,6 +15,8 @@ private val CARD = Color.rgb(45, 48, 56)
 private val CARD_HOVER = Color.rgb(68, 73, 86)
 private val ACCENT = Color.rgb(45, 136, 255)
 private val MUTED = Color.rgb(170, 174, 184)
+private val AMBER = Color.rgb(255, 184, 77)
+private val RED = Color.rgb(255, 112, 102)
 
 /** What the main window shows. */
 class WindowSpec(
@@ -27,7 +29,6 @@ class UiPainter(private val context: Context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val icons = HashMap<Int, Drawable>()
-    private val appIcons = HashMap<Tile, Drawable>()
 
     fun window(spec: WindowSpec, hover: Tile?, appIcon: (Tile) -> Drawable?): Bitmap {
         val bitmap = Bitmap.createBitmap(PANEL_WIDTH, WINDOW_HEIGHT, Bitmap.Config.ARGB_8888)
@@ -61,21 +62,27 @@ class UiPainter(private val context: Context) {
         write(canvas, label, 28f, 47f, 34f, Color.WHITE, Paint.Align.LEFT, maxWidth = buttons.minOf { it.x } - 40f)
         for (button in buttons) {
             if (button === hover) box(canvas, button.x, button.y, button.w, button.h, 26f, CARD_HOVER)
+            else if (button.active) box(canvas, button.x, button.y, button.w, button.h, 26f, Color.argb(90, 255, 255, 255))
             icon(canvas, button.icon, button.x + button.w / 2, button.y + button.h / 2, 44f, Color.WHITE)
         }
         return bitmap
     }
 
-    fun dock(tiles: List<Tile>, hover: Tile?, time: String, battery: String, toast: String): Bitmap {
+    fun dock(tiles: List<Tile>, hover: Tile?, time: String, status: StatusLine, toast: String): Bitmap {
         val bitmap = Bitmap.createBitmap(PANEL_WIDTH, DOCK_HEIGHT, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         toast(canvas, toast)
         box(canvas, 0f, 70f, PANEL_WIDTH.toFloat(), DOCK_HEIGHT - 70f, 60f, PANEL)
-        write(canvas, time, 130f, 165f, 48f, Color.WHITE, Paint.Align.CENTER, bold = true)
-        write(canvas, battery, 130f, 210f, 28f, MUTED, Paint.Align.CENTER)
+        val up = if (status.problem.isEmpty()) 0f else 24f // makes room for a third line
+        write(canvas, time, 130f, 165f - up, 48f, Color.WHITE, Paint.Align.CENTER, bold = true)
+        write(canvas, status.battery, 130f, 210f - up, 28f, color(status.batteryConcern), Paint.Align.CENTER, maxWidth = 200f)
+        if (status.problem.isNotEmpty())
+            write(canvas, status.problem, 130f, 226f, 28f, color(status.problemConcern), Paint.Align.CENTER, maxWidth = 200f)
         for (tile in tiles) draw(canvas, tile, tile === hover) { null }
         return bitmap
     }
+
+    private fun color(concern: Concern) = when (concern) { Concern.NONE -> MUTED; Concern.WARN -> AMBER; Concern.ALERT -> RED }
 
     /** The keyboard, with messages above it as on the bottom bar it replaces. */
     fun keyboard(keys: List<Tile>, hover: Tile?, toast: String): Bitmap {
@@ -125,14 +132,18 @@ class UiPainter(private val context: Context) {
             }
             Tile.Kind.APP -> {
                 if (hover) card(canvas, tile, true)
-                val icon = appIcons[tile] ?: appIcon(tile)?.also { appIcons[tile] = it }
-                icon?.let {
+                appIcon(tile)?.let {
                     it.setBounds((cx - 55).toInt(), (tile.y + 16).toInt(), (cx + 55).toInt(), (tile.y + 126).toInt())
                     it.draw(canvas)
                 }
                 if (tile.active) { // opens in VR
                     box(canvas, cx + 22, tile.y + 92, 66f, 40f, 20f, ACCENT)
                     write(canvas, "VR", cx + 55, tile.y + 122, 28f, Color.WHITE, Paint.Align.CENTER, bold = true)
+                }
+                if (tile.badge != 0) {
+                    paint.color = PANEL
+                    canvas.drawCircle(cx - 55, tile.y + 34, 26f, paint)
+                    icon(canvas, tile.badge, cx - 55, tile.y + 34, 38f, Color.WHITE)
                 }
                 write(canvas, tile.label, cx, tile.y + 166f, 26f, Color.WHITE, Paint.Align.CENTER, maxWidth = tile.w - 16)
             }
@@ -187,6 +198,9 @@ class UiPainter(private val context: Context) {
             }
             Tile.Kind.BUTTON -> {
                 box(canvas, tile.x, tile.y, tile.w, tile.h, tile.h / 2, if (hover) ACCENT else CARD)
+                if (tile.active) ring(canvas) {
+                    canvas.drawRoundRect(RectF(tile.x, tile.y, tile.x + tile.w, tile.y + tile.h), tile.h / 2, tile.h / 2, it)
+                }
                 write(canvas, tile.label, cx, cy + 11, 32f, Color.WHITE, Paint.Align.CENTER, maxWidth = tile.w - 32)
             }
         }

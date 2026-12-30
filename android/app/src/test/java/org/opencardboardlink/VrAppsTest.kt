@@ -15,10 +15,11 @@ class VrAppsTest {
         assertTrue(VrApps.leaves("B ds:PS", emptySet()))
         assertTrue(VrApps.leaves("B Joy-Con_(R):1:316:1", emptySet()))
         assertTrue(VrApps.leaves("B Joy-Con_(L):1:309:1", bound))
+        assertTrue(VrApps.leaves("B k:110", emptySet()))
     }
 
     @Test fun otherInputStaysInTheApp() {
-        for (line in listOf("B ds:OPTIONS", "B ds:CROSS", "B Joy-Con_(L):1:309:1", "U", "R 1", "P 0.5 0.0", "ds:PS"))
+        for (line in listOf("B ds:OPTIONS", "B ds:CROSS", "B Joy-Con_(L):1:309:1", "B k:108", "U k:110", "U", "R 1", "P 0.5 0.0", "ds:PS"))
             assertFalse(line, VrApps.leaves(line, emptySet()))
     }
 

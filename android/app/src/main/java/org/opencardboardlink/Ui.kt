@@ -57,6 +57,8 @@ class Tile(
     var detail = ""
     /** Position of a slider, 0..1. */
     var value = 0f
+    /** An icon in the corner of an app, or 0. */
+    var badge = 0
     /** Left end and length of a slider's track. */
     val trackX get() = x + 40f
     val trackWidth get() = w - 80f
