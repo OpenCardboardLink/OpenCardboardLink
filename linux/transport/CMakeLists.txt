@@ -1,0 +1,18 @@
+pkg_check_modules(LIBUSB REQUIRED IMPORTED_TARGET libusb-1.0>=1.0.21)
+
+add_library(ocl_transport STATIC src/android_usb.cpp src/loopback.cpp src/usb_connector.cpp src/usb_link.cpp)
+target_include_directories(ocl_transport PUBLIC include)
+target_link_libraries(ocl_transport PUBLIC ocl_common PRIVATE PkgConfig::LIBUSB Threads::Threads)
+ocl_target(ocl_transport)
+
+ocl_test(loopback_test SOURCES tests/loopback_test.cpp LIBS ocl_transport Threads::Threads)
+
+# The same sources against a pretend libusb with pretend phones, so this needs no hardware.
+ocl_test(usb_test SOURCES tests/usb_test.cpp tests/fake_libusb.cpp src/android_usb.cpp src/usb_connector.cpp
+         src/usb_link.cpp LIBS Threads::Threads)
+if(TARGET usb_test)
+  target_include_directories(usb_test PRIVATE include src ${LIBUSB_INCLUDE_DIRS})
+endif()
+
+# Must sort before systemd's 73-seat-late.rules, which acts on the uaccess tag.
+install(FILES 70-opencardboardlink-usb.rules DESTINATION lib/udev/rules.d)

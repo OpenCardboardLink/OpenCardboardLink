@@ -1,0 +1,9 @@
+{
+   "driver_opencardboardlink" : {
+      "enable" : true,
+      "startupWaitSeconds" : 3.0,
+      "gpu" : "",
+      "unsyncedFrameDelayMs" : 4,
+      "connectionName" : ""
+   }
+}

@@ -1,0 +1,29 @@
+# Lets the person sitting at this PC open an Android phone, which OpenCardboardLink needs to switch it to accessory
+# mode and to talk to it afterwards. Other users and services get no access.
+# Install as /etc/udev/rules.d/70-opencardboardlink-usb.rules. The number must stay below 73.
+
+ACTION=="remove", GOTO="opencardboardlink_usb_end"
+SUBSYSTEM!="usb", GOTO="opencardboardlink_usb_end"
+ENV{DEVTYPE}!="usb_device", GOTO="opencardboardlink_usb_end"
+
+# Phones in accessory mode: alone, with adb, with audio, with both.
+ATTR{idVendor}=="18d1", ATTR{idProduct}=="2d00|2d01|2d04|2d05", TAG+="uaccess", GOTO="opencardboardlink_usb_end"
+
+# Hubs and printers. Some printers come from makers of phones.
+ATTR{bDeviceClass}=="09", GOTO="opencardboardlink_usb_end"
+ENV{ID_USB_INTERFACES}=="*:0701??:*", GOTO="opencardboardlink_usb_end"
+
+# Phones as they are when plugged in. Any maker: adb, file transfer (MTP). Recent systemd allows these by itself.
+ENV{ID_USB_INTERFACES}=="*:ff4201:*|*:060101:*", TAG+="uaccess", GOTO="opencardboardlink_usb_end"
+
+# MTP before Android 8 uses the anonymous class ff/ff/00, as many network adapters do, so here the maker decides.
+# e0/01/03 is a phone that shares its network connection. Keep in step with src/android_usb.cpp.
+ENV{ID_USB_INTERFACES}!="*:ffff00:*|*:e00103:*", GOTO="opencardboardlink_usb_end"
+# Samsung, Qualcomm, HTC, MediaTek, Sony, LG, Hisense, Huawei
+ATTR{idVendor}=="04e8|05c6|0bb4|0e8d|0fce|1004|109b|12d1", TAG+="uaccess"
+# Spreadtrum, Google, ZTE, TCL, Coolpad, Rockchip, Motorola, Oppo, Xiaomi
+ATTR{idVendor}=="1782|18d1|19d2|1bbb|1ebf|2207|22b8|22d9|2717", TAG+="uaccess"
+# Meizu, BQ, OnePlus, Micromax, Fairphone, LeEco, Vivo, Nokia, Essential
+ATTR{idVendor}=="2a45|2a47|2a70|2a96|2ae5|2b0e|2d95|2e04|2e17", TAG+="uaccess"
+
+LABEL="opencardboardlink_usb_end"
