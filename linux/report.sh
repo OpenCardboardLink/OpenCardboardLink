@@ -19,6 +19,10 @@ report() {
     section status-check
     if [ -x "$client" ]; then "$client" status-check 2>&1; else echo "not found: $client"; fi
 
+    # What the app found out about the phone's video decoder. Needs USB debugging.
+    section "Phone's video sizes"
+    if command -v adb >/dev/null; then timeout 10 adb logcat -d -s PcVideo 2>&1 | tail -n 40; else echo "adb is not installed"; fi
+
     for logs in "$HOME/.local/share/Steam/logs" "$HOME/.steam/steam/logs"; do
         [ -d "$logs" ] && break
     done
