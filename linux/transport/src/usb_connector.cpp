@@ -38,7 +38,11 @@ constexpr const char* kDenied =
     "then plug the phone in again";
 constexpr const char* kBusy = "Another program is using the phone's USB connection. Close it";
 constexpr const char* kNoAccessory = "This phone does not support USB accessories, so it cannot be used over USB";
-constexpr const char* kNoSwitch = "The phone did not switch to accessory mode. Unplug it and plug it in again";
+constexpr const char* kNoSwitch = "The phone is in accessory mode, but offers no connection. Unplug it and plug it in again";
+constexpr const char* kStayed =
+    "The phone accepts the request to switch to accessory mode, but Android does not follow it. Restart the phone";
+constexpr const char* kLost =
+    "The phone left the bus to switch to accessory mode and did not come back. Unplug it, or try another cable or port";
 constexpr const char* kSwitching = "Waiting for the phone to switch to accessory mode";
 constexpr const char* kNoAnswer = "The phone does not answer. Unlock it, or unplug it and plug it in again";
 
@@ -155,6 +159,8 @@ private:
             return nullptr;
         }
         const std::vector<Found> devices = scan(problem);
+        if (std::any_of(devices.begin(), devices.end(), [](const Found& f) { return is_accessory(f.info) || may_be_phone(f.info); }))
+            lost_ = false;
 
         bool reset_wanted = false;
         if (last_link_) {
@@ -187,6 +193,7 @@ private:
                 return nullptr;
             }
             switching_until_.reset();
+            tell_failed_switch(devices);
         }
 
         for (const Found& found : devices) {
@@ -195,17 +202,32 @@ private:
             if (k.ignore) {
                 if (k.verdict) problem = k.verdict;
             } else if (k.starts >= kMaxTries) {
-                problem = kNoSwitch;
+                problem = kStayed;  // it would have another address if it had left even once
             } else if (start_accessory(found, k, problem, soon)) {
                 ++k.starts;
                 may_reset_ = true;
                 switching_until_ = Clock::now() + kSwitchTime;
+                asked_ = found.info;
                 problem = kSwitching;
                 soon = true;
                 return nullptr;
             }
         }
+        if (lost_ && problem.empty()) problem = kLost;
         return nullptr;
+    }
+
+    /** What the phone did instead tells whether Android, the cable or something else is to blame. */
+    void tell_failed_switch(const std::vector<Found>& devices) {
+        const auto same = [&](const Found& f) { return f.info.same_as(asked_); };
+        const auto phone = [](const Found& f) { return may_be_phone(f.info); };
+        const bool stayed = std::any_of(devices.begin(), devices.end(), same);
+        const bool back = std::any_of(devices.begin(), devices.end(), phone);
+        lost_ = !stayed && !back;
+        log("usb: phone %04x:%04x accepted the request to switch to accessory mode, but %s", asked_.vendor, asked_.product,
+            stayed ? "stayed as it was"
+            : back ? "left the bus and came back without accessory mode"
+                   : "left the bus and did not come back");
     }
 
     std::unique_ptr<Transport> open_accessory(const Found& found, std::string& problem, bool& soon) {
@@ -326,6 +348,8 @@ private:
     Context context_;
     std::vector<Known> known_;
     std::optional<Clock::time_point> switching_until_;
+    Device asked_;       // the phone that was told to switch last
+    bool lost_ = false;  // it left for that and is still away
 
     std::shared_ptr<LinkState> last_link_;
     Device last_device_;

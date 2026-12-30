@@ -138,6 +138,29 @@ TEST(waits_for_the_phone_between_calls) {
     CHECK(b.connect() != nullptr);
 }
 
+TEST(tells_what_a_phone_does_instead_of_switching) {
+    const auto until = [](Bench& b, const char* text) {
+        for (int i = 0; i < 30 && !b.problem_has(text); ++i) CHECK(!b.connect());
+        return b.problem_has(text);
+    };
+    {
+        Bench b;
+        const auto stubborn = phone(nullptr);
+        stubborn->on_start = [p = stubborn.get()] { p->strings.clear(); };
+        fake::plug_in(stubborn);
+        CHECK(until(b, "Restart the phone"));
+        CHECK(stubborn->questions == 3);
+    }
+    {
+        Bench b;
+        fake::plug_in(phone(nullptr));
+        CHECK(until(b, "did not come back"));
+        fake::plug_in(phone(accessory()));
+        CHECK(b.connect() != nullptr);
+        CHECK(b.problem.empty());
+    }
+}
+
 TEST(asks_a_device_only_once) {
     Bench b;
     auto camera = std::make_shared<fake::Phone>();
