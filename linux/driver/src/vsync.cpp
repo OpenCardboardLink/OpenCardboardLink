@@ -2,6 +2,12 @@
 
 #include <chrono>
 
+#ifdef _WIN32
+#include <windows.h>
+
+#include <timeapi.h>
+#endif
+
 namespace ocl::driver {
 
 void Vsync::start() {
@@ -20,6 +26,9 @@ void Vsync::stop() {
 }
 
 void Vsync::run() {
+#ifdef _WIN32
+    timeBeginPeriod(1);  // or waiting could last 15 ms longer. SteamVR may do so too, and it ends with the process
+#endif
     using Clock = std::chrono::steady_clock;
     auto next = Clock::now();
     std::unique_lock lock(mutex_);

@@ -1,13 +1,8 @@
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
 #include <chrono>
 #include <thread>
 #include <vector>
 
+#include "ocl/posix.h"
 #include "ocl/test.h"
 #include "ocl/transport.h"
 
@@ -19,7 +14,7 @@ namespace {
 
 /** The phone's end. */
 struct Server {
-    int listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    int listener = static_cast<int>(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
     int peer = -1;
     uint16_t port = 0;
 
@@ -34,11 +29,11 @@ struct Server {
         port = ntohs(address.sin_port);
     }
     ~Server() {
-        ::close(listener);
+        posix::close_socket(listener);
         hang_up();
     }
     void hang_up() {
-        if (peer >= 0) ::close(peer);
+        if (peer >= 0) posix::close_socket(peer);
         peer = -1;
     }
     std::unique_ptr<Transport> connect() {
@@ -47,7 +42,7 @@ struct Server {
         auto link = make_loopback_connector(port)->try_connect(problem);
         CHECK(link != nullptr);
         CHECK(problem.empty());
-        if (link) peer = accept(listener, nullptr, nullptr);
+        if (link) peer = static_cast<int>(accept(listener, nullptr, nullptr));
         return link;
     }
 };
@@ -89,7 +84,7 @@ TEST(partial_writes_arrive_whole) {
     std::thread writer([&] { CHECK(link->write(data, 20s) == Status::Ok); });
     std::vector<uint8_t> received, buffer(30'000);
     while (received.size() < data.size()) {
-        const ssize_t n = recv(server.peer, buffer.data(), buffer.size(), 0);
+        const auto n = recv(server.peer, buffer.data(), buffer.size(), 0);
         if (n <= 0) break;
         received.insert(received.end(), buffer.begin(), buffer.begin() + n);
     }

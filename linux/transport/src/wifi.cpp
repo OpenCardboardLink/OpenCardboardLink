@@ -1,11 +1,5 @@
 #include "ocl/wifi.h"
 
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <ifaddrs.h>
-#include <net/if.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
 #include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
@@ -13,11 +7,9 @@
 #include <openssl/rand.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
-#include <poll.h>
-#include <sys/eventfd.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#ifndef _WIN32
+#include <netinet/tcp.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -38,7 +30,7 @@
 
 #include "ocl/clock.h"
 #include "ocl/log.h"
-#include "socket.h"
+#include "platform.h"
 
 namespace ocl {
 namespace {
@@ -48,7 +40,6 @@ using protocol::Sha256;
 using protocol::WifiKey;
 
 constexpr auto kLoginTimeout = 5s;
-constexpr int kUnsent = 16 * 1024;
 constexpr size_t kMostPhones = 16;
 constexpr size_t kIdSize = 16;
 constexpr size_t kLoginSize = protocol::kHeaderSize + sizeof(WifiKey);
@@ -62,25 +53,7 @@ using Ssl = std::unique_ptr<SSL, Deleter<SSL_free>>;
 using Context = std::unique_ptr<SSL_CTX, Deleter<SSL_CTX_free>>;
 using Key = std::unique_ptr<EVP_PKEY, Deleter<EVP_PKEY_free>>;
 using Certificate = std::unique_ptr<X509, Deleter<X509_free>>;
-using File = std::unique_ptr<std::FILE, Deleter<std::fclose>>;
-
-class Fd {
-public:
-    explicit Fd(int fd = -1) : fd_(fd) {}
-    Fd(Fd&& other) noexcept : fd_(std::exchange(other.fd_, -1)) {}
-    Fd& operator=(Fd&& other) noexcept {
-        std::swap(fd_, other.fd_);
-        return *this;
-    }
-    ~Fd() {
-        if (fd_ >= 0) ::close(fd_);
-    }
-    int get() const { return fd_; }
-    explicit operator bool() const { return fd_ >= 0; }
-
-private:
-    int fd_;
-};
+using Bio = std::unique_ptr<BIO, Deleter<BIO_free>>;
 
 std::string openssl_problem() {
     char text[160] = "unknown problem";
@@ -106,21 +79,6 @@ std::string hex(const Sha256& bytes) {
     return out;
 }
 
-/** Replaces the file as a whole. Only this user may read it. */
-bool write_private(const std::string& path, const std::string& content) {
-    const std::string temporary = path + ".new";
-    unlink(temporary.c_str());
-    const Fd fd(open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
-    if (!fd) return false;
-    size_t written = 0;
-    while (written < content.size()) {
-        const ssize_t n = ::write(fd.get(), content.data() + written, content.size() - written);
-        if (n <= 0) return false;
-        written += static_cast<size_t>(n);
-    }
-    return fsync(fd.get()) == 0 && rename(temporary.c_str(), path.c_str()) == 0;
-}
-
 // The phones that may come in, one line each: SHA-256 of its key, date, model.
 
 std::string phones_file(const std::string& directory) { return directory + "/phones"; }
@@ -140,7 +98,12 @@ bool add_phone(const std::string& directory, const WifiKey& key, const std::stri
     char date[16] = "";
     const std::time_t now = std::time(nullptr);
     std::tm day{};
-    if (localtime_r(&now, &day)) std::strftime(date, sizeof date, "%F", &day);
+#ifdef _WIN32
+    const bool known = localtime_s(&day, &now) == 0;
+#else
+    const bool known = localtime_r(&now, &day) != nullptr;
+#endif
+    if (known) std::strftime(date, sizeof date, "%Y-%m-%d", &day);
     lines.push_back(hex(sha256(key.data(), key.size())) + " " + date + " " + model);
     if (lines.size() > kMostPhones) lines.erase(lines.begin(), lines.end() - kMostPhones);
     std::string content;
@@ -168,11 +131,15 @@ bool set_fingerprint(Identity& identity) {
 }
 
 std::optional<Identity> read_identity(const std::string& path) {
-    const File file(std::fopen(path.c_str(), "re"));
+#ifdef _WIN32
+    const Bio file(BIO_new_file(path.c_str(), "rb"));
+#else
+    const Bio file(BIO_new_file(path.c_str(), "re"));
+#endif
     if (!file) return std::nullopt;
     Identity identity;
-    identity.key.reset(PEM_read_PrivateKey(file.get(), nullptr, nullptr, nullptr));
-    identity.certificate.reset(PEM_read_X509(file.get(), nullptr, nullptr, nullptr));
+    identity.key.reset(PEM_read_bio_PrivateKey(file.get(), nullptr, nullptr, nullptr));
+    identity.certificate.reset(PEM_read_bio_X509(file.get(), nullptr, nullptr, nullptr));
     if (!identity.key || !identity.certificate || X509_check_private_key(identity.certificate.get(), identity.key.get()) != 1 ||
         !set_fingerprint(identity))
         return std::nullopt;
@@ -201,7 +168,7 @@ std::optional<Identity> make_identity(const std::string& path) {
         X509_sign(x, identity.key.get(), EVP_sha256()) != 0 && set_fingerprint(identity);
     if (!good) return std::nullopt;
 
-    const std::unique_ptr<BIO, Deleter<BIO_free>> memory(BIO_new(BIO_s_mem()));
+    const Bio memory(BIO_new(BIO_s_mem()));
     if (!memory || PEM_write_bio_PrivateKey(memory.get(), identity.key.get(), nullptr, nullptr, 0, nullptr, nullptr) != 1 ||
         PEM_write_bio_X509(memory.get(), x) != 1)
         return std::nullopt;
@@ -212,31 +179,6 @@ std::optional<Identity> make_identity(const std::string& path) {
     OPENSSL_cleanse(pem.data(), pem.size());
     if (!saved) return std::nullopt;
     return identity;
-}
-
-bool is_private(uint32_t address) {  // network order
-    const uint32_t a = ntohl(address);
-    return a >> 24 == 10 || a >> 20 == 0xAC1 || a >> 16 == 0xC0A8 || a >> 16 == 0xA9FE || a >> 24 == 127;
-}
-
-/** Real network cards before virtual ones, such as those of containers. */
-std::vector<std::array<uint8_t, 4>> own_addresses() {
-    std::vector<std::array<uint8_t, 4>> real, others;
-    ifaddrs* list = nullptr;
-    if (getifaddrs(&list) != 0) return {};
-    for (const ifaddrs* i = list; i; i = i->ifa_next) {
-        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || !(i->ifa_flags & IFF_UP) || (i->ifa_flags & IFF_LOOPBACK))
-            continue;
-        const uint32_t address = reinterpret_cast<const sockaddr_in*>(i->ifa_addr)->sin_addr.s_addr;
-        if (!is_private(address)) continue;
-        std::array<uint8_t, 4> bytes;
-        std::memcpy(bytes.data(), &address, 4);
-        const std::string device = std::string("/sys/class/net/") + i->ifa_name + "/device";
-        (access(device.c_str(), F_OK) == 0 ? real : others).push_back(bytes);
-    }
-    freeifaddrs(list);
-    real.insert(real.end(), others.begin(), others.end());
-    return real;
 }
 
 class TlsSocket : public Transport {
@@ -270,7 +212,7 @@ public:
     /** Only shuts the socket down, which wakes both sides. */
     void close() override {
         closed_ = true;
-        shutdown(fd_.get(), SHUT_RDWR);
+        net::shut_down(fd_.get());
     }
 
 private:
@@ -288,8 +230,8 @@ private:
                 problem = SSL_get_error(ssl_.get(), result);
             }
             if (problem != SSL_ERROR_WANT_READ && problem != SSL_ERROR_WANT_WRITE) return Status::Closed;
-            const int ready = wait_for(fd_.get(), problem == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT, deadline);
-            if (ready <= 0) return ready == 0 && !closed_ ? Status::Timeout : Status::Closed;
+            const int ready = net::wait_for(fd_.get(), problem == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT, deadline, closed_);
+            if (ready <= 0) return ready == 0 ? Status::Timeout : Status::Closed;
         }
     }
 
@@ -301,7 +243,7 @@ private:
 
 class WifiHost : public WirelessHost {
 public:
-    explicit WifiHost(WifiSettings settings) : settings_(std::move(settings)), wake_(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) {
+    explicit WifiHost(WifiSettings settings) : settings_(std::move(settings)) {
         thread_ = std::thread([this] { run(); });
     }
 
@@ -311,7 +253,7 @@ public:
             stopping_ = true;
             if (arriving_) arriving_->close();
         }
-        wake();
+        wake_.set();
         thread_.join();
     }
 
@@ -329,7 +271,7 @@ public:
         protocol::WifiOffer offer;
         offer.state = protocol::WifiState::NoNetwork;
         offer.text = "The PC cannot use Wi-Fi. See its messages.";
-        offer.addresses = own_addresses();
+        offer.addresses = net::own_addresses();
         if (settings_.loopback) offer.addresses.insert(offer.addresses.begin(), {127, 0, 0, 1});
         if (offer.addresses.size() > protocol::kMaxAddresses) offer.addresses.resize(protocol::kMaxAddresses);
         if (offer.addresses.empty()) {
@@ -339,7 +281,7 @@ public:
         {
             std::unique_lock lock(mutex_);
             wanted_ = true;
-            wake();
+            wake_.set();
             changed_.wait_for(lock, 2s, [&] { return stopping_ || !wanted_ || listening_; });
             if (!listening_) return offer;
             offer.certificate = fingerprint_;
@@ -355,22 +297,15 @@ public:
             offer.key = {};
             return offer;
         }
-        char name[256] = "";
-        gethostname(name, sizeof name - 1);
         offer.state = protocol::WifiState::Paired;
         offer.port = settings_.port;
-        offer.text = name;
+        offer.text = net::host_name();
         log("%s may connect over Wi-Fi from now on. \"opencardboardlink forget-phones\" takes that back",
             phone.empty() ? "This phone" : phone.c_str());
         return offer;
     }
 
 private:
-    void wake() {
-        const uint64_t one = 1;
-        (void)!::write(wake_.get(), &one, sizeof one);
-    }
-
     void run() {
         Fd listener, finder;
         std::unique_lock lock(mutex_);
@@ -391,10 +326,14 @@ private:
                 log("Wi-Fi: closed, because no phone is paired");
             }
             lock.unlock();
-            pollfd p[] = {{wake_.get(), POLLIN, 0}, {listener.get(), POLLIN, 0}, {finder.get(), POLLIN, 0}};
-            poll(p, listener ? 3 : 1, 1000);
-            uint64_t count;
-            (void)!::read(wake_.get(), &count, sizeof count);
+            pollfd p[3]{};
+            const int waiting_for[] = {wake_.get(), listener.get(), finder.get()};
+            for (size_t i = 0; i < 3; ++i) {
+                p[i].fd = static_cast<decltype(p[i].fd)>(waiting_for[i]);
+                p[i].events = POLLIN;
+            }
+            net::wait_any(std::span(p).first(listener ? 3 : 1), 1000);
+            wake_.clear();
             if (listener && p[2].revents) answer_query(finder.get());
             if (listener && p[1].revents) let_in(listener.get());
             lock.lock();
@@ -409,14 +348,13 @@ private:
             finder = Fd();
             return false;
         };
-        std::error_code error;
-        std::filesystem::create_directories(settings_.directory, error);
-        chmod(settings_.directory.c_str(), 0700);
+        make_private_directory(settings_.directory);
         if (!identity_) {
             const std::string path = settings_.directory + "/identity.pem";
+            std::error_code error;
             identity_ = read_identity(path);
             // A damaged one is not replaced silently: every phone would have to be paired again.
-            if (!identity_ && access(path.c_str(), F_OK) == 0) return failed("cannot read " + path + ". Delete it and pair the phones again");
+            if (!identity_ && std::filesystem::exists(path, error)) return failed("cannot read " + path + ". Delete it and pair the phones again");
             if (!identity_) identity_ = make_identity(path);
             if (!identity_) return failed("cannot make " + path);
         }
@@ -427,13 +365,12 @@ private:
         address.sin_port = htons(settings_.port);
         address.sin_addr.s_addr = htonl(INADDR_ANY);
         const auto* any = reinterpret_cast<const sockaddr*>(&address);
-        const int on = 1;
-        listener = Fd(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
-        finder = Fd(socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
-        setsockopt(listener.get(), SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+        listener = net::open(SOCK_STREAM);
+        finder = net::open(SOCK_DGRAM);
+        net::set_option(listener.get(), SOL_SOCKET, SO_REUSEADDR, 1);
         if (!listener || !finder || bind(listener.get(), any, sizeof address) != 0 ||
             bind(finder.get(), any, sizeof address) != 0 || listen(listener.get(), 4) != 0) {
-            return failed("cannot use port " + std::to_string(settings_.port) + ": " + std::strerror(errno));
+            return failed("cannot use port " + std::to_string(settings_.port) + ": " + net::describe(net::last_error()));
         }
         told_.clear();
         log("Wi-Fi: waiting for paired phones on port %u", settings_.port);
@@ -461,27 +398,24 @@ private:
         std::array<uint8_t, 64> query;
         sockaddr_in from{};
         socklen_t size = sizeof from;
-        const ssize_t n = recvfrom(finder, query.data(), query.size(), 0, reinterpret_cast<sockaddr*>(&from), &size);
+        const auto n = recvfrom(finder, reinterpret_cast<char*>(query.data()), query.size(), 0, reinterpret_cast<sockaddr*>(&from), &size);
         const auto id = std::span(identity_->fingerprint).first<kIdSize>();
-        if (n != 5 + static_cast<ssize_t>(kIdSize) || !is_private(from.sin_addr.s_addr) ||
+        if (n != 5 + static_cast<int>(kIdSize) || !net::is_private(from.sin_addr.s_addr) ||
             std::memcmp(query.data(), "OCLQ\1", 5) != 0 || !std::equal(id.begin(), id.end(), query.begin() + 5))
             return;
         std::array<uint8_t, 5 + kIdSize + 2> answer{'O', 'C', 'L', 'A', 1};
         std::copy(id.begin(), id.end(), answer.begin() + 5);
         answer[5 + kIdSize] = static_cast<uint8_t>(settings_.port);
         answer[6 + kIdSize] = static_cast<uint8_t>(settings_.port >> 8);
-        sendto(finder, answer.data(), answer.size(), 0, reinterpret_cast<const sockaddr*>(&from), size);
+        sendto(finder, reinterpret_cast<const char*>(answer.data()), answer.size(), 0, reinterpret_cast<const sockaddr*>(&from), size);
     }
 
     void let_in(int listener) {
         sockaddr_in from{};
-        socklen_t size = sizeof from;
-        Fd fd(accept4(listener, reinterpret_cast<sockaddr*>(&from), &size, SOCK_CLOEXEC | SOCK_NONBLOCK));
-        if (!fd || !is_private(from.sin_addr.s_addr)) return;
-        const int on = 1, unsent = kUnsent;
-        setsockopt(fd.get(), IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
-        // What waits in the socket delays everything after it, so the queue stays in the program, where it can be skipped.
-        setsockopt(fd.get(), IPPROTO_TCP, TCP_NOTSENT_LOWAT, &unsent, sizeof unsent);
+        Fd fd = net::accept(listener, from);
+        if (!fd || !net::is_private(from.sin_addr.s_addr)) return;
+        net::set_option(fd.get(), IPPROTO_TCP, TCP_NODELAY, 1);
+        net::keep_queue_short(fd.get());  // what waits there delays everything after it
         Ssl ssl(SSL_new(context_.get()));
         if (!ssl || SSL_set_fd(ssl.get(), fd.get()) != 1) return;
         auto phone = std::make_unique<TlsSocket>(std::move(fd), std::move(ssl));
@@ -524,7 +458,7 @@ private:
     }
 
     const WifiSettings settings_;
-    const Fd wake_;
+    net::Wake wake_;
 
     mutable std::mutex mutex_;  // guards the seven below
     std::condition_variable changed_;
@@ -550,7 +484,9 @@ std::unique_ptr<WirelessHost> make_wifi_host(WifiSettings settings) { return std
 size_t paired_phones(const std::string& directory) { return read_phones(directory).size(); }
 
 bool forget_phones(const std::string& directory) {
-    return unlink(phones_file(directory).c_str()) == 0 || errno == ENOENT;
+    std::error_code error;
+    std::filesystem::remove(phones_file(directory), error);
+    return !error;
 }
 
 }  // namespace ocl

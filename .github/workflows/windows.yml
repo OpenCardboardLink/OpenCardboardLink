@@ -1,0 +1,73 @@
+name: Windows client
+
+on:
+  pull_request:
+    paths: ["linux/**", "windows/**", ".github/workflows/windows.yml"]
+  push:
+    branches: [main]
+    paths: ["linux/**", "windows/**", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # SteamVR needs a driver made by Microsoft's compiler.
+  driver:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S windows -B build -A x64
+      - run: cmake --build build --config Release --parallel
+      - run: ctest --test-dir build -C Release --output-on-failure
+      - uses: actions/upload-artifact@v4
+        with:
+          name: driver-only
+          path: build/driver
+          if-no-files-found: error
+          retention-days: 3
+
+  client:
+    needs: driver
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          pacboy: gcc:p cmake:p ninja:p pkgconf:p ffmpeg:p libusb:p openssl:p qt6-base:p
+      - run: cmake -S windows -B build -G Ninja
+      - run: cmake --build build
+      - run: mkdir -p shots && OCL_SCREENSHOTS="$(cygpath -m "$PWD/shots")" ctest --test-dir build --output-on-failure
+      - uses: actions/download-artifact@v4
+        with:
+          name: driver-only
+          path: driver
+      - run: sh windows/package.sh build driver OpenCardboardLink
+      # Without MSYS2's folders, so that a missing library shows here and not on a tester's PC.
+      - name: Start what was packed
+        shell: cmd
+        run: |
+          set PATH=C:\Windows\System32;C:\Windows
+          set XDG_CONFIG_HOME=%RUNNER_TEMP%
+          OpenCardboardLink\opencardboardlink.exe --help || exit /b 1
+          OpenCardboardLink\opencardboardlink.exe status-check
+          start /wait OpenCardboardLink\opencardboardlink-gui.exe --help || exit /b 1
+          powershell -NoProfile -ExecutionPolicy Bypass -File OpenCardboardLink\report.ps1 || exit /b 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenCardboardLink-Windows
+          path: OpenCardboardLink
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-pictures
+          path: shots
+          retention-days: 7

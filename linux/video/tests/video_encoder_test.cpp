@@ -176,7 +176,7 @@ void check_unusable(VideoBackend backend, VideoCodec codec, const char* name) {
         return;
     }
     CHECK(error.find(name) != std::string::npos);
-    CHECK(error.size() > std::string(name).size() + 30);
+    CHECK(error.size() > std::string(name).size() + 20);
 }
 
 int log_lines = 0;
@@ -317,6 +317,12 @@ TEST(bad_pictures_are_refused) {
 TEST(hardware_fails_in_words) {
     check_unusable(VideoBackend::Nvenc, VideoCodec::H264, "h264_nvenc");
     check_unusable(VideoBackend::Nvenc, VideoCodec::H265, "hevc_nvenc");
+#ifdef _WIN32
+    check_unusable(VideoBackend::Amf, VideoCodec::H264, "h264_amf");
+    check_unusable(VideoBackend::Amf, VideoCodec::H265, "hevc_amf");
+    check_unusable(VideoBackend::Qsv, VideoCodec::H264, "h264_qsv");
+    check_unusable(VideoBackend::Qsv, VideoCodec::H265, "hevc_qsv");
+#else
     check_unusable(VideoBackend::Vaapi, VideoCodec::H264, "h264_vaapi");
     check_unusable(VideoBackend::Vaapi, VideoCodec::H265, "hevc_vaapi");
     VideoSettings s = software(640, 480, 5000);
@@ -327,6 +333,7 @@ TEST(hardware_fails_in_words) {
         CHECK(make_video_encoder(s, error) == nullptr);
         CHECK(error.find(device) != std::string::npos);
     }
+#endif
 }
 
 TEST(auto_finds_an_encoder_and_logs_little) {

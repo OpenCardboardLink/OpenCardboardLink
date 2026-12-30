@@ -1,7 +1,4 @@
 // Shows the window without a screen. Set OCL_SCREENSHOTS to a directory to get pictures of its pages.
-#include <stdlib.h>
-#include <unistd.h>
-
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QProcess>
@@ -10,6 +7,7 @@
 #include <fstream>
 #include <iterator>
 
+#include "ocl/posix.h"
 #include "ocl/test.h"
 #include "window.h"
 
@@ -18,14 +16,12 @@ using namespace ocl;
 namespace {
 
 struct Home {
-    std::filesystem::path path;
+    const posix::TempDir home;
+    const std::filesystem::path path = home.path;
     Home() {
-        char name[] = "/tmp/ocl-gui-XXXXXX";
-        path = mkdtemp(name);
-        setenv("XDG_CONFIG_HOME", path.c_str(), 1);
+        posix::set_config_home(path.string());
         std::filesystem::create_directories(path / "opencardboardlink");
     }
-    ~Home() { std::filesystem::remove_all(path); }
     std::string config() const {
         std::ifstream file(path / "opencardboardlink/client.conf");
         return {std::istreambuf_iterator<char>(file), {}};
@@ -78,7 +74,7 @@ TEST(shows_a_phone_and_its_video) {
     const Home home;
     home.write("joycons = no\nwifi = no\nencoder = software\n");
     auto options = without_hardware();
-    options.port = static_cast<uint16_t>(20000 + getpid() % 20000);
+    options.port = static_cast<uint16_t>(20000 + QCoreApplication::applicationPid() % 20000);
     QProcess phone;
     phone.start(OCL_PHONE_SIM, {"--port", QString::number(options.port), "--size", "640x384", "--seconds", "20"});
     CHECK(phone.waitForStarted());

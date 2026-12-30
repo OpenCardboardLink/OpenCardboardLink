@@ -1,11 +1,8 @@
 #include "config.h"
 
-#include <unistd.h>
-
-#include <cstdlib>
-#include <filesystem>
 #include <fstream>
 
+#include "ocl/posix.h"
 #include "ocl/test.h"
 
 using namespace ocl;
@@ -13,26 +10,27 @@ using namespace ocl::server;
 
 namespace {
 
-struct TempDir {
-    std::filesystem::path path;
-    TempDir() {
-        char name[] = "/tmp/ocl-config-XXXXXX";
-        path = mkdtemp(name);
-    }
-    ~TempDir() { std::filesystem::remove_all(path); }
-};
+using posix::TempDir;
+
+#ifdef _WIN32
+#define HARDWARE "amf"
+constexpr VideoBackend kHardware = VideoBackend::Amf;
+#else
+#define HARDWARE "vaapi"
+constexpr VideoBackend kHardware = VideoBackend::Vaapi;
+#endif
 
 }  // namespace
 
 TEST(reads_every_setting) {
     Config c;
     const auto errors = parse_config(
-        "# comment\n\n bitrate_mbps = 25.5 # for this cable\r\ncodec=h264\nencoder = vaapi\n"
+        "# comment\n\n bitrate_mbps = 25.5 # for this cable\r\ncodec=h264\nencoder = " HARDWARE "\n"
         "vaapi_device = /dev/dri/renderD129\neye_height_m = 1.2\njoycons = no\njoycon_hand_speed = 1\n"
         "joycon_body_speed = 2\njoycon_stick_deadzone = 0.2\njoycon_pointing_pitch_deg = -30\njoycon_arm_model = no",
         c);
     CHECK(errors.empty());
-    CHECK(c.bitrate_kbps == 25500 && c.codec == CodecChoice::H264 && c.encoder == VideoBackend::Vaapi);
+    CHECK(c.bitrate_kbps == 25500 && c.codec == CodecChoice::H264 && c.encoder == kHardware);
     CHECK(c.vaapi_device == "/dev/dri/renderD129" && !c.joycons && !c.joycon.arm_model);
     CHECK_NEAR(c.eye_height_m, 1.2, 1e-6);
     CHECK_NEAR(c.joycon.pointing_pitch_deg, -30, 1e-6);
@@ -58,7 +56,7 @@ TEST(says_which_line_is_wrong) {
 
 TEST(command_line_wins_over_the_file) {
     const TempDir dir;
-    const std::string path = dir.path / "my.conf";
+    const std::string path = (dir.path / "my.conf").string();
     std::ofstream(path) << "bitrate_mbps = 30\ncodec = h265\n";
     Options o;
     CHECK(parse_command_line(
@@ -67,20 +65,20 @@ TEST(command_line_wins_over_the_file) {
     CHECK(o.config.bitrate_kbps == 12000 && o.config.codec == CodecChoice::H265 && o.test_pattern && o.port == 5000);
     CHECK(!o.config.joycons);
     Options missing;
-    CHECK(parse_command_line({"--config", dir.path / "none"}, missing).size() == 1);
+    CHECK(parse_command_line({"--config", (dir.path / "none").string()}, missing).size() == 1);
 }
 
 TEST(finds_the_file_in_xdg_config_home) {
     const TempDir dir;
     std::filesystem::create_directories(dir.path / "opencardboardlink");
-    setenv("XDG_CONFIG_HOME", dir.path.c_str(), 1);
+    posix::set_config_home(dir.path.string());
     Options empty;
     CHECK(parse_command_line({}, empty).empty() && empty.command == Options::Command::Run);
     std::ofstream(dir.path / "opencardboardlink/client.conf") << "eye_height_m = x\n";
     Options o;
     const auto errors = parse_command_line({}, o);
     CHECK(errors.size() == 1 && errors[0].find("client.conf, line 1: eye_height_m") != std::string::npos);
-    unsetenv("XDG_CONFIG_HOME");
+    posix::set_config_home("");
 }
 
 TEST(changing_the_file_keeps_the_rest) {
@@ -94,7 +92,7 @@ TEST(changing_the_file_keeps_the_rest) {
 }
 
 TEST(commands_and_mistakes) {
-    setenv("XDG_CONFIG_HOME", "/nonexistent", 1);
+    posix::set_config_home("/nonexistent");
     Options o;
     CHECK(parse_command_line({"install-driver", "/some/dir"}, o).empty());
     CHECK(o.command == Options::Command::InstallDriver && o.driver_directory == "/some/dir");

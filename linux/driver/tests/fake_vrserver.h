@@ -11,57 +11,12 @@
 #include <vector>
 
 #include "ocl/ipc.h"
-#include "vulkan.h"
 
 /** Enough of SteamVR's side of the driver interface to load the real driver library and watch what it does. */
 namespace ocl::test {
 
 /** Waits until the condition holds, at most a few seconds. */
 bool eventually(const std::function<bool()>& condition);
-
-/** Makes Vulkan images on another device than the driver's and hands them out as opaque descriptors, like SteamVR. */
-class FakeResources final : public vr::IVRIPCResourceManagerClient {
-public:
-    /** Null if there is no Vulkan device here. */
-    static std::unique_ptr<FakeResources> create();
-    ~FakeResources();
-
-    /** Fills the image; pixel(x, y) returns the four bytes in memory order. Leaves it like a finished frame. */
-    void paint(vr::SharedTextureHandle_t handle,
-               const std::function<std::array<uint8_t, 4>(uint32_t, uint32_t)>& pixel);
-    /** Images still referenced. */
-    size_t alive() const;
-
-    bool NewSharedVulkanImage(uint32_t format, uint32_t width, uint32_t height, bool renderable, bool mappable,
-                              bool depth, bool compute, bool is_mutable, uint32_t mips, uint32_t layers, uint32_t flags,
-                              uint32_t usage, vr::SharedTextureHandle_t* out) override;
-    bool NewSharedVulkanBuffer(uint32_t, uint32_t, vr::SharedTextureHandle_t*) override { return false; }
-    bool NewSharedVulkanSemaphore(bool, vr::SharedTextureHandle_t*) override { return false; }
-    bool RefResource(vr::SharedTextureHandle_t handle, uint64_t* ipc_handle) override;
-    bool UnrefResource(vr::SharedTextureHandle_t handle) override;
-    bool GetDmabufFormats(uint32_t*, uint32_t*) override { return false; }
-    bool GetDmabufModifiers(vr::EVRApplicationType, uint32_t, uint32_t*, uint64_t*) override { return false; }
-    bool ImportDmabuf(vr::EVRApplicationType, vr::DmabufAttributes_t*, vr::SharedTextureHandle_t*) override {
-        return false;
-    }
-    bool ReceiveSharedFd(uint64_t ipc_handle, int* fd) override;
-
-private:
-    struct Image {
-        driver::SharedImage image;
-        int references = 1;
-    };
-    FakeResources() = default;
-    void submit(const std::function<void(VkCommandBuffer)>& record);
-
-    std::unique_ptr<driver::Vulkan> vulkan_;
-    std::unique_ptr<driver::Gpu> gpu_;
-    VkCommandPool pool_ = VK_NULL_HANDLE;
-    mutable std::mutex mutex_;
-    std::map<vr::SharedTextureHandle_t, Image> images_;
-    std::map<uint64_t, vr::SharedTextureHandle_t> ipc_handles_;
-    uint64_t next_ = 100;
-};
 
 class FakeVrServer final : public vr::IVRDriverContext,
                            vr::IVRServerDriverHost,

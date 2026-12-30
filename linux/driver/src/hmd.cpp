@@ -65,8 +65,13 @@ vr::EVRInitError Hmd::Activate(uint32_t id) {
     vr::VRDriverInput()->CreateBooleanComponent(c, "/proximity", &worn);
     vr::VRDriverInput()->UpdateBooleanComponent(worn, true, 0);
 
+#ifdef _WIN32
+    // The driver makes the textures, so SteamVR and the games have to be on its GPU.
+    if (frames_.adapter() != 0) p->SetUint64Property(c, vr::Prop_GraphicsAdapterLuid_Uint64, frames_.adapter());
+#else
     // The compositor's own reprojection does not work reliably with a driver that takes the frames itself.
     vr::VRSettings()->SetBool(vr::k_pch_SteamVR_Section, vr::k_pch_SteamVR_EnableLinuxVulkanAsync_Bool, false);
+#endif
 
     id_ = id;
     announce(config());

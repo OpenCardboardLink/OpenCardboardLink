@@ -28,6 +28,8 @@ public:
     void done(uint32_t slot);
 
     bool wanted() const;
+    /** What a frame must look like now. Nothing if there is no client. */
+    std::optional<ipc::FrameBuffers> size() const;
     /** Nothing if there is no client, or it still works on all slots. */
     std::optional<Lease> acquire();
     /** False if the client is gone, has other memory by now, or cannot keep up. */

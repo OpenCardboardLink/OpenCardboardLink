@@ -15,6 +15,7 @@
 #include "compositor.h"
 #include "frame_sink.h"
 #include "ocl/math.h"
+#include "presents.h"
 #include "vsync.h"
 #include "vulkan.h"
 
@@ -70,12 +71,6 @@ private:
         bool uses(const Set* set) const;
         bool uses(const Set* set, uint32_t slot) const;
     };
-    /** What happened to the pictures lately, for the log. */
-    struct Flow {
-        uint64_t start_ns = 0, slowest_wait_ns = 0;
-        uint32_t presents = 0, empty = 0, fresh = 0, sent = 0, dropped = 0;
-        const char* why = nullptr;  // the last drop
-    };
     using Sets = std::vector<std::unique_ptr<Set>>;
 
     // All of these with mutex_ held.
@@ -83,18 +78,14 @@ private:
     bool import(int fd, const SwapTextureSetDesc_t& desc, VkFormat format, SharedImage& out);
     void release(Set& set);
     void destroy(std::unique_lock<std::mutex>& lock, Sets::iterator set);
-    /** Ends a window of time, and logs when the pictures stop, start again or become few. */
-    void report_flow();
 
     void run();
     void process(const Frame& frame, const Gpu& gpu);
     bool wait_until_written(const Frame& frame) const;
     void dropped(const char* why);
-    /** Says once for each texture why it cannot be shown. Otherwise the last picture just stays, as if the game hung. */
     void explain(vr::SharedTextureHandle_t handle, const Eye& eye);
 
     FrameSink& sink_;
-    const Vsync& vsync_;
     const std::string gpu_name_;
     const uint64_t unsynced_delay_ns_;
 
@@ -113,21 +104,12 @@ private:
         vr::HmdMatrix34_t pose;
     };
     std::vector<Submitted> submitted_;  // since the last Present
-    std::vector<vr::SharedTextureHandle_t> explained_;
     uint32_t created_ = 0;  // sets, for the log
     std::optional<Frame> pending_, active_;
-    Flow flow_;
-    const char* flow_state_ = nullptr;
-    uint32_t flows_logged_ = 0;
-    vr::SharedTextureHandle_t last_shown_ = 0;
-    uint64_t last_present_vsync_ = 0;
-    uint32_t missed_vsyncs_ = 0;
-
-    uint64_t last_post_present_ns_ = 0;  // only SteamVR's present thread
+    Presents presents_;
 
     // Only the worker.
     std::unique_ptr<Compositor> compositor_;
-    uint64_t sent_ = 0, dropped_ = 0;
 
     std::thread thread_;
 };

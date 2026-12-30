@@ -1,15 +1,9 @@
 #include "joycons.h"
 
-#include <poll.h>
-#include <sys/eventfd.h>
-#include <unistd.h>
-
 #include <algorithm>
 #include <atomic>
-#include <cerrno>
 #include <chrono>
 #include <cmath>
-#include <cstring>
 #include <mutex>
 #include <optional>
 #include <system_error>
@@ -67,8 +61,7 @@ public:
         : settings_(checked(settings)),
           pitch_(from_axis_angle({1, 0, 0}, settings_.pointing_pitch_deg * kPi / 180)),
           bus_(std::move(bus)),
-          arms_(settings_),
-          wake_(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) {
+          arms_(settings_) {
         problem_ = {"not found", "not found"};
         try {
             thread_ = std::thread([this] { run(); });
@@ -79,10 +72,8 @@ public:
 
     ~JoyConsImpl() override {
         stop_ = true;
-        const uint64_t one = 1;
-        if (wake_ >= 0 && ::write(wake_, &one, sizeof one) < 0) log("Joy-Cons: could not wake the thread");
+        bus_->wake();
         if (thread_.joinable()) thread_.join();
-        if (wake_ >= 0) ::close(wake_);
     }
 
     void set_head(const Pose& head) override {
@@ -241,27 +232,22 @@ private:
         if (!d.placed) face_head(i);
     }
 
-    // The thread. Only it touches fds_, and it holds mutex_ for no system call on a device.
+    // The thread. Only it touches ports_, and it holds mutex_ for no system call on a device.
 
     void run() {
         uint64_t next_scan = 0;
         while (!stop_) {
             const uint64_t now = now_ns();
             if (now >= next_scan) {
-                if (fds_[0] < 0 || fds_[1] < 0) scan();
+                if (!ports_[0] || !ports_[1]) scan();
                 next_scan = now + kScanNs;
             }
-            std::array<pollfd, 3> polled{{{wake_, POLLIN, 0}, {fds_[0], POLLIN, 0}, {fds_[1], POLLIN, 0}}};
-            const bool any_open = fds_[0] >= 0 || fds_[1] >= 0;
             const uint64_t later = now_ns();
             const int until_scan = next_scan > later ? static_cast<int>((next_scan - later) / kMs) + 1 : 0;
-            if (poll(polled.data(), polled.size(), any_open ? std::min(until_scan, 20) : until_scan) < 0 &&
-                errno != EINTR) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            }
+            bus_->wait({ports_[0].get(), ports_[1].get()}, ports_[0] || ports_[1] ? std::min(until_scan, 20) : until_scan);
             for (size_t i = 0; i < 2 && !stop_; ++i) {
-                if (fds_[i] < 0) continue;
-                if (polled[i + 1].revents != 0 && !read_all(i)) {
+                if (!ports_[i]) continue;
+                if (!read_all(i)) {
                     close_device(i);
                     log("%s disconnected", name_of(i));
                     continue;
@@ -275,13 +261,13 @@ private:
     void scan() {
         const auto found = bus_->scan();
         for (size_t i = 0; i < 2; ++i) {
-            if (fds_[i] >= 0) continue;
+            if (ports_[i]) continue;
             std::string problem = "not found";
             for (const FoundJoyCon& f : found) {
                 if (static_cast<size_t>(f.hand) != i) continue;
-                const int fd = bus_->open(f.path);
-                if (fd >= 0) {
-                    fds_[i] = fd;
+                std::string why;
+                ports_[i] = bus_->open(f.path, why);
+                if (ports_[i]) {
                     const uint64_t now = now_ns();
                     {
                         const std::lock_guard lock(mutex_);
@@ -290,13 +276,10 @@ private:
                     log("%s found", name_of(i));
                     break;
                 }
-                problem = fd == -EACCES || fd == -EPERM
-                              ? "found, but you have no permission to use " + f.path +
-                                    ". Install 71-opencardboardlink-joycon.rules in /etc/udev/rules.d, then reconnect it"
-                              : "found, but " + f.path + " cannot be opened: " + std::strerror(-fd);
+                problem = "found, but " + why;
             }
             const std::lock_guard lock(mutex_);
-            if (fds_[i] < 0 && problem != problem_[i] && problem != "not found") {
+            if (!ports_[i] && problem != problem_[i] && problem != "not found") {
                 log("%s %s", name_of(i), problem.c_str());
             }
             problem_[i] = problem;
@@ -308,10 +291,8 @@ private:
         // A limit, so that a device that never stops sending cannot keep the thread here.
         for (int count = 0; count < 64; ++count) {
             std::array<uint8_t, 400> data;
-            const ssize_t size = ::read(fds_[i], data.data(), data.size());
-            if (size < 0 && errno == EINTR) continue;
-            if (size < 0) return errno == EAGAIN || errno == EWOULDBLOCK;
-            if (size == 0) return false;
+            const int size = ports_[i]->read(data);
+            if (size <= 0) return size == 0;
             const uint64_t now = now_ns();
             const std::lock_guard lock(mutex_);
             on_report(i, data.data(), static_cast<size_t>(size), now);
@@ -326,11 +307,11 @@ private:
             out = devices_[i]->link.next_output(now_ns());
         }
         // A lost report is asked for again; a lost device shows up in read_all().
-        if (out && ::write(fds_[i], out->data(), out->size()) < 0) return;
+        if (out) (void)ports_[i]->write(*out);
     }
 
     void close_device(size_t i) {
-        if (fds_[i] < 0) return;
+        if (!ports_[i]) return;
         std::optional<OutputReport> stop;
         {
             const std::lock_guard lock(mutex_);
@@ -338,17 +319,16 @@ private:
             devices_[i].reset();
             problem_[i] = "not found";
         }
-        if (stop && ::write(fds_[i], stop->data(), stop->size()) < 0) log("%s did not take the last report", name_of(i));
-        ::close(fds_[i]);
-        fds_[i] = -1;
+        if (stop && !ports_[i]->write(*stop)) log("%s did not take the last report", name_of(i));
+        ports_[i].reset();
     }
 
     const JoyConSettings settings_;
     const Quat pitch_;
     const std::unique_ptr<Bus> bus_;  // used by the thread only
-    std::array<int, 2> fds_{-1, -1};
+    std::array<std::unique_ptr<Port>, 2> ports_;
 
-    mutable std::mutex mutex_;  // guards everything below up to wake_
+    mutable std::mutex mutex_;  // guards everything below up to stop_
     std::array<std::optional<Device>, 2> devices_;
     std::array<std::string, 2> problem_;
     Arms arms_;
@@ -356,7 +336,6 @@ private:
     bool has_head_ = false;
     uint64_t advanced_ns_ = 0;
 
-    const int wake_;
     std::atomic<bool> stop_ = false;
     std::thread thread_;
 };
@@ -372,7 +351,7 @@ std::unique_ptr<JoyCons> make_joycons(const JoyConSettings& settings, std::uniqu
 namespace ocl {
 
 std::unique_ptr<JoyCons> make_joycons(const JoyConSettings& settings) {
-    return joycon::make_joycons(settings, joycon::make_hidraw_bus());
+    return joycon::make_joycons(settings, joycon::make_bus());
 }
 
 }  // namespace ocl

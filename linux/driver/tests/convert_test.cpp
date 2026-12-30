@@ -2,8 +2,8 @@
 
 #include <limits>
 
-#include "compositor.h"
-#include "direct_mode.h"
+#include "frames.h"
+#include "layer.h"
 #include "ocl/test.h"
 
 using namespace ocl;
@@ -96,10 +96,7 @@ TEST(texture_bounds) {
     CHECK(!valid(vr::VRTextureBounds_t{-0.1f, 0, 1, 1}));
     CHECK(!valid(vr::VRTextureBounds_t{0, 0, std::numeric_limits<float>::quiet_NaN(), 1}));
 
-    SharedImage image;
-    image.width = 200;
-    image.height = 400;
-    const auto push = layer_push({&image, {0.5f, 1, 1, 0}}, 100, 100, true);
+    const auto push = layer_push({0.5f, 1, 1, 0}, 200, 400, 100, 100, true);
     CHECK_NEAR(push.inner[0], 0.5025, 1e-6);  // half a texel away from the other eye
     CHECK_NEAR(push.inner[2], 0.9975, 1e-6);
     CHECK_NEAR(push.inner[1], 0.00125, 1e-6);     // sorted, though the image is mirrored
@@ -107,11 +104,21 @@ TEST(texture_bounds) {
     CHECK_NEAR(push.spread[1], 1.0 / 400, 1e-9);  // four texels per pixel
 }
 
+#ifdef _WIN32
+TEST(formats) {
+    CHECK(d3d11_format(29).view == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB && !d3d11_format(29).gamma);
+    CHECK(d3d11_format(28).view == DXGI_FORMAT_R8G8B8A8_UNORM && d3d11_format(28).gamma);
+    CHECK(d3d11_format(27).view == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB && !d3d11_format(27).gamma);
+    CHECK(d3d11_format(10).view == DXGI_FORMAT_R16G16B16A16_FLOAT && !d3d11_format(10).gamma);
+    CHECK(d3d11_format(40).depth && d3d11_format(45).depth && !d3d11_format(87).depth);
+}
+#else
 TEST(both_ways_to_number_formats) {
     CHECK(swap_format(29) == VK_FORMAT_R8G8B8A8_SRGB);
     CHECK(swap_format(VK_FORMAT_R8G8B8A8_SRGB) == VK_FORMAT_R8G8B8A8_SRGB);
     CHECK(view_format(VK_FORMAT_B8G8R8A8_UNORM) == VK_FORMAT_B8G8R8A8_SRGB);
     CHECK(view_format(VK_FORMAT_R16G16B16A16_SFLOAT) == VK_FORMAT_R16G16B16A16_SFLOAT);
 }
+#endif
 
 TEST_MAIN()

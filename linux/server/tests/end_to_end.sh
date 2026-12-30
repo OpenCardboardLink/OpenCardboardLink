@@ -25,7 +25,8 @@ for attempt in 1 2 3 4 5; do
     port=$((port + 101))
 done
 [ "$result" -eq 0 ] || exit "$result"
-if [ "$client_result" -ne 0 ]; then
+# On Windows this kill ends the client without asking it.
+if [ "$client_result" -ne 0 ] && [ -z "$MSYSTEM" ]; then
     echo "The client ended with $client_result" >&2
     exit 1
 fi

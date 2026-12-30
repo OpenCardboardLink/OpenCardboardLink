@@ -14,20 +14,7 @@ find_package(Threads REQUIRED)
 find_package(OpenSSL 3.0 REQUIRED COMPONENTS SSL)
 include(CTest)
 
-# Every module calls these, so warnings and tests are set up the same way.
-function(ocl_target name)
-  target_compile_options(${name} PRIVATE -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion -Wno-missing-field-initializers)
-endfunction()
-
-function(ocl_test name)
-  cmake_parse_arguments(T "" "" "SOURCES;LIBS" ${ARGN})
-  if(BUILD_TESTING)
-    add_executable(${name} ${T_SOURCES})
-    target_link_libraries(${name} PRIVATE ocl_common ${T_LIBS})
-    ocl_target(${name})
-    add_test(NAME ${name} COMMAND ${name})
-  endif()
-endfunction()
+include(cmake/ocl.cmake)
 
 add_subdirectory(common)
 add_subdirectory(protocol)

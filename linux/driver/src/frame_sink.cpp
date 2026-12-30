@@ -39,6 +39,12 @@ bool FrameSink::wanted() const {
     return memory_ != nullptr;
 }
 
+std::optional<ipc::FrameBuffers> FrameSink::size() const {
+    std::lock_guard lock(mutex_);
+    if (!memory_) return std::nullopt;
+    return memory_->layout();
+}
+
 std::optional<FrameSink::Lease> FrameSink::acquire() {
     std::lock_guard lock(mutex_);
     if (!memory_) return std::nullopt;

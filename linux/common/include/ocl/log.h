@@ -3,6 +3,12 @@
 #include <cstdarg>
 #include <cstdio>
 
+#ifdef __MINGW32__
+#define OCL_PRINTF gnu_printf
+#else
+#define OCL_PRINTF printf
+#endif
+
 namespace ocl {
 
 /** Where log lines go. Defaults to stderr; the SteamVR driver replaces it. Set it before starting threads. */
@@ -14,7 +20,7 @@ inline LogSink& log_sink() {
 }
 
 /** Do not log serial numbers, screen contents or anything else that identifies the user or their devices. */
-[[gnu::format(printf, 1, 2)]] inline void log(const char* format, ...) {
+[[gnu::format(OCL_PRINTF, 1, 2)]] inline void log(const char* format, ...) {
     char line[512];
     va_list args;
     va_start(args, format);

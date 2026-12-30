@@ -1,19 +1,13 @@
 #include "steamvr.h"
 
-#include <spawn.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
 #include <algorithm>
-#include <cerrno>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 
 #include "config.h"
-
-extern char** environ;
+#include "pc.h"
 
 namespace ocl::server {
 
@@ -44,46 +38,10 @@ size_t skip_space(std::string_view json, size_t at) {
     return at;
 }
 
-bool executable(const std::string& path) {
-    std::error_code error;
-    return fs::is_regular_file(path, error) && access(path.c_str(), X_OK) == 0;
-}
-
 std::string canonical(const std::string& path) {
     std::error_code error;
     const auto result = fs::weakly_canonical(path, error);
     return error ? path : (result.has_filename() ? result : result.parent_path()).string();
-}
-
-/** Exit code, or a problem in words. */
-std::string run_program(std::vector<std::string> arguments, const std::string& library_path) {
-    std::vector<std::string> environment;
-    std::string libraries = library_path;
-    for (char** e = environ; *e; ++e) {
-        if (std::strncmp(*e, "LD_LIBRARY_PATH=", 16) == 0) {
-            if ((*e)[16] != '\0') libraries += ":" + std::string(*e + 16);
-        } else {
-            environment.emplace_back(*e);
-        }
-    }
-    environment.push_back("LD_LIBRARY_PATH=" + libraries);
-    std::vector<char*> argv, envp;
-    for (auto& a : arguments) argv.push_back(a.data());
-    for (auto& e : environment) envp.push_back(e.data());
-    argv.push_back(nullptr);
-    envp.push_back(nullptr);
-
-    pid_t pid = 0;
-    if (const int error = posix_spawn(&pid, argv[0], nullptr, nullptr, argv.data(), envp.data()); error != 0) {
-        return "cannot run " + arguments[0] + ": " + std::strerror(error);
-    }
-    int status = 0;
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR) return "lost track of " + arguments[0];
-    }
-    if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return {};
-    return arguments[0] + (WIFEXITED(status) ? " failed with exit code " + std::to_string(WEXITSTATUS(status))
-                                             : std::string(" crashed"));
 }
 
 }  // namespace
@@ -122,7 +80,7 @@ SteamVrPaths find_steamvr() {
     paths.file_exists = true;
     const std::string json{std::istreambuf_iterator<char>(file), {}};
     for (const std::string& runtime : json_string_array(json, "runtime")) {
-        if (executable(runtime + "/bin/linux64/vrpathreg") || executable(runtime + "/bin/vrpathreg.sh")) {
+        if (!find_vrpathreg(runtime).empty()) {
             paths.runtime = runtime;
             break;
         }
@@ -133,10 +91,11 @@ SteamVrPaths find_steamvr() {
 
 std::string find_driver_directory() {
     std::error_code error;
-    const fs::path program = fs::read_symlink("/proc/self/exe", error);
-    if (error) return {};
+    const fs::path program = program_path();
+    if (program.empty()) return {};
     const fs::path here = program.parent_path();
     for (const fs::path& candidate : {here / "../share/opencardboardlink/driver/opencardboardlink",  // installed
+                                      here / "driver/opencardboardlink",                             // Windows download
                                       here / "../driver/opencardboardlink"}) {                       // build directory
         if (fs::is_regular_file(candidate / "driver.vrdrivermanifest", error)) return canonical(candidate.string());
     }
@@ -165,10 +124,8 @@ std::string register_driver(const std::string& directory, bool add) {
     }
     if (is_registered(before, driver) == add) return {};
 
-    const std::string libraries = before.runtime + "/bin/linux64";
-    const std::string binary = libraries + "/vrpathreg";
-    const std::string tool = executable(binary) ? binary : before.runtime + "/bin/vrpathreg.sh";
-    const std::string problem = run_program({tool, add ? "adddriver" : "removedriver", driver}, libraries);
+    const std::string tool = find_vrpathreg(before.runtime);
+    const std::string problem = run_program({tool, add ? "adddriver" : "removedriver", driver}, before.runtime + "/bin/linux64");
     // What counts is the file: SteamVR reads it when it starts.
     if (is_registered(find_steamvr(), driver) == add) return {};
     return (problem.empty() ? tool + " did not change " + before.file : problem) + ". Close SteamVR and try again.";

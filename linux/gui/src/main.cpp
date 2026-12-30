@@ -1,11 +1,10 @@
-#include <signal.h>
-
 #include <QApplication>
 #include <QTimer>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 
+#include "pc.h"
 #include "window.h"
 
 using namespace ocl;
@@ -33,8 +32,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    signal(SIGPIPE, SIG_IGN);
-    for (const int s : {SIGINT, SIGTERM}) signal(s, [](int) { g_stop = true; });
+    server::prepare_program([] { g_stop = true; });
     QTimer timer;
     QObject::connect(&timer, &QTimer::timeout, [] {
         if (g_stop) QApplication::quit();

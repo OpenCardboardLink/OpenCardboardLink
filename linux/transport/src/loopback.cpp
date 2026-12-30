@@ -1,16 +1,11 @@
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netinet/in.h>
+#ifndef _WIN32
 #include <netinet/tcp.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#endif
 
 #include <atomic>
-#include <cerrno>
-#include <cstring>
 
 #include "ocl/transport.h"
-#include "socket.h"
+#include "platform.h"
 
 namespace ocl {
 namespace {
@@ -19,20 +14,16 @@ using namespace std::chrono_literals;
 
 class Socket : public Transport {
 public:
-    explicit Socket(int fd) : fd_(fd) {}
-    Socket(const Socket&) = delete;
-    Socket& operator=(const Socket&) = delete;
-    ~Socket() override { ::close(fd_); }
+    explicit Socket(Fd fd) : fd_(std::move(fd)) {}
 
     ReadResult read(std::span<uint8_t> buffer, std::chrono::milliseconds timeout) override {
         const uint64_t deadline = deadline_after(timeout);
         for (;;) {
             if (closed_) return {Status::Closed, 0};
-            const ssize_t n = recv(fd_, buffer.data(), buffer.size(), 0);
-            if (n > 0) return {Status::Ok, static_cast<size_t>(n)};
-            if (n == 0 || (errno != EAGAIN && errno != EINTR)) return {Status::Closed, 0};
-            const int ready = wait_for(fd_, POLLIN, deadline);
-            if (ready <= 0) return {ready == 0 && !closed_ ? Status::Timeout : Status::Closed, 0};
+            const int64_t n = net::receive(fd_.get(), buffer);
+            if (n != 0) return {n > 0 ? Status::Ok : Status::Closed, static_cast<size_t>(std::max<int64_t>(n, 0))};
+            const int ready = net::wait_for(fd_.get(), POLLIN, deadline, closed_);
+            if (ready <= 0) return {ready == 0 ? Status::Timeout : Status::Closed, 0};
         }
     }
 
@@ -40,14 +31,12 @@ public:
         const uint64_t deadline = deadline_after(timeout);
         while (!transfer.empty()) {
             if (closed_) return Status::Closed;
-            const ssize_t n = send(fd_, transfer.data(), transfer.size(), MSG_NOSIGNAL);
-            if (n >= 0) {
-                transfer = transfer.subspan(static_cast<size_t>(n));
-                continue;
-            }
-            if (errno != EAGAIN && errno != EINTR) return Status::Closed;
-            const int ready = wait_for(fd_, POLLOUT, deadline);
-            if (ready <= 0) return ready == 0 && !closed_ ? Status::Timeout : Status::Closed;
+            const int64_t n = net::send(fd_.get(), transfer);
+            if (n < 0) return Status::Closed;
+            transfer = transfer.subspan(static_cast<size_t>(n));
+            if (n > 0) continue;
+            const int ready = net::wait_for(fd_.get(), POLLOUT, deadline, closed_);
+            if (ready <= 0) return ready == 0 ? Status::Timeout : Status::Closed;
         }
         return Status::Ok;
     }
@@ -55,11 +44,11 @@ public:
     /** Only shuts the socket down, which wakes both sides. The number stays taken until nobody can use it any more. */
     void close() override {
         closed_ = true;
-        shutdown(fd_, SHUT_RDWR);
+        net::shut_down(fd_.get());
     }
 
 private:
-    const int fd_;
+    const Fd fd_;
     std::atomic<bool> closed_{false};
 };
 
@@ -69,41 +58,49 @@ public:
 
     std::unique_ptr<Transport> try_connect(std::string& problem) override {
         problem.clear();
-        const int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-        if (fd < 0) return fail(problem, errno);
-        auto result = std::make_unique<Socket>(fd);
-        const int on = 1, queue = 128 * 1024;
-        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+        Fd fd = net::open(SOCK_STREAM);
+        if (!fd) return fail(problem, net::last_error());
+        const int number = fd.get();
+        net::set_option(number, IPPROTO_TCP, TCP_NODELAY, 1);
         // As over USB, a slow phone should be noticed by the writer and not be hidden by a long queue.
-        setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &queue, sizeof queue);
+        net::set_option(number, SOL_SOCKET, SO_SNDBUF, 128 * 1024);
 
         sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_port = htons(port_);
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        if (connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof address) != 0) {
-            if (errno != EINPROGRESS) return fail(problem, errno);
-            const int ready = wait_for(fd, POLLOUT, deadline_after(900ms));
-            if (ready <= 0) return fail(problem, ready == 0 ? ETIMEDOUT : errno);
+        if (connect(number, reinterpret_cast<sockaddr*>(&address), sizeof address) != 0) {
+            if (net::connecting() == net::Progress::Failed) return fail(problem, net::last_error());
+            const std::atomic<bool> never{false};
+            const int ready = net::wait_for(number, POLLOUT, deadline_after(900ms), never);
+            if (ready < 0) return fail(problem, net::last_error());
+            if (ready == 0) return fail(problem, 0);
             int error = 0;
             socklen_t size = sizeof error;
-            getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size);
+            getsockopt(number, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &size);
             if (error != 0) return fail(problem, error);
         }
         // With nobody listening, Linux can pick the same port for our end and connect the socket to itself.
         sockaddr_in own{};
         socklen_t size = sizeof own;
-        if (getsockname(fd, reinterpret_cast<sockaddr*>(&own), &size) != 0 || own.sin_port == address.sin_port) {
-            return fail(problem, ECONNREFUSED);
-        }
-        return result;
+        if (getsockname(number, reinterpret_cast<sockaddr*>(&own), &size) != 0) return fail(problem, net::last_error());
+        if (own.sin_port == address.sin_port) return nobody(problem);
+        return std::make_unique<Socket>(std::move(fd));
     }
 
 private:
+    std::string where() const { return "127.0.0.1:" + std::to_string(port_); }
+
+    std::unique_ptr<Transport> nobody(std::string& problem) const {
+        problem = "Nothing is listening on " + where();
+        return nullptr;
+    }
+
+    /** 0: no answer */
     std::unique_ptr<Transport> fail(std::string& problem, int error) const {
-        const std::string where = "127.0.0.1:" + std::to_string(port_);
-        problem = error == ECONNREFUSED ? "Nothing is listening on " + where
-                                        : "Cannot connect to " + where + ": " + std::strerror(error);
+        // Windows keeps asking for two seconds when nobody listens, which is longer than anyone waits here.
+        if (error == 0 || net::is_refused(error)) return nobody(problem);
+        problem = "Cannot connect to " + where() + ": " + net::describe(error);
         return nullptr;
     }
 

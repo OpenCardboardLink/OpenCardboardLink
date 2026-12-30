@@ -4,7 +4,9 @@
 #include <vector>
 
 #include "fake_joycon.h"
+#ifndef _WIN32
 #include "hidraw.h"
+#endif
 #include "ocl/test.h"
 
 using namespace ocl;
@@ -177,6 +179,7 @@ TEST(setup_continues_while_rumbling) {
     CHECK(s.link.calibrated());
 }
 
+#ifndef _WIN32
 TEST(recognizes_joycons) {
     Hand hand = Hand::Right;
     CHECK(is_joycon("DRIVER=nintendo\nHID_ID=0005:0000057E:00002006\nHID_NAME=Joy-Con (L)\n", hand));
@@ -188,5 +191,6 @@ TEST(recognizes_joycons) {
     CHECK(!is_joycon("HID_ID=garbage", hand));
     CHECK(!is_joycon("", hand));
 }
+#endif
 
 TEST_MAIN()
