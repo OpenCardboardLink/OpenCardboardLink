@@ -49,9 +49,12 @@ class MotionRay(private val name: String) {
     private var speed = 0.0
     private var yaw = 0f
     private var pitch = 0f
+    private var tilt = 0f
+    private var tilting = 0.0 // its speed
     private var smooth = false
     private var sentYaw = Float.NaN
     private var sentPitch = 0f
+    private var sentTilt = 0f
 
     /** Rotation in rad/s and acceleration in g, over the last [seconds]. */
     fun sample(gx: Double, gy: Double, gz: Double, ax: Double, ay: Double, az: Double, seconds: Double) {
@@ -65,6 +68,7 @@ class MotionRay(private val name: String) {
         var ry = if (still) 0.0 else gy - bias[1]
         var rz = if (still) 0.0 else gz - bias[2]
         speed = hypot(ry, rz) // turning around x does not move the ray
+        tilting = speed + abs(rx)
 
         // Gravity slowly corrects which way is up, less so while the hand accelerates. It says nothing about yaw.
         val trust = (1 - abs(pull - 1) / 0.15).coerceAtLeast(0.0) / (1 + speed)
@@ -133,17 +137,22 @@ class MotionRay(private val name: String) {
         val nextPitch = asin(up).toFloat()
         // Pointing straight up or down has no yaw.
         val nextYaw = if (abs(up) > 0.98 && smooth) yaw else -atan2(2 * (x * y + w * z), 1 - 2 * (y * y + z * z)).toFloat()
+        val nextTilt = if (abs(up) > 0.98 && smooth) tilt else atan2(2 * (y * z + w * x), 1 - 2 * (x * x + y * y)).toFloat()
         // As in a "one euro" filter: steady while it is slow, without delay while it is fast.
-        val part = if (smooth) (1 - exp(-2 * PI * (SLOWEST + QUICKER * speed) * pending)).toFloat() else 1f
+        val part = part(speed)
         yaw = wrap(yaw + wrap(nextYaw - yaw) * part)
         pitch += (nextPitch - pitch) * part
+        tilt = wrap(tilt + wrap(nextTilt - tilt) * part(tilting))
         smooth = true
         pending = 0.0
-        if (abs(wrap(yaw - sentYaw)) < 5e-4f && abs(pitch - sentPitch) < 5e-4f) return null
+        if (abs(wrap(yaw - sentYaw)) < 5e-4f && abs(pitch - sentPitch) < 5e-4f && abs(wrap(tilt - sentTilt)) < 5e-3f) return null
         sentYaw = yaw
         sentPitch = pitch
-        return "Z $name ${step(yaw)} ${step(pitch)}"
+        sentTilt = tilt
+        return "Z $name ${step(yaw)} ${step(pitch)} ${step(tilt)}"
     }
+
+    private fun part(speed: Double) = if (smooth) (1 - exp(-2 * PI * (SLOWEST + QUICKER * speed) * pending)).toFloat() else 1f
 
     private fun step(angle: Float) = Math.round(angle * 10000) / 10000f
 
@@ -501,9 +510,10 @@ class JoyConLink(private val kind: JoyCon, pad: Pad) {
  * drift slowly, as nothing measures them: [recenter] makes a ray point where the user looks. Main thread only.
  */
 class Beam {
-    private class Hand(val left: Boolean) {
+    private class Hand(val name: String, val left: Boolean) {
         var yaw = 0f
         var pitch = 0f
+        var roll = 0f
         var offset = 0f // from the controller's yaw to the scene's
         var used = false
         var fromYaw = 0f // where a possible swing began
@@ -527,8 +537,6 @@ class Beam {
     /** Where it points, as for the pointer among the windows: yaw in radians and height on the workspace, in meters. */
     val yaw get() = if (steady) touchYaw else handYaw
     val height get() = if (steady) touchHeight else handHeight
-    /** Whether it comes from the left hand. */
-    val left get() = active?.left == true
     private val handYaw get() = active?.let { wrap(it.yaw + it.offset) } ?: 0f
     private val handHeight get() = active?.let { tan(it.pitch.coerceIn(-1.2f, 1.2f)) * WORKSPACE_RADIUS } ?: 0f
 
@@ -543,21 +551,43 @@ class Beam {
         }
         val yaw = parts[2].toFloatOrNull()?.takeIf { abs(it) <= 4 } ?: return false
         val pitch = parts.getOrNull(3)?.toFloatOrNull()?.takeIf { abs(it) <= 2 } ?: return false
-        val hand = hands.getOrPut(name) { Hand("(L)" in name || "Left" in name).also { it.fromYaw = yaw; it.fromPitch = pitch; it.since = now } }
+        val hand = hands.getOrPut(name) {
+            // Until it is swung, assume that it points where the user looks.
+            Hand(name, "(L)" in name || "Left" in name).also { it.fromYaw = yaw; it.fromPitch = pitch; it.since = now; it.offset = wrap(look - yaw) }
+        }
+        val slept = !awake(hand, now)
         hand.yaw = yaw
         hand.pitch = pitch
+        hand.roll = parts.getOrNull(4)?.toFloatOrNull()?.takeIf { abs(it) <= 4 } ?: 0f // an older helper sends none
         if (away(hand, hand.movedYaw, hand.movedPitch) > 0.01f) { hand.movedAt = now; hand.movedYaw = yaw; hand.movedPitch = pitch }
         val swung = away(hand, hand.fromYaw, hand.fromPitch) > SWING
         if (swung || now - hand.since > SWING_MILLIS) { hand.fromYaw = yaw; hand.fromPitch = pitch; hand.since = now }
         val busy = active?.let { it !== hand && now - it.movedAt < 1000 } == true // the other hand is pointing
-        if (swung && hand !== active && now >= quietUntil && !busy) {
-            // The first time, and when it has drifted far off, assume that it points where the user looks.
-            if (!hand.used || abs(wrap(yaw + hand.offset - look)) > 1.2f) hand.offset = wrap(look - yaw)
+        if (swung && now >= quietUntil) {
+            // The first time, and when it has drifted far off unseen, assume that it points where the user looks.
+            if (!hand.used || (slept || active == null) && abs(wrap(yaw + hand.offset - look)) > 1.2f) hand.offset = wrap(look - yaw)
             hand.used = true
-            active = hand
+            if (!busy) active = hand
         }
         return hand === active
     }
+
+    private fun awake(hand: Hand, now: Long) = hand.used && now - hand.movedAt < REST_MILLIS
+
+    /** A button of a controller was pressed: if its ray is shown, the pointer goes there. Returns whether it changed hands. */
+    fun take(name: String, now: Long): Boolean {
+        val hand = hands[name] ?: return false
+        if (active == null || hand === active || !awake(hand, now)) return false
+        hand.movedAt = now
+        active = hand
+        steady = false
+        return true
+    }
+
+    /** The controllers to draw, the active one first. Those that have not been moved for a while are left out. */
+    fun rays(now: Long): List<HandRay> = hands.values.filter { it.movedAt != 0L && now - it.movedAt < GONE_MILLIS }
+        .sortedByDescending { it === active }
+        .map { HandRay(it.name, it.left, wrap(it.yaw + it.offset), it.pitch, it.roll, it === active, active != null && awake(it, now)) }
 
     private fun away(hand: Hand, yaw: Float, pitch: Float) = hypot(wrap(hand.yaw - yaw) * cos(hand.pitch), hand.pitch - pitch)
 
@@ -575,15 +605,15 @@ class Beam {
     }
 
     /**
-     * Call once per frame. Returns true when the ray goes, because the controller was put down. While [busy], as with
-     * something held, it stays.
+     * Call once per frame. When the controller was put down, the other one takes over. Returns true if there is none, so
+     * that the ray goes. While [busy], as with something held, it stays.
      */
     fun update(now: Long, busy: Boolean = false): Boolean {
         val hand = active ?: return false
         if (busy) hand.movedAt = now
         if (now - hand.movedAt < REST_MILLIS) return false
-        active = null
-        return true
+        active = hands.values.firstOrNull { awake(it, now) }
+        return active == null
     }
 
     /** The user went on with the stick or D-pad. */
@@ -603,36 +633,7 @@ class Beam {
         const val SWING = 0.4f // radians, about 23 degrees
         const val SWING_MILLIS = 600L
         const val REST_MILLIS = 6000L
+        const val GONE_MILLIS = 30_000L
         const val SHAKE = 0.07f // meters on the workspace, about 1.6 degrees
     }
 }
-
-/**
- * The visible ray as a thin strip of 4 vertices (x, y, z, u, v), into [out]. Nothing tells where the controller is, so it
- * begins at a likely place for a hand: [side] meters to the right, for a viewer who faces the yaw [facing]. It ends at [to].
- */
-fun rayStrip(side: Float, facing: Float, to: FloatArray, out: FloatArray) {
-    val x = side * cos(facing) + HAND_AHEAD * sin(facing)
-    val z = side * sin(facing) - HAND_AHEAD * cos(facing)
-    val dx = to[0] - x
-    val dy = to[1] - HAND_Y
-    val dz = to[2] - z
-    // Across both the ray and the line of sight, so that its flat side is seen.
-    val ax = dy * z - dz * HAND_Y
-    val ay = dz * x - dx * z
-    val az = dx * HAND_Y - dy * x
-    val length = sqrt(ax * ax + ay * ay + az * az).coerceAtLeast(1e-6f)
-    val far = sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2])
-    for (i in 0..3) {
-        val end = i >= 2
-        val half = (if (i % 2 == 0) 1 else -1) * (if (end) far * 0.001f else 0.003f) / length
-        out[i * 5] = (if (end) to[0] else x) + ax * half
-        out[i * 5 + 1] = (if (end) to[1] else HAND_Y) + ay * half
-        out[i * 5 + 2] = (if (end) to[2] else z) + az * half
-        out[i * 5 + 3] = 0f
-        out[i * 5 + 4] = 0f
-    }
-}
-
-private const val HAND_Y = -0.35f // meters from the eyes
-private const val HAND_AHEAD = 0.3f

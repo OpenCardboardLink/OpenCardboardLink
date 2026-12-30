@@ -60,8 +60,10 @@ class MotionTest {
     @Test fun rollDoesNotMoveTheRay() {
         val ray = MotionRay("n")
         ray.run(0.5, listOf(0.0, 0.0, 0.0))
-        val line = ray.run(1.0, listOf(1.5, 0.0, 0.0)) { listOf(0.0, sin(1.5 * it), cos(1.5 * it)) }
-        assertNull(line)
+        val line = ray.run(1.0, listOf(1.5, 0.0, 0.0)) { listOf(0.0, sin(1.5 * it), cos(1.5 * it)) }!!
+        assertEquals(0f, aim(line).first, 1e-3f)
+        assertEquals(0f, aim(line).second, 1e-3f)
+        assertEquals(1.5f, line.split(" ")[4].toFloat(), 0.03f)
         // On its side, turning it to the left is a rotation around another of its axes.
         val (yaw, pitch) = aim(ray.run(1.0, listOf(0.0, 0.5 * sin(1.5), 0.5 * cos(1.5))) { listOf(0.0, sin(1.5), cos(1.5)) }!!)
         assertEquals(-0.5f, yaw, 0.03f)
@@ -444,7 +446,6 @@ class MotionTest {
     @Test fun beamHoldsATapStill() {
         val beam = Beam()
         beam.swing("Joy-Con_(L)", 0f, 0.6f, 1000)
-        assertTrue(beam.left)
         val yaw = beam.yaw
         beam.touch(true, yaw, beam.height)
         beam.ray("Z Joy-Con_(L) 0.61 0.01", 0f, 1300) // the press shakes it
@@ -464,7 +465,6 @@ class MotionTest {
     @Test fun beamStaysWhileSomethingIsHeld() {
         val beam = Beam()
         beam.swing("a", 0f, 0.6f, 1000)
-        assertFalse(beam.left)
         assertTrue(beam.moving(1300))
         assertFalse(beam.moving(3000))
         assertFalse(beam.update(20_000, busy = true))
@@ -472,17 +472,43 @@ class MotionTest {
         assertTrue(beam.update(26_000))
     }
 
-    @Test fun rayRunsFromTheHandToThePointer() {
-        val out = FloatArray(20)
-        fun middle(i: Int, axis: Int) = (out[i * 5 + axis] + out[(i + 1) * 5 + axis]) / 2
-        val to = floatArrayOf(0.5f, 0.2f, -2.4f)
-        rayStrip(0.2f, 0f, to, out)
-        listOf(0.2f, -0.35f, -0.3f).forEachIndexed { axis, at -> assertEquals(at, middle(0, axis), 1e-5f) }
-        to.forEachIndexed { axis, at -> assertEquals(at, middle(2, axis), 1e-5f) }
-        assertEquals(0.006f, Math.sqrt((0..2).sumOf { ((out[it] - out[5 + it]) * (out[it] - out[5 + it])).toDouble() }).toFloat(), 1e-5f)
-        rayStrip(-0.2f, (Math.PI / 2).toFloat(), to, out) // facing right, the left hand is ahead of the old front
-        listOf(0.3f, -0.35f, -0.2f).forEachIndexed { axis, at -> assertEquals(at, middle(0, axis), 1e-5f) }
-        rayStrip(0.2f, 0f, floatArrayOf(0.4f, -0.7f, -0.6f), out) // seen from its end
-        assertTrue(out.all { !it.isNaN() })
+    @Test fun tellsTheRoll() {
+        fun roll(line: String) = line.split(" ")[4].toFloat()
+        val ray = MotionRay("n")
+        val still = 0.2
+        // Held tilted 0.5 rad to the right: the left side is up.
+        assertEquals(0.5f, roll(ray.run(still, listOf(0.0, 0.0, 0.0)) { listOf(0.0, Math.sin(0.5), Math.cos(0.5)) }!!), 0.01f)
+        assertEquals(-0.5f, roll(MotionRay("n").run(still, listOf(0.0, 0.0, 0.0)) { listOf(0.0, -Math.sin(0.5), Math.cos(0.5)) }!!), 0.01f)
+    }
+
+    @Test fun aButtonChangesHands() {
+        val beam = Beam()
+        beam.swing("Joy-Con_(L)", 0f, 0.6f, 1000)
+        assertFalse(beam.take("Joy-Con_(R)", 1200)) // it has no ray yet
+        beam.swing("Joy-Con_(R)", 0f, 0.6f, 1300)
+        assertEquals(listOf(true, false), beam.rays(1500).map { it.left })
+        assertTrue(beam.rays(1500).all { it.lit })
+        assertFalse(beam.take("Joy-Con_(L)", 1500)) // it has the pointer already
+        assertTrue(beam.take("Joy-Con_(R)", 1500))
+        assertEquals(listOf(false, true), beam.rays(1500).map { it.left })
+        assertEquals(listOf(true, false), beam.rays(1500).map { it.active })
+        beam.dismiss(1600)
+        assertFalse(beam.take("Joy-Con_(L)", 1700))
+        assertTrue(beam.rays(1700).none { it.lit }) // but both are still there
+        assertEquals(2, beam.rays(1700).size)
+        assertEquals(0, beam.rays(40_000).size)
+    }
+
+    @Test fun theOtherHandTakesOver() {
+        val beam = Beam()
+        beam.swing("Joy-Con_(L)", 0f, 0.6f, 1000)
+        beam.swing("Joy-Con_(R)", 0f, 0.6f, 5000)
+        assertTrue(beam.take("Joy-Con_(L)", 5200))
+        beam.ray("Z Joy-Con_(R) 0.7 0.0 0.3", 0f, 10_000)
+        assertFalse(beam.update(11_300)) // the left one was put down
+        assertFalse(beam.rays(11_300).first().left)
+        assertEquals(0.3f, beam.rays(11_300).first().roll, 0f)
+        assertEquals(listOf(true, false), beam.rays(11_300).map { it.lit })
+        assertTrue(beam.update(17_000))
     }
 }

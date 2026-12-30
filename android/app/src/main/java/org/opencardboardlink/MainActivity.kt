@@ -51,6 +51,7 @@ import java.util.Date
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.tan
 
 private const val APP_DPI = 240
 private const val TOAST_MILLIS = 5000L
@@ -72,7 +73,6 @@ private const val STORAGE_FOR_VIEWER = 4
 private const val STORAGE_FOR_GALLERY = 5
 private const val PLACE_MILLIS = 5000L // between savings of the place in a video
 private const val STATUS_MILLIS = 1000L
-private const val HAND_SIDE = 0.2f // meters, for drawing a Joy-Con's ray
 private const val PC_NEWS = "A PC is connected: choose PC VR on the bar"
 private const val HELPER_PATIENCE = 10_000L // before saying that there is none
 
@@ -130,6 +130,7 @@ class MainActivity : Activity(), SensorEventListener {
     private val browserPointer = Pointer(BROWSER_WIDTH, BROWSER_HEIGHT)
     private var pointerShown = false
     private val beam = Beam() // the ray of a Joy-Con, which places both pointers
+    private val arms = Arms() // where the Joy-Cons are drawn
     private var aimed = false // it moved since the last frame
     private var beside = false // it points at something else than the web page
     private var touching = false
@@ -950,6 +951,7 @@ class MainActivity : Activity(), SensorEventListener {
         rowYaw = 0f
         arrange(ordered(), center = rowYaw)
         beam.recenter(0f)
+        arms.recenter()
         pc.session.recenter()
     }
 
@@ -2090,6 +2092,7 @@ class MainActivity : Activity(), SensorEventListener {
         glideWindows(seconds)
         if (steering.update(seconds)) stickMoved(steering.x, steering.y)
         followBeam()
+        showHands(seconds)
         if (!onWeb) moveCursor(seconds)
         else if (browserPointer.moving) {
             browserPointer.move(seconds)
@@ -2167,7 +2170,6 @@ class MainActivity : Activity(), SensorEventListener {
         beam.touch(touching, cursor.yaw, cursor.y)
         cursor.set(beam.yaw, beam.height)
         pointerShown = true
-        renderer.raySide = if (beam.left) -HAND_SIDE else HAND_SIDE
         val direction = cursor.direction()
         val dragged = touching && aimed
         aimed = false
@@ -2182,11 +2184,30 @@ class MainActivity : Activity(), SensorEventListener {
         if (!touching && held == null) focus(tileAt(direction))
     }
 
+    /** Places the Joy-Cons and their rays for drawing. In a PC game the PC draws them itself. */
+    private fun showHands(seconds: Float) {
+        arms.turn(Pose.forward(renderer.view), seconds)
+        renderer.hands = if (hidden || pcPlays) emptyList() else beam.rays(SystemClock.uptimeMillis()).map { ray ->
+            val to = pointing(ray.yaw, ray.pitch)
+            // The pointer stops at the edge of the workspace, and the ray goes on.
+            val end = renderer.pointer?.takeIf { ray.active && near(it, to) } ?: rayEnd(ray.yaw, ray.pitch)
+            arms.view(ray, end, seconds)
+        }
+    }
+
+    private fun rayEnd(yaw: Float, pitch: Float): FloatArray {
+        val height = tan(pitch.coerceIn(-1.2f, 1.2f)) * WORKSPACE_RADIUS
+        val at = Cursor().apply { set(yaw, height) }
+        val direction = at.direction()
+        if (at.y == height) return onSurface(direction)
+        val far = hypot(WORKSPACE_RADIUS, at.y)
+        return pointing(yaw, pitch).also { for (i in 0..2) it[i] *= far }
+    }
+
     /** The user went on with a stick or D-pad. The pointer stays where it is. */
     private fun dismissBeam() {
         beam.dismiss(SystemClock.uptimeMillis())
         beside = false
-        renderer.raySide = 0f
         if (pointerShown) showPointer() // beside a page, it was not where a press would go
     }
 
@@ -2429,10 +2450,11 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** The pointer's direction, moved nearer to lie on the menu or window under it, as wide ones curve toward the viewer. */
     private fun onSurface(direction: FloatArray): FloatArray {
-        val away = if (hitPopup(direction) != null) POPUP_SHAPE.distance(wrap(cursor.yaw - renderer.popupYaw))
+        val yaw = aim(direction).first
+        val away = if (hitPopup(direction) != null) POPUP_SHAPE.distance(wrap(yaw - renderer.popupYaw))
             else if (hitBar(direction) != null) return direction
-            else if (!appOpen) menuShape?.takeIf { hitMenu(direction) != null }?.distance(wrap(cursor.yaw - renderer.menuYaw)) ?: return direction
-            else windowAt(direction)?.at?.let { it.shape.distance(wrap(cursor.yaw - it.yaw)) } ?: return direction
+            else if (!appOpen) menuShape?.takeIf { hitMenu(direction) != null }?.distance(wrap(yaw - renderer.menuYaw)) ?: return direction
+            else windowAt(direction)?.at?.let { it.shape.distance(wrap(yaw - it.yaw)) } ?: return direction
         return FloatArray(3) { direction[it] * away / WORKSPACE_RADIUS }
     }
 
@@ -2861,6 +2883,8 @@ class MainActivity : Activity(), SensorEventListener {
         }
         theatre.wake()
         making?.let { return bind(it, token) }
+        // A button of the other Joy-Con presses where that one points.
+        if (!touching && held == null && ":1:" in token && beam.take(token.substringBefore(":1:"), SystemClock.uptimeMillis())) followBeam()
         // A stick moves a focused slider even if only other buttons are bound to Left and Right.
         if (popup == null && hover?.kind == Tile.Kind.SLIDER && !prefs.contains(token)) {
             val sign = Sticks.sideways(token)

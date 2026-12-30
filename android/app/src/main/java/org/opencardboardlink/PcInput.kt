@@ -65,7 +65,7 @@ class PcHead {
 /**
  * Two VR hands from the controllers that are connected to the phone, given by the tokens and lines of the helper, or by the
  * same tokens from Android input. A gamepad is both hands. It has no motion that reaches the app, so its hands point where the head
- * looks. A Joy-Con is one hand and points where its ray does, without roll, as the rays have none. Each controller is held as in VR,
+ * looks. A Joy-Con is one hand and points where its ray does. Each controller is held as in VR,
  * a Joy-Con upright and not sideways.
  *
  * Any thread. [send] gets each change, and must copy what it needs.
@@ -78,6 +78,7 @@ class PcHands(private val clock: () -> Long, private val send: (HandPose) -> Uni
         var aimed = false // by a ray, and not by the head
         var yaw = 0f // of the ray, right is positive
         var pitch = 0f
+        var roll = 0f // tilted to the right is positive
         var offset = 0f // from the ray's yaw to the world's
         var controller: String? = null // whose hand it is
     }
@@ -108,7 +109,8 @@ class PcHands(private val clock: () -> Long, private val send: (HandPose) -> Uni
             "Z " -> {
                 val parts = rest.split(" ")
                 if (parts.size == 1) lostRay(parts[0])
-                else ray(parts[0], parts[1].toFloatOrNull() ?: return true, parts.getOrNull(2)?.toFloatOrNull() ?: return true)
+                else ray(parts[0], parts[1].toFloatOrNull() ?: return true, parts.getOrNull(2)?.toFloatOrNull() ?: return true,
+                    parts.getOrNull(3)?.toFloatOrNull() ?: 0f)
             }
             else -> return false
         }
@@ -207,8 +209,8 @@ class PcHands(private val clock: () -> Long, private val send: (HandPose) -> Uni
         }
     }
 
-    private fun ray(name: String, yaw: Float, pitch: Float) {
-        if (!(abs(yaw) <= 4f && abs(pitch) <= 2f)) return // also for NaN
+    private fun ray(name: String, yaw: Float, pitch: Float, roll: Float) {
+        if (!(abs(yaw) <= 4f && abs(pitch) <= 2f && abs(roll) <= 4f)) return // also for NaN
         val hand = handOf(name)
         for ((i, side) in sides.withIndex()) {
             if (hand == 1 - i) continue
@@ -219,6 +221,7 @@ class PcHands(private val clock: () -> Long, private val send: (HandPose) -> Uni
             side.aimed = true
             side.yaw = yaw
             side.pitch = pitch
+            side.roll = roll
             aim(side)
             submit(side)
         }
@@ -233,15 +236,21 @@ class PcHands(private val clock: () -> Long, private val send: (HandPose) -> Uni
         side.pose.spin.fill(0f)
     }
 
-    /** Turned to the yaw first, then up. */
+    /** Turned to the yaw first, then up, then tilted. */
     private fun aim(side: Side) {
         val yaw = -(side.yaw + side.offset) / 2
         val up = side.pitch / 2
         val out = side.pose.rotation
-        out[0] = cos(yaw) * sin(up)
-        out[1] = sin(yaw) * cos(up)
-        out[2] = -sin(yaw) * sin(up)
-        out[3] = cos(yaw) * cos(up)
+        val x = cos(yaw) * sin(up)
+        val y = sin(yaw) * cos(up)
+        val z = -sin(yaw) * sin(up)
+        val w = cos(yaw) * cos(up)
+        val s = sin(-side.roll / 2) // around z, which is backwards
+        val c = cos(side.roll / 2)
+        out[0] = x * c + y * s
+        out[1] = y * c - x * s
+        out[2] = z * c + w * s
+        out[3] = w * c - z * s
         side.pose.spin.fill(0f)
     }
 

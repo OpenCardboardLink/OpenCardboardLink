@@ -359,9 +359,11 @@ time. A single Joy-Con has one stick, so use the pointer button there. Gamepads 
 windows. If some buttons do nothing while it runs, make the layout again.
 
 **Joy-Con motion** (on by default, not tried on hardware yet): hold a Joy-Con like a remote, buttons up, and swing it to show a
-ray. Select presses what it points at, and holding Select drags. Any direction returns to the highlight; on a web page, up and
+ray. Select presses what it points at, and holding Select drags. With two Joy-Cons both have a ray: the pointer follows the bright
+one, and pressing any button of the other hands it over, and so does swinging the other while the first is still. Blue and red models float where your hands may be. That place is a
+guess from how the Joy-Cons are turned: moving a hand without turning it changes nothing. They disappear when unused for 30 seconds. Any direction returns to the highlight; on a web page, up and
 down scroll instead. Click the stick to recenter, unless you bound that button. On phones whose kernel has the Nintendo driver,
-use Minus or Plus. Put the controller down to hide the ray. It senses rotation only, so left and right drift slowly. It needs the
+use Minus or Plus. Put the controller down to hide the ray. It senses rotation only, so left and right drift slowly: recenter then. It needs the
 helper, and on most phones probably root. It is off while a VR app runs. Switch it off under **Settings > Controllers**.
 
 ## Troubleshooting

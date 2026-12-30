@@ -39,6 +39,7 @@ Status is **done**, **working**, **paused** (waits for another change to the sam
 | 19 | [Window layouts](#19-window-layouts) | done | 14 |
 | 20 | [Built-in scenes](#20-built-in-scenes) | done | 14 |
 | 21 | [Third review](#21-third-review) | done | 15 to 20 |
+| 22 | [Two Joy-Con hands](#22-two-joy-con-hands) | done | 13 |
 
 ### 0. Popups and notifications in VR
 
@@ -149,6 +150,11 @@ This stays rotation only (3DoF).
 
 - The same review as step 10 for steps 15 to 20.
 
+### 22. Two Joy-Con hands
+
+- A ray from each Joy-Con. The one whose button you press gets the pointer.
+- 3D models of the Joy-Cons, placed by an arm model from their rotation. This is a guess, not measured 6DoF.
+
 ## PC VR steps
 
 SteamVR support. The Linux client lives in `linux/`; `windows/` stays empty until work on Windows starts. Each part has its own
@@ -209,6 +215,7 @@ None of the steps count as confirmed until they were tried on a phone. Android 6
 - [ ] Ads are gone on a few sites, and allowing them on one site works
 - [ ] Full-screen video opens the theatre, and Back leaves it
 - [ ] A Joy-Con points where it is aimed, and recentering it works
+- [ ] Two Joy-Cons: both rays and models show, tilt the right way, and a button moves the pointer to its hand
 - [ ] Several browser tabs, and they return after a restart
 - [ ] Quick: brightness, music buttons and the timer
 - [ ] Changing a window's size, and saving and opening a layout
