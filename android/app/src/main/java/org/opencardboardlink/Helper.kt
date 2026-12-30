@@ -36,7 +36,8 @@ object Helper {
 
     // Pointing with Nintendo controllers. All under the lock on [controllers].
     private var motionOn = false
-    private val refused = HashSet<String>() // raw devices without motion, until they are gone
+    private val refused = HashMap<String, Long>() // raw devices without motion, and when to try again
+    private val kept = HashMap<String, FileDescriptor>() // raw devices, open as long as they exist
     private val checked = HashSet<String>() // raw devices that are known to send simple reports
     private var toldNoMotion = false
 
@@ -219,11 +220,13 @@ object Helper {
      */
     private fun scanMotion(info: String, pads: List<Pad>) {
         val nintendo = pads.filter { it.name != null }
-        if (nintendo.isEmpty()) return synchronized(controllers) { refused.clear(); checked.clear() }
+        if (nintendo.isEmpty()) return synchronized(controllers) { refused.clear(); checked.clear(); keep(emptyList()) }
         val devices = rawDevices()
         synchronized(controllers) {
             val paths = devices.map { it.path }
-            refused.retainAll(paths)
+            refused.keys.retainAll(paths)
+            refused.values.removeAll { it < SystemClock.uptimeMillis() }
+            keep(devices.filter { !it.hasDriver })
             checked.retainAll(paths)
             val wanted = motionOn && vrApp == null
             // Before Android 11, Bluetooth saves power in a way that loses presses of a Joy-Con that only reports those.
@@ -234,12 +237,24 @@ object Helper {
                 open(sensor.path, exclusive = false, counted = false, motion = sensor.name) { MotionReader(sensor)::event }
             for (device in devices) {
                 if (device.hasDriver || device.path in controllers) continue
-                val pad = nintendo.firstOrNull { it.path in device.events } ?: continue
+                val pad = padOf(nintendo, device.kind, device.events)
+                if (pad == null) { noMotion("no buttons were found for the ${device.kind.title}"); continue }
                 if (!raw || device.path in refused) { if (checked.add(device.path)) simplify(device) }
                 else openRaw(device, pad)
             }
             if (wanted && devices.isEmpty() && sensors.isEmpty()) noMotion("this phone gives no access to it")
         }
+    }
+
+    /**
+     * Keeps raw devices open. When the last user closes one, older kernels tell Android that nobody reads the controller, and
+     * Android then drops all its input, also for the buttons.
+     */
+    private fun keep(devices: List<RawDevice>) {
+        val paths = devices.map { it.path }
+        for (gone in kept.keys - paths.toSet()) kept.remove(gone)?.let { try { Os.close(it) } catch (e: ErrnoException) { println(e) } }
+        for (device in devices) if (device.path !in kept)
+            try { kept[device.path] = Os.open(device.path, OsConstants.O_RDWR, 0) } catch (e: ErrnoException) { println(e) } // reported when it is used
     }
 
     /** Says once that there is no motion. Everything else goes on as without it. */
@@ -249,10 +264,12 @@ object Helper {
         report("Pointing by turning the controller is not possible: $why. Buttons and sticks still work")
     }
 
+    private fun refuse(device: RawDevice) { refused[device.path] = SystemClock.uptimeMillis() + 30_000 }
+
     /** Opens a raw device, or returns null. What is opened may be another one than what was listed, so it is looked up again. */
     private fun openDevice(device: RawDevice): FileDescriptor? {
         val fd = try { Os.open(device.path, OsConstants.O_RDWR, 0) } catch (e: ErrnoException) {
-            if (e.errno != OsConstants.ENOENT) { refused.add(device.path); noMotion(e.message ?: "access was refused") }
+            if (e.errno != OsConstants.ENOENT) { refuse(device); noMotion(e.message ?: "access was refused") }
             return null
         }
         val now = try { File(device.folder, "device/uevent").readText() } catch (e: IOException) { "" }
@@ -291,6 +308,8 @@ object Helper {
         controller.reader = Thread {
             val link = JoyConLink(device.kind, pad, remote = Build.VERSION.SDK_INT <= JoyConRadio.LAST)
             var told = false
+            var counting = 0L // since when, or 0
+            var before = 0
             val poll = pollFor(fd)
             val bytes = ByteArray(RAW_BYTES)
             var problem: String? = null
@@ -301,7 +320,16 @@ object Helper {
                     }
                     if (link.ready && !told) {
                         told = true
+                        counting = SystemClock.uptimeMillis()
+                        before = link.reports
                         send("S ${pad.name.orEmpty().replace('_', ' ')} is ready" + if (motionOn) ": swing it to point" else "")
+                    }
+                    if (counting != 0L && SystemClock.uptimeMillis() - counting >= 10_000) {
+                        val rate = (link.reports - before) / 10
+                        counting = 0
+                        println("${device.kind.title}: $rate reports a second")
+                        // It sends about 66, a Pro Controller 120.
+                        if (rate < 45) send("S Weak connection: $rate of 66 reports a second arrive from the ${device.kind.title}")
                     }
                     if (Os.poll(poll, 50) == 0) continue
                     link.read(bytes, Os.read(fd, bytes, 0, bytes.size), SystemClock.elapsedRealtimeNanos(), ::send)
@@ -318,7 +346,7 @@ object Helper {
             if (problem != null) Thread.sleep(500)
             synchronized(controllers) {
                 if (controllers[device.path] === controller) controllers.remove(device.path)
-                if (problem != null && device.folder.exists()) { refused.add(device.path); noMotion(problem) }
+                if (problem != null && device.folder.exists()) { refuse(device); noMotion("$problem (${link.received})") }
             }
         }.apply { start() }
     }
