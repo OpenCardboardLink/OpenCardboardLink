@@ -10,8 +10,10 @@
 
 #ifdef _WIN32
 #define OCL_HARDWARE_ENCODERS "nvenc, amf, qsv"
+#define OCL_CONFIG_PATH "%LOCALAPPDATA%\\opencardboardlink\\client.conf"
 #else
 #define OCL_HARDWARE_ENCODERS "nvenc, vaapi"
+#define OCL_CONFIG_PATH "~/.config/opencardboardlink/client.conf"
 #endif
 
 namespace ocl::server {
@@ -294,7 +296,7 @@ Options for run:
   --encoder NAME     auto, )" OCL_HARDWARE_ENCODERS R"( or software
   --no-wifi          only use the cable
   --no-joycons       leave the Joy-Cons alone
-  --config PATH      instead of ~/.config/opencardboardlink/client.conf
+  --config PATH      instead of )" OCL_CONFIG_PATH R"(
   --verbose          print measurements every 5 seconds
 )";
 }

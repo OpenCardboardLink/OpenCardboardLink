@@ -64,7 +64,7 @@ jobs:
           OpenCardboardLink\opencardboardlink.exe --help || exit /b 1
           OpenCardboardLink\opencardboardlink.exe status-check
           start /wait OpenCardboardLink\opencardboardlink-gui.exe --help || exit /b 1
-          powershell -NoProfile -ExecutionPolicy Bypass -File OpenCardboardLink\report.ps1 || exit /b 1
+          C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File OpenCardboardLink\report.ps1 || exit /b 1
       - uses: actions/upload-artifact@v4
         with:
           name: OpenCardboardLink-Windows
