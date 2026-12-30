@@ -44,7 +44,7 @@ jobs:
           pacboy: gcc:p cmake:p ninja:p pkgconf:p ffmpeg:p libusb:p openssl:p qt6-base:p
       - run: cmake -S windows -B build -G Ninja
       - run: cmake --build build
-      - run: mkdir -p shots && OCL_SCREENSHOTS="$(cygpath -m "$PWD/shots")" ctest --test-dir build --output-on-failure
+      - run: mkdir -p shots && OCL_SCREENSHOTS="$(cygpath -m "$PWD/shots")" ctest --test-dir build --output-on-failure --timeout 120
       - uses: actions/download-artifact@v4
         with:
           name: driver-only
