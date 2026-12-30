@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <fstream>
 
 #include "convert.h"
 #include "ocl/clock.h"
@@ -17,6 +18,8 @@ namespace ocl::driver {
 namespace {
 
 constexpr uint64_t kWriterTimeoutNs = 100'000'000;
+constexpr uint32_t kLoggedSets = 40;
+constexpr size_t kExplainedTextures = 12;
 
 bool is_depth(VkFormat format) { return format >= VK_FORMAT_D16_UNORM && format <= VK_FORMAT_D32_SFLOAT_S8_UINT; }
 
@@ -26,6 +29,14 @@ bool is_dma_buf(int fd) {
     std::snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
     const ssize_t size = readlink(path, target, sizeof target - 1);
     return size > 0 && std::strncmp(target, "/dmabuf:", 8) == 0;
+}
+
+/** Its short name, such as "vrcompositor". */
+std::string process_name(uint32_t pid) {
+    std::ifstream file("/proc/" + std::to_string(pid) + "/comm");
+    std::string name;
+    std::getline(file, name);
+    return name.empty() ? "unknown" : name;
 }
 
 void sleep_until(uint64_t time_ns) {
@@ -116,6 +127,11 @@ void DirectMode::CreateSwapTextureSet(uint32_t pid, const SwapTextureSetDesc_t* 
         if (!no_manager_logged_) log("No picture: SteamVR offers no shared textures. It must be version 2.5 or newer.");
         no_manager_logged_ = true;
         return;
+    }
+    // Tells whether a game got as far as asking for its textures. Some make new ones all the time.
+    if (created_++ < kLoggedSets) {
+        log("Textures for %s (%u): %ux%u, format %u, %u samples", process_name(pid).c_str(), pid, desc->nWidth,
+            desc->nHeight, desc->nFormat, desc->nSampleCount);
     }
     const VkFormat format = swap_format(desc->nFormat);
     const bool depth = is_depth(format);
@@ -259,7 +275,10 @@ void DirectMode::Present(vr::SharedTextureHandle_t) {
         for (int eye = 0; eye < 2; ++eye) {
             eyes[eye] = find(layer.handles[eye]);
             eyes[eye].bounds = layer.bounds[eye];
-            usable &= eyes[eye].set && eyes[eye].set->slots[eyes[eye].slot].image.view && valid(layer.bounds[eye]);
+            const bool good =
+                eyes[eye].set && eyes[eye].set->slots[eyes[eye].slot].image.view && valid(layer.bounds[eye]);
+            if (!good) explain(layer.handles[eye], eyes[eye]);
+            usable &= good;
         }
         if (usable) {
             frame.layers.push_back(eyes);
@@ -272,6 +291,29 @@ void DirectMode::Present(vr::SharedTextureHandle_t) {
     if (frame.layers.empty() || disabled_ || stopping_) return;
     pending_ = std::move(frame);  // a frame that still waits there is older, and nobody needs it any more
     work_.notify_one();
+}
+
+void DirectMode::explain(vr::SharedTextureHandle_t handle, const Eye& eye) {
+    if (explained_.size() >= kExplainedTextures || std::ranges::find(explained_, handle) != explained_.end()) return;
+    explained_.push_back(handle);
+    const char* why = !eye.set                              ? "it was not made by this driver, or is gone already"
+                      : !eye.set->slots[eye.slot].image.view ? "this driver could not read it"
+                                                             : "its bounds make no sense";
+    log("Cannot show texture 0x%llx: %s (bounds %g %g %g %g)", static_cast<unsigned long long>(handle), why,
+        static_cast<double>(eye.bounds.uMin), static_cast<double>(eye.bounds.vMin),
+        static_cast<double>(eye.bounds.uMax), static_cast<double>(eye.bounds.vMax));
+    auto* manager = vr::VRIPCResourceManager();
+    if (eye.set || !handle || !manager) return;
+    // On Linux, games are known to show images of their own (openvr issue 1884). Tells whether that is the case here.
+    uint64_t ipc_handle = 0;
+    if (!manager->RefResource(handle, &ipc_handle)) return log("SteamVR does not know that texture either");
+    int fd = -1;
+    if (!manager->ReceiveSharedFd(ipc_handle, &fd)) fd = -1;
+    const ipc::Fd owned(fd);
+    manager->UnrefResource(handle);
+    if (!owned) return log("SteamVR knows that texture, but does not share it");
+    log("SteamVR shares that texture: %s, %lld bytes", is_dma_buf(owned.get()) ? "dma-buf" : "opaque",
+        static_cast<long long>(lseek(owned.get(), 0, SEEK_END)));
 }
 
 void DirectMode::PostPresent(const Throttling_t*) {
