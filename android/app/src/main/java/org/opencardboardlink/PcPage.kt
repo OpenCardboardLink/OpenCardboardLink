@@ -34,6 +34,8 @@ class PcStatus {
     private var said = ""
     /** What the phone's decoder says that it cannot do, or empty. */
     var trouble = ""
+    /** The largest video that this phone asks for, or empty. */
+    var video = ""
 
     fun connected(name: String) { ended(); pc = plainLine(name, 40).ifEmpty { "PC" } }
     fun refusedVersion() { ended(); otherVersion = true }
@@ -67,24 +69,28 @@ class PcStatus {
     /** The text of a step, with what the PC or the decoder says about it. */
     fun text(step: PcStep): String {
         val more = when (step) { PcStep.PROBLEM -> said; PcStep.NO_PICTURE -> trouble; else -> "" }
-        return if (more.isEmpty()) step.text else (listOf(step.text) + Alerts.wrap(more, 58, 3)).joinToString("\n")
+        if (more.isNotEmpty()) return (listOf(step.text) + Alerts.wrap(more, 58, 3)).joinToString("\n")
+        val asked = video.isNotEmpty() && (step == PcStep.PLAYING || step == PcStep.WAITING || step == PcStep.NO_STEAMVR)
+        return if (asked) "${step.text}\nLargest video: $video" else step.text
     }
 
     private companion object { const val NO_STEAMVR = 0; const val WAITING = 1; const val STREAMING = 2; const val PROBLEM = 3 }
 }
 
-enum class PcButton { CONTINUE, ASK, RECENTER, BITRATE, LEAVE }
+enum class PcButton { CONTINUE, ASK, RECENTER, BITRATE, SIZE, LEAVE }
 
 /** The page's buttons, all in one row. The first is highlighted when a controller opens the page. */
-fun pcTiles(step: PcStep, bitrate: Int, press: (PcButton) -> Unit): List<Tile> {
+fun pcTiles(step: PcStep, bitrate: Int, size: Int, press: (PcButton) -> Unit): List<Tile> {
     val buttons = when (step) {
-        PcStep.PLAYING -> listOf(PcButton.CONTINUE to "Continue", PcButton.RECENTER to "Recenter", PcButton.BITRATE to bitrateLabel(bitrate), PcButton.LEAVE to "Leave")
+        PcStep.PLAYING -> listOf(PcButton.CONTINUE to "Continue", PcButton.RECENTER to "Recenter", PcButton.BITRATE to bitrateLabel(bitrate),
+            PcButton.SIZE to sizeLabel(size), PcButton.LEAVE to "Leave")
         PcStep.ASKING, PcStep.REFUSED -> listOf(PcButton.ASK to "Ask again", PcButton.LEAVE to "Close")
         PcStep.CHECKING, PcStep.SLOW_PHONE -> listOf(PcButton.LEAVE to "Close")
-        else -> listOf(PcButton.LEAVE to "Close", PcButton.BITRATE to bitrateLabel(bitrate))
+        else -> listOf(PcButton.LEAVE to "Close", PcButton.BITRATE to bitrateLabel(bitrate), PcButton.SIZE to sizeLabel(size))
     }
     return buttons.mapIndexed { i, (button, label) ->
-        Tile((PANEL_WIDTH - buttons.size * 304f + 14f) / 2 + i * 304f, 680f, 290f, 80f, label, kind = Tile.Kind.BUTTON) { press(button) }
+        val wide = minOf(304f, 1240f / buttons.size)
+        Tile((PANEL_WIDTH - buttons.size * wide + 14f) / 2 + i * wide, 680f, wide - 14f, 80f, label, kind = Tile.Kind.BUTTON) { press(button) }
     }
 }
 
@@ -92,6 +98,13 @@ fun pcTiles(step: PcStep, bitrate: Int, press: (PcButton) -> Unit): List<Tile> {
 val PC_BITRATES = listOf(0, 10, 20, 30, 40, 60, 80)
 
 fun nextBitrate(now: Int) = PC_BITRATES[(PC_BITRATES.indexOf(now) + 1) % PC_BITRATES.size]
+
+/** The widths of the video to choose from, for both eyes together. 0 leaves it to what the phone says about its decoder. */
+val PC_SIZES = listOf(0, 1280, 1920, 2560)
+
+fun nextSize(now: Int) = PC_SIZES[(PC_SIZES.indexOf(now) + 1) % PC_SIZES.size]
+
+fun sizeLabel(width: Int) = if (width == 0) "Video: auto" else "Video: $width"
 
 fun bitrateLabel(mbps: Int) = if (mbps == 0) "Bitrate: auto" else "Bitrate: $mbps M"
 

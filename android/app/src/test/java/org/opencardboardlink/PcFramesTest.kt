@@ -314,14 +314,29 @@ class PcFramesTest {
 
     @Test fun theLargestVideoThatKeepsUp() {
         fun blocks(perSecond: Double) = { w: Int, h: Int -> perSecond / (ceil(w / 16.0) * ceil(h / 16.0)) }
-        assertEquals(VideoLimit(2560, 1440, 60), VideoLimit.of(2560, 1440, 60f, blocks(972000.0)))
-        assertEquals(VideoLimit(1920, 1080, 60), VideoLimit.of(2560, 1440, 60f, blocks(589824.0)))
-        assertEquals(VideoLimit(2560, 1440, 60), VideoLimit.of(3840, 2160, 120f, blocks(4e6)))
-        assertEquals(VideoLimit(2340, 1080, 90), VideoLimit.of(2340, 1080, 90f, blocks(4e6)))
+        assertEquals(VideoLimit(2560, 1440, 60), VideoLimit.of(2560, 1440, 60f, rate = blocks(972000.0)))
+        assertEquals(VideoLimit(1920, 1080, 60), VideoLimit.of(2560, 1440, 60f, rate = blocks(589824.0)))
+        assertEquals(VideoLimit(2560, 1440, 60), VideoLimit.of(3840, 2160, 120f, rate = blocks(4e6)))
+        assertEquals(VideoLimit(2340, 1080, 90), VideoLimit.of(2340, 1080, 90f, rate = blocks(4e6)))
         assertEquals(VideoLimit(1920, 1080, 30), VideoLimit.of(1920, 1080, 60f) { _, _ -> 30.0 })
         assertEquals(60, VideoLimit.of(1920, 1080, 59.94f) { _, _ -> 60.0 }!!.fps)
         assertNull(VideoLimit.of(1920, 1080, 60f) { _, _ -> 0.0 })
         assertNull(VideoLimit.of(0, 0, 60f) { _, _ -> 60.0 })
+    }
+
+    @Test fun oldPhonesTellTooLittle() {
+        val declared = 244800.0 // full HD at 30, on a chip that does more
+        fun of(sdk: Int, wanted: Int = 0) = VideoLimit.of(2560, 1440, 60f, wanted) { w, h ->
+            expectedRate(declared / (ceil(w / 16.0) * ceil(h / 16.0)), null, sdk)
+        }
+        assertEquals(VideoLimit(1920, 1080, 60), of(23))
+        assertEquals(VideoLimit(1280, 720, 60), of(30))
+        assertEquals(VideoLimit(2560, 1440, 60), of(23, 2560)) // the user knows better
+        assertEquals(VideoLimit(1280, 720, 60), of(23, 1280))
+        assertEquals(VideoLimit(1920, 1080, 60), VideoLimit.of(1920, 1080, 60f, 2560) { _, _ -> 30.0 })
+        assertEquals(VideoLimit(1920, 1080, 60), VideoLimit.of(2560, 1440, 60f, 2560) { w, _ -> if (w > 1920) 0.0 else 30.0 })
+        assertEquals(70.0, expectedRate(30.0, 70.0, 23), 0.0)
+        assertEquals(30.0, expectedRate(30.0, 20.0, 23), 0.0)
     }
 
     @Test fun softwareDecodersAreKnownByName() {

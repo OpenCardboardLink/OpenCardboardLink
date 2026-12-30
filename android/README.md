@@ -198,17 +198,20 @@ The format is guessed from the name (such as `Dive_360_TB.mp4`), the size and a 
 
 ## PC VR
 
-Shows SteamVR from a Linux PC. It needs no helper or root, but a hardware video decoder that is fast enough. Not tried on a real
-phone yet.
+Shows SteamVR from a Linux PC. It needs no helper or root, but a hardware video decoder that is fast enough. A first picture from SteamVR
+was seen on a Galaxy Note 4 (2026-12-30); games were not shown yet.
 
 1. Start the [PC client](../linux/README.md#use) and connect the phone with a USB cable.
 2. Open **PC VR** on the bar and allow the connection. The page says what is missing, and the picture appears by itself.
 
 - Controllers connected to the phone are your hands in VR: a gamepad is both, a Joy-Con is one. Only rotation is tracked. Joy-Cons
   connected to the PC instead can also [move the hands](../linux/README.md) with buttons.
-- **Menu:** press PS, Home or your own Home button, or hold a Menu or Select (Create, Minus) button for 1.5 seconds. It has Continue, Recenter, Bitrate and Leave.
+- **Menu:** press PS, Home or your own Home button, or hold a Menu or Select (Create, Minus) button for 1.5 seconds. It has Continue, Recenter, Bitrate, Video and Leave.
 - **Looking down** shows the bar, for a screen tap or gaze select. Controllers stay with the game.
 - **Bitrate** is the highest one. Auto leaves it to the PC, about 40 Mbit/s for the largest picture, and returns with the next connection.
+- **Video** is the width of the picture for both eyes together: 1280, 1920 or 2560. Auto goes by what Android says about the decoder, which is
+  often too little on old phones; on Android 6 the app expects twice as much. Take a smaller one if the picture stutters. The page shows the
+  size in use. What the decoder says is in the log: `adb logcat -s PcVideo`.
 - If you connect a PC while you do something else in VR, you only get a message, and the button reads "PC ready".
 - There is no sound from the PC and no rumble.
 - Debug builds also listen on 127.0.0.1:5000 once PC VR was opened, for development: `adb forward tcp:5000 tcp:5000`, then

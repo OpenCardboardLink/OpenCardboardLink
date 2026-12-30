@@ -364,6 +364,7 @@ class MainActivity : Activity(), SensorEventListener {
             }
         }, mediaScene, pc.scene, HomeScene { later { toast(it); repaintDock() } })
         pc.session.bitrate = settings.getInt("pcBitrate", 0)
+        pc.videoWidth = settings.getInt("pcVideo", 0)
         renderer.lens = lens.value
         readVolume()
         renderer.viewer = Viewer.load(settings.getString("viewer", null))
@@ -1347,7 +1348,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun pcSpec(): WindowSpec? {
         if (pcFocus.immersed) return null
         val step = pc.status.step(pcFocus.playing)
-        return WindowSpec(step.title, pc.status.pc ?: "PC VR", pcTiles(step, pc.session.bitrate, ::pressPc), R.drawable.ic_pcvr, pc.status.text(step))
+        return WindowSpec(step.title, pc.status.pc ?: "PC VR", pcTiles(step, pc.session.bitrate, pc.videoWidth, ::pressPc), R.drawable.ic_pcvr, pc.status.text(step))
     }
 
     private fun pressPc(button: PcButton) {
@@ -1356,6 +1357,12 @@ class MainActivity : Activity(), SensorEventListener {
             PcButton.ASK -> pc.askAgain()
             PcButton.RECENTER -> { recenter(); closePcMenu() }
             PcButton.LEAVE -> home()
+            PcButton.SIZE -> {
+                pc.videoWidth = nextSize(pc.videoWidth)
+                settings.edit().putInt("pcVideo", pc.videoWidth).apply()
+                toast(if (pc.videoWidth > 0) "${pc.videoWidth} wide. If nothing changes, restart SteamVR" else "The phone chooses")
+                renderChoice()
+            }
             PcButton.BITRATE -> {
                 pc.session.bitrate = nextBitrate(pc.session.bitrate)
                 settings.edit().putInt("pcBitrate", pc.session.bitrate).apply()
@@ -1572,6 +1579,7 @@ class MainActivity : Activity(), SensorEventListener {
         lens.set(Lens.DEFAULT)
         brightness.set(DEFAULT_BRIGHTNESS)
         pc.session.bitrate = 0
+        pc.videoWidth = 0
         readBrightness()
         windowSizes.edit().clear().apply()
         windows.forEach { if (it.at.size != WindowSize.NORMAL) reshape(it, it.at.landscape, WindowSize.NORMAL) }

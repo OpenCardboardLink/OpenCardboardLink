@@ -283,12 +283,18 @@ class PcVideo(private val reports: PcReports, private val problem: (String) -> U
                 if (Build.VERSION.SDK_INT >= 29) info.isHardwareAccelerated else hardwareDecoder(info.name)
         }
 
-        private fun limit(mime: String, width: Int, height: Int, refresh: Float): VideoLimit? {
-            val video = try { decoder(mime)?.getCapabilitiesForType(mime)?.videoCapabilities } catch (e: IllegalArgumentException) { null }
-                ?: return null
-            return VideoLimit.of(width, height, refresh) { w, h ->
-                if (video.isSizeSupported(w, h)) video.getSupportedFrameRatesFor(w, h).upper else 0.0
-            }
+        private fun limit(mime: String, width: Int, height: Int, refresh: Float, wanted: Int): VideoLimit? {
+            val decoder = decoder(mime)
+            val video = try { decoder?.getCapabilitiesForType(mime)?.videoCapabilities } catch (e: IllegalArgumentException) { null }
+            if (decoder == null || video == null) { Log.i(TAG, "No hardware decoder for $mime"); return null }
+            val told = HashSet<Int>()
+            return VideoLimit.of(width, height, refresh, wanted) { w, h ->
+                val works = video.isSizeSupported(w, h)
+                val declared = if (works) video.getSupportedFrameRatesFor(w, h).upper else 0.0
+                val measured = if (works) video.getAchievableFrameRatesFor(w, h)?.upper else null
+                if (told.add(w)) Log.i(TAG, "${decoder.name} ${w}x$h: " + if (works) "declared $declared, measured $measured" else "not supported")
+                if (works) expectedRate(declared, measured, Build.VERSION.SDK_INT) else 0.0
+            }.also { Log.i(TAG, "${decoder.name}, chosen width $wanted: $it") }
         }
 
         /**
@@ -296,12 +302,13 @@ class PcVideo(private val reports: PcReports, private val problem: (String) -> U
          * about its decoders takes a while, so not on the main or GL thread.
          *
          * @param width of the screen in landscape
+         * @param wanted the video width that the user chose, or 0
          * @param eyeDistance and the views are the renderer's
          */
-        fun phoneInfo(width: Int, height: Int, refresh: Float, eyeDistance: Float, left: EyeView, right: EyeView): PhoneInfo? {
-            val h264 = limit(mimeOf(false), width, height, refresh)
+        fun phoneInfo(width: Int, height: Int, refresh: Float, wanted: Int, eyeDistance: Float, left: EyeView, right: EyeView): PhoneInfo? {
+            val h264 = limit(mimeOf(false), width, height, refresh, wanted)
             // The PC is told one limit for both, so H.265 is only offered if it does as much.
-            val h265 = limit(mimeOf(true), width, height, refresh)?.takeIf { h264 == null || it.covers(h264) }
+            val h265 = limit(mimeOf(true), width, height, refresh, wanted)?.takeIf { h264 == null || it.covers(h264) }
             val most = h264 ?: h265 ?: return null
             return PhoneInfo(width, height, (refresh * 1000).toInt(), h264 != null, h265 != null, most.width, most.height, most.fps,
                 eyeDistance.coerceIn(0.03f, 0.1f), left, right, Build.MODEL ?: "")
