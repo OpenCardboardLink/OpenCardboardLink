@@ -179,9 +179,10 @@ class SessionKeeper(stored: String?, private val write: (String?) -> Unit) {
     private var ended = false
     private var reopener: Reopener? = null
     private var reopened: Session? = null // the whole session that is being reopened
+    private var exact = false // every window goes to its saved place
     val reopening get() = reopener != null
     /** Whether the windows being reopened go to their saved places, and not in the automatic row. */
-    val placed get() = reopened?.windows?.any { it.dragged } == true
+    val placed get() = exact || reopened?.windows?.any { it.dragged } == true
 
     init {
         offered = decodeSession(stored)?.afterFailure()
@@ -242,7 +243,14 @@ class SessionKeeper(stored: String?, private val write: (String?) -> Unit) {
 
     /** The user accepted the offer. [windows] come from [reopenable]. */
     fun reopen(windows: List<SavedWindow>) {
-        val from = offered ?: return
+        exact = false
+        begin(offered ?: return, windows)
+    }
+
+    /** Opens the windows of a layout. [layout] holds all of them, [windows] those that are not open yet. */
+    fun load(layout: Session, windows: List<SavedWindow>) { exact = true; begin(layout, windows) }
+
+    private fun begin(from: Session, windows: List<SavedWindow>) {
         offered = null
         dirty = false
         reopened = from
@@ -255,7 +263,7 @@ class SessionKeeper(stored: String?, private val write: (String?) -> Unit) {
         when (step) {
             // Saved before it opens: if this ends VR, the next start knows which window it was.
             is Reopen.Open -> reopened = reopened?.copy(trying = step.window.pkg).also { save(it) }
-            is Reopen.Done -> { reopener = null; reopened = null; changed() }
+            is Reopen.Done -> { reopener = null; reopened = null; exact = false; changed() }
             is Reopen.GiveUp -> cancel()
             else -> {}
         }

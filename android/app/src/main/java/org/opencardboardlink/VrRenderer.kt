@@ -17,8 +17,6 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.*
 
-private const val APP_SHORT_SIDE = 720
-private const val APP_LONG_SIDE = 1280
 private const val EXTERNAL = 0x8D65 // GL_TEXTURE_EXTERNAL_OES
 private const val EYE = 0.032f // half the distance between the eyes, unless a viewer is chosen
 private const val RETICLE_DISTANCE = 2.3f
@@ -36,14 +34,16 @@ class AppPanel(val ready: (Surface) -> Unit) {
     val placement = Placement()
     @Volatile var title: Bitmap? = null
     // Apps start in portrait: many phone apps do not work in a widescreen window.
-    val width get() = if (placement.landscape) APP_LONG_SIDE else APP_SHORT_SIDE
-    val height get() = if (placement.landscape) APP_SHORT_SIDE else APP_LONG_SIDE
+    val width get() = placement.size.width(placement.landscape)
+    val height get() = placement.size.height(placement.landscape)
     @Volatile internal var frames: SurfaceTexture? = null
     internal var texture = 0 // GL thread only, like the title's
     internal val titleSlot = Slot()
 
-    fun rotate(landscape: Boolean) {
+    /** Its display must be resized to [width] and [height] after this. */
+    fun reshape(landscape: Boolean, size: WindowSize) {
         placement.rotate(landscape)
+        placement.resize(size)
         frames?.setDefaultBufferSize(width, height)
     }
 }

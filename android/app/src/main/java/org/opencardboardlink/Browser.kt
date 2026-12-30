@@ -11,8 +11,11 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
+import android.os.Parcel
 import android.os.SystemClock
 import android.text.TextUtils
 import android.view.*
@@ -33,6 +36,9 @@ private const val START = "https://start.opencardboardlink.invalid/"
 private const val MAX_PAGES_FILE = 1_000_000L
 private const val SAVE_DELAY_MILLIS = 1000L
 private const val COUNT_DELAY_MILLIS = 300L
+private const val SETTLE_MILLIS = 10_000L // a page that ends the app does so sooner, even on a slow phone
+private const val MAX_STATE = 1_000_000 // bytes of history kept for a tab without a WebView
+private const val BUTTON_WIDTH = 68
 // The start page is drawn by our own views over this empty page, so titles from web sites are never HTML there and
 // no web page can press its buttons. The page itself keeps the start page in the WebView's back history.
 private const val START_PAGE = "<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width\">" +
@@ -77,9 +83,15 @@ class Browser(
 ) {
     private val display: VirtualDisplay
     private val presentation: Presentation
-    private lateinit var web: WebView
-    private lateinit var frame: PageFrame
+    private lateinit var content: FrameLayout // the page, and the lists over it
+    private val live = HashMap<Int, Live>() // the tabs that have a WebView
+    @Volatile private lateinit var shown: Live // the one on screen, which follows tabs.current in showTab
+    private val web get() = shown.web
+    private val states = HashMap<Int, Bundle>() // the history of tabs whose WebView was taken away
     private var measured = false // whether the WebView's own density is known
+    private var zoom = 1f
+    private var paused = false
+    private var gone = false // the process that draws the pages has ended
     private lateinit var address: TextView
     private lateinit var keyboard: View
     private val letters = ArrayList<Button>()
@@ -110,14 +122,22 @@ class Browser(
     private lateinit var startRows: LinearLayout
     private var removing: String? = null // the bookmark whose Remove button was pressed once
     private var clearing = false // whether Clear history was pressed once
+    private lateinit var tabsPanel: ScrollView
+    private lateinit var tabRows: LinearLayout
+    private lateinit var tabCount: TextView
+    private var closingAll = false // whether Close all was pressed once
     // Private to this app and left out of Android's backups, because it says which sites were visited.
     private val pagesFile = File(activity.noBackupFilesDir, "browser-pages")
     private val pages = readPages()
+    private val tabsFile = File(activity.noBackupFilesDir, "browser-tabs")
+    private val tabs = readTabs()
     private val saver = Executors.newSingleThreadExecutor()
     private var unsaved = false
     private val save = Runnable { savePages() }
+    private val settle = Runnable { if (tabs.settled()) saveSoon() }
 
-    private val ads = AdBlock()
+    private var adHosts = AdHosts.NONE
+    private val ads get() = shown.ads
     private lateinit var shield: ImageButton
     private lateinit var adCount: TextView
     private val countWaiting = AtomicBoolean() // a page can have hundreds of requests blocked at once
@@ -128,6 +148,17 @@ class Browser(
     /** Called when a page's video starts to fill the browser, and when it ends. */
     var onFullScreen: (Boolean) -> Unit = {}
     private val fullScreen get() = stage.visibility == View.VISIBLE
+
+    /**
+     * The WebView of the tab [id]. It has an ad blocker of its own, because pages of several tabs load at the same time.
+     *
+     * @property fresh whether a page opened the tab and nothing has been shown in it yet. Also read on threads of the WebView
+     * @property waiting whether the tab's saved address is still to be loaded, over the start page that is there meanwhile
+     */
+    private class Live(val id: Int, val web: WebView, val frame: PageFrame, val ads: AdBlock) {
+        @Volatile var fresh = false
+        var waiting = false
+    }
 
     private class Row(val status: TextView, val open: Button, val button: Button)
 
@@ -148,6 +179,7 @@ class Browser(
             // Taking focus would steal the controller's key events from the VR activity.
             presentation.window!!.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
             presentation.setContentView(build(presentation.context))
+            shown = makeLive(tabs.current.id)
             presentation.show()
         } catch (e: RuntimeException) { // no WebView on this device, or the window was refused
             display.release()
@@ -155,16 +187,22 @@ class Browser(
             throw e
         }
         downloads = Downloads(activity, { showDownloads(it) }, onMessage)
-        ads.allow(pages.adSites)
         saver.execute {
-            try { ads.hosts = activity.assets.open("adblock.txt").bufferedReader().useLines { AdHosts.parse(it) } }
-            catch (e: IOException) { main.post { onMessage("Ads are not blocked: ${e.message}") } }
+            try {
+                val hosts = activity.assets.open("adblock.txt").bufferedReader().useLines { AdHosts.parse(it) }
+                main.post { adHosts = hosts; live.values.forEach { it.ads.hosts = hosts } }
+            } catch (e: IOException) { main.post { onMessage("Ads are not blocked: ${e.message}") } }
         }
         // Scripts that a site keeps running for all its pages load things without asking the WebViewClient.
         if (Build.VERSION.SDK_INT >= 24) ServiceWorkerController.getInstance().setServiceWorkerClient(object : ServiceWorkerClient() {
-            override fun shouldInterceptRequest(request: WebResourceRequest) = intercept(request)
+            override fun shouldInterceptRequest(request: WebResourceRequest) = intercept(shown, request) // it does not say for which tab
         })
-        startPage()
+        // The start page comes first, to measure the density with. The saved page of the tab follows.
+        shown.waiting = tabs.current.url.isNotEmpty()
+        loadStart()
+        showPage(shown, START)
+        showTabCount()
+        if (tabs.held) openTabs(true)
     }
 
     fun setSurface(surface: Surface) { display.surface = surface }
@@ -248,14 +286,15 @@ class Browser(
         }
         if (fullScreen) return
         if (fileOpen) return fileView.scroll(screens)
-        val panel = if (downloadsOpen) downloadsPanel else if (startOpen) startPanel else null
+        val panel = if (downloadsOpen) downloadsPanel else if (tabsOpen) tabsPanel else if (startOpen) startPanel else null
         if (panel != null) return panel.smoothScrollBy(0, (panel.height * screens).toInt())
         web.evaluateJavascript("window.scrollBy({top: window.innerHeight * $screens, behavior: 'smooth'})", null)
     }
 
     /**
      * Goes back one step: cancels a drop-down list or text selection, leaves full-screen video, hides the keyboard,
-     * the question, the opened file or the downloads list, then page history.
+     * the question, the opened file, the downloads list or the list of tabs, then page history. A tab that a page
+     * opened then closes.
      * False when there is nothing left.
      */
     fun back(): Boolean {
@@ -265,21 +304,29 @@ class Browser(
         if (keyboard.visibility == View.VISIBLE) { showKeyboard(false); return true }
         if (offer.visibility == View.VISIBLE) { offer.visibility = View.GONE; return true }
         if (closeFile()) return true
-        if (downloadsOpen) { openDownloads(false); return true }
-        if (!web.canGoBack()) return false
-        web.goBack()
+        return closePanels() || backInTab()
+    }
+
+    private fun backInTab(): Boolean {
+        val old = shown.id
+        if (web.canGoBack()) web.goBack()
+        else if (tabs.closeToOpener()) { states.remove(old); showTab() }
+        else return false
         return true
     }
 
     fun pause() {
+        paused = true
         leaveFullScreen()
         fileView.pause()
+        if (tabs.settled()) unsaved = true
         if (unsaved) savePages()
         web.onPause()
         main.removeCallbacks(refreshList)
     }
 
     fun resume() {
+        paused = false
         if (!presentation.isShowing) presentation.show()
         web.onResume()
         fileView.resume()
@@ -291,13 +338,12 @@ class Browser(
         selection?.finish()
         leaveFullScreen()
         closeFile()
-        main.removeCallbacks(refreshList)
+        main.removeCallbacksAndMessages(null)
         downloads.close()
-        web.stopLoading()
-        (web.parent as? ViewGroup)?.removeView(web)
         if (Build.VERSION.SDK_INT >= 24) ServiceWorkerController.getInstance().setServiceWorkerClient(null)
-        web.destroy()
-        main.removeCallbacks(showCount)
+        live.values.forEach { discard(it) }
+        live.clear()
+        if (!gone && tabs.settled()) unsaved = true
         if (unsaved) savePages()
         saver.shutdown()
         saver.awaitTermination(1, TimeUnit.SECONDS) // so a browser opened next reads what was saved
@@ -305,10 +351,130 @@ class Browser(
         display.release()
     }
 
+    /** Frees the memory of all pages but the one that is showing. The others load again when they are shown. */
+    fun trim() = freeTabs(1)
+
+    /** Later, because this can be called from inside a callback of a WebView that is to go. */
+    private fun freeTabs(limit: Int = MAX_LIVE_TABS) {
+        main.post {
+            if (!gone) for (id in tabs.toFree(live.keys.toList(), limit)) {
+                if (id == shown.id) continue // showTab is still to come
+                val tab = live.remove(id) ?: continue
+                if (tabs[id] != null && !tab.waiting) stateOf(tab.web)?.let { states[id] = it }
+                discard(tab)
+            }
+        }
+    }
+
+    /** Never call this from a callback of the same WebView. */
+    private fun discard(tab: Live) {
+        tab.web.stopLoading()
+        content.removeView(tab.frame)
+        tab.frame.removeView(tab.web)
+        tab.web.destroy()
+    }
+
+    /** The page history of a WebView, unless pages made it very large. */
+    private fun stateOf(web: WebView): Bundle? {
+        val state = Bundle()
+        web.saveState(state) ?: return null
+        val parcel = Parcel.obtain()
+        try { parcel.writeBundle(state); return state.takeIf { parcel.dataSize() <= MAX_STATE } } finally { parcel.recycle() }
+    }
+
+    /** Brings the current tab on screen, if another one is, and updates what shows the tabs. Call after any change of them. */
+    private fun showTab() {
+        val tab = tabs.current
+        if (tab.id != shown.id) {
+            closePopup()
+            selection?.finish()
+            selection = null
+            leaveFullScreen()
+            showKeyboard(false)
+            offer.visibility = View.GONE // the question was about the other page
+            shown.web.onPause()
+            shown.frame.visibility = View.GONE
+            val old = live[tab.id]
+            shown = old ?: makeLive(tab.id)
+            shown.frame.visibility = View.VISIBLE
+            if (paused) web.onPause() else web.onResume()
+            if (old == null) load(tab)
+            showPage(shown, if (old != null) web.url else tab.url.ifEmpty { web.url ?: START })
+            if (startOpen) fillStart()
+        }
+        if (shown.waiting && measured && !tabs.held) loadSaved()
+        showTabCount()
+        if (tabsOpen) fillTabs()
+        saveSoon()
+        freeTabs()
+    }
+
+    /** Loads a tab whose WebView was taken away, or which never had one. */
+    private fun load(tab: Tab) {
+        val state = states.remove(tab.id)
+        if (state != null && web.restoreState(state) != null) return
+        if (tab.url.isNotEmpty()) web.loadUrl(tab.url) else loadStart()
+    }
+
+    /** Loads the page that was showing when the browser ended. That is written down first, in case the page ends the app. */
+    private fun loadSaved() {
+        if (live.isEmpty()) return // closed meanwhile
+        val target = shown
+        val url = tabs[target.id]?.url ?: return
+        tabs.restoring()
+        savePages()
+        saver.execute {
+            main.post {
+                if (target === shown && target.waiting) { target.waiting = false; target.web.loadUrl(url) }
+            }
+        }
+        main.removeCallbacks(settle)
+        main.postDelayed(settle, SETTLE_MILLIS)
+    }
+
+    private fun newTab() {
+        if (!tabs.open()) return onMessage(TABS_FULL)
+        closePanels()
+        showTab()
+    }
+
+    private fun closeTab(id: Int) {
+        tabs.close(id)
+        states.remove(id)
+        showTab()
+    }
+
+    /**
+     * Does what the page in [tab] asks for, such as a question. Not for a hidden page, and a tab that was opened only for
+     * this is closed first, so that its opener is showing.
+     */
+    private fun forPage(tab: Live, run: () -> Unit) {
+        // Later, as a new tab may not be on screen yet, and this can be a callback of its WebView.
+        if (tab.fresh) main.post { if (tabs.current.id == tab.id) { closeTab(tab.id); run() } }
+        else if (tab === shown) run()
+    }
+
+    /** Opens an address that the user chose. */
+    private fun go(url: String) {
+        closePanels()
+        shown.waiting = false
+        shown.fresh = false
+        tabs.show(shown.id)
+        web.loadUrl(url)
+    }
+
     private fun startPage() {
-        openDownloads(false)
-        showPage(START)
+        closePanels()
+        shown.waiting = false
+        shown.fresh = false
+        tabs.show(shown.id)
+        if (tabs.moved(shown.id, "", null)) saveSoon()
+        showPage(shown, START)
         fillStart()
+        loadStart()
+    }
+
+    private fun loadStart() {
         web.loadDataWithBaseURL(START, START_PAGE, "text/html", "utf-8", START)
     }
 
@@ -318,11 +484,13 @@ class Browser(
         if (editing == null) address.text = if (isStart(url)) "" else url
     }
 
-    /** Shows the start page over the WebView or takes it away, and updates the toolbar. */
-    private fun showPage(url: String?) {
-        ads.showing(if (isStart(url)) "" else url!!)
+    /** The page in a tab is now [url]. If the tab is on screen, shows or hides the start page and updates the toolbar. */
+    private fun showPage(tab: Live, url: String?) {
+        // Until a new tab has a page, its opener decides about ads.
+        if (!tab.fresh || url?.startsWith("http") == true) tab.ads.showing(if (isStart(url)) "" else url!!)
+        if (tab !== shown) return
         showAddress(url)
-        val start = isStart(url)
+        val start = isStart(url) && !(tab.fresh && url == null)
         if (start != startOpen) {
             startPanel.visibility = if (start) View.VISIBLE else View.GONE
             if (start) { fillStart(); startPanel.scrollTo(0, 0) }
@@ -351,7 +519,7 @@ class Browser(
         }
         ask(title, webHost(url), if (allow) "Allow ads" else "Block ads") {
             if (pages.setAds(url, allow)) {
-                ads.allow(pages.adSites)
+                live.values.forEach { it.ads.allow(pages.adSites) }
                 saveSoon()
                 web.reload()
             } else onMessage(if (pages.adSites.size >= MAX_AD_SITES) "Block ads on another site first: $MAX_AD_SITES is the most"
@@ -360,31 +528,41 @@ class Browser(
     }
 
     /** For everything a page loads, on a thread of the WebView. Null lets it load. */
-    private fun intercept(request: WebResourceRequest): WebResourceResponse? {
+    private fun intercept(tab: Live, request: WebResourceRequest): WebResourceResponse? {
+        val ads = tab.ads
         val url = request.url.toString()
         if (isHelperAddress(url)) return WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
-        if (request.isForMainFrame) { ads.open(url); return null } // never the page itself
+        if (request.isForMainFrame) {
+            // Chromium does not ask shouldOverrideUrlLoading about every address that a new tab starts with.
+            if (tab.fresh && (ads.isAdLink(url) || Viewer.fromLink(url) != null)) {
+                main.post { if (!offerViewer(tab, url)) stopAd(tab, url, false) }
+                return WebResourceResponse("text/html", "utf-8", ByteArrayInputStream(ByteArray(0)))
+            }
+            ads.open(url)
+            return null // never the page itself
+        }
         val headers = request.requestHeaders.orEmpty()
         if (!ads.isAd(url, headers["Referer"])) return null
-        countBlocked()
+        countBlocked(tab)
         val type = blockedType(url, headers["Accept"])
         return WebResourceResponse(type, "utf-8", 200, "OK", mapOf("Access-Control-Allow-Origin" to "*", "Cache-Control" to "no-store"),
             ByteArrayInputStream(if (type == "image/gif") EMPTY_GIF else ByteArray(0)))
     }
 
-    private fun countBlocked() {
-        ads.countBlocked()
-        if (!countWaiting.getAndSet(true)) main.postDelayed(showCount, COUNT_DELAY_MILLIS)
+    private fun countBlocked(tab: Live) {
+        tab.ads.countBlocked()
+        if (tab === shown && !countWaiting.getAndSet(true)) main.postDelayed(showCount, COUNT_DELAY_MILLIS)
     }
 
     /**
      * Keeps a page from being replaced by an ad, which is also what its pop-ups would do here. The user may want to go
-     * there, so this asks, unless the page did it by itself ([quiet]) or a video fills the browser. False if it is no ad.
+     * there, so this asks, unless the page did it by itself ([quiet]), is hidden, or a video fills the browser. A new tab is
+     * always from a press. False if it is no ad.
      */
-    private fun stopAd(url: String, quiet: Boolean): Boolean {
-        if (!ads.isAdLink(url)) return false
-        if (quiet || fullScreen) countBlocked()
-        else ask("Open this ad or tracking link?", webHost(url), "Open") { web.loadUrl(url) }
+    private fun stopAd(tab: Live, url: String, quiet: Boolean): Boolean {
+        if (!tab.ads.isAdLink(url)) return false
+        if (!tab.fresh && (quiet || fullScreen || tab !== shown)) countBlocked(tab)
+        else forPage(tab) { ask("Open this ad or tracking link?", webHost(url), "Open") { go(url) } }
         return true
     }
 
@@ -410,6 +588,10 @@ class Browser(
         if (pagesFile.length() in 1..MAX_PAGES_FILE) Pages.decode(pagesFile.readText()) else Pages()
     } catch (e: IOException) { onMessage("Cannot read bookmarks: ${e.message}"); Pages() }
 
+    private fun readTabs(): Tabs = try {
+        if (tabsFile.length() in 1..MAX_TABS_FILE) Tabs.decode(tabsFile.readText()) else Tabs()
+    } catch (e: IOException) { onMessage("Cannot read the open tabs: ${e.message}"); Tabs() }
+
     /** Pages can change their address and title many times a second, so changes are collected. */
     private fun saveSoon() {
         if (unsaved) return
@@ -420,15 +602,15 @@ class Browser(
     private fun savePages() {
         main.removeCallbacks(save)
         unsaved = false
-        val text = pages.encode()
+        val texts = listOf(pagesFile to pages.encode(), tabsFile to tabs.encode())
         saver.execute {
-            try { replaceFile(pagesFile) { it.writeText(text) } }
-            catch (e: IOException) { main.post { onMessage("Cannot save bookmarks: ${e.message}") } }
+            try { for ((file, text) in texts) replaceFile(file) { it.writeText(text) } }
+            catch (e: IOException) { main.post { onMessage("Cannot save bookmarks and tabs: ${e.message}") } }
         }
     }
 
-    private fun showFullScreen(view: View, callback: WebChromeClient.CustomViewCallback) {
-        if (fullScreen) return callback.onCustomViewHidden()
+    private fun showFullScreen(tab: Live, view: View, callback: WebChromeClient.CustomViewCallback) {
+        if (fullScreen || tab !== shown) return callback.onCustomViewHidden()
         showKeyboard(false)
         leaveStage = callback
         stage.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -450,30 +632,48 @@ class Browser(
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun build(context: Context): View {
-        web = WebView(context)
+    private fun makeLive(id: Int): Live {
+        val context = content.context
+        val web = WebView(context)
+        val ads = AdBlock().apply { hosts = adHosts; allow(pages.adSites) }
+        val tab = Live(id, web, PageFrame(context, web), ads)
+        tab.frame.zoom = zoom
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
         web.settings.allowFileAccess = false
         web.settings.allowContentAccess = false
+        web.settings.setSupportMultipleWindows(true) // else a new window replaces the page
         web.webViewClient = object : WebViewClient() {
             @Suppress("OVERRIDE_DEPRECATION") // Android 6 calls this one, later versions the other
-            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = offerViewer(url) || refused(url) || stopAd(url, false)
+            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = stopped(url, true, false)
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                val url = request.url.toString()
-                return request.isForMainFrame && offerViewer(url) || refused(url) ||
-                    request.isForMainFrame && stopAd(url, !request.hasGesture() && !request.isRedirect)
+                return stopped(request.url.toString(), request.isForMainFrame, !request.hasGesture() && !request.isRedirect)
+            }
+            private fun stopped(url: String, page: Boolean, quiet: Boolean): Boolean {
+                if (tab.fresh && url == "about:blank") return false // its opener may fill it
+                if (page && offerViewer(tab, url)) return true
+                if (!refused(url)) return page && stopAd(tab, url, quiet)
+                if (tab.fresh) forPage(tab) {} // nothing will be shown in it
+                return true
             }
             private fun refused(url: String) =
                 !(url.startsWith("http://") || url.startsWith("https://")) || // no intent: or other app links
                     url.startsWith(START) || // only we open the start page
                     isHelperAddress(url)
             /** Not called for where a request is redirected to. */
-            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) = intercept(request)
-            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) { leaveFullScreen(); showPage(url) }
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) = intercept(tab, request)
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                if (tab === shown) leaveFullScreen()
+                showPage(tab, url)
+            }
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
-                if (url != null && !isStart(url) && !isReload && pages.visit(url)) saveSoon()
-                showPage(url)
+                if (url == null || tabs[id] == null) return
+                val start = isStart(url)
+                if (!start) tab.waiting = false
+                if (!start && !isReload && pages.visit(url)) saveSoon()
+                if (!tab.waiting && tabs.moved(id, if (start) "" else url, view.title)) saveSoon()
+                tab.fresh = tabs[id]?.unused == true
+                showPage(tab, url)
                 changePage(view)
             }
             private fun changePage(view: WebView) {
@@ -481,24 +681,53 @@ class Browser(
                 if (!ads.allowed) view.evaluateJavascript(HIDE_AD_BOXES, null)
             }
             override fun onPageFinished(view: WebView, url: String?) {
-                showPage(view.url)
+                showPage(tab, view.url)
                 changePage(view)
                 if (measured) return
                 measured = true // the first page is our start page, so its answer can be trusted
-                view.evaluateJavascript("window.devicePixelRatio") { frame.zoom = pageZoom(it, DPI / 160f) }
+                view.evaluateJavascript("window.devicePixelRatio") { density ->
+                    zoom = pageZoom(density, DPI / 160f)
+                    live.values.forEach { it.frame.zoom = zoom }
+                    if (shown.waiting && !tabs.held) loadSaved()
+                }
             }
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                if (Build.VERSION.SDK_INT >= 26) onClose() // the WebView is unusable now
+                if (gone) return true // all tabs share that process, and each is told
+                gone = true
+                onClose() // the WebViews are unusable now
                 return true
             }
         }
 
         web.webChromeClient = object : WebChromeClient() {
-            override fun onShowCustomView(view: View, callback: CustomViewCallback) = showFullScreen(view, callback)
-            override fun onHideCustomView() { leaveFullScreen() }
+            override fun onShowCustomView(view: View, callback: CustomViewCallback) = showFullScreen(tab, view, callback)
+            override fun onHideCustomView() { if (tab === shown) leaveFullScreen() }
+            override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
+                if (tab !== shown) return false
+                when (tabs.openFrom(id, isUserGesture, fullScreen, SystemClock.uptimeMillis())) {
+                    NewTab.BLOCKED -> return false
+                    NewTab.FULL -> { onMessage(TABS_FULL); return false }
+                    NewTab.OPENED -> {}
+                }
+                // Nothing may be loaded in it: Android puts the page's new window there.
+                val opened = makeLive(tabs.current.id)
+                opened.fresh = true
+                opened.frame.visibility = View.GONE // until showTab
+                opened.ads.showing(view.url.orEmpty())
+                (resultMsg.obj as WebView.WebViewTransport).webView = opened.web
+                resultMsg.sendToTarget()
+                main.post { showTab() } // not while this WebView is busy
+                return true
+            }
+            /** A page may close only a tab that a page opened. */
+            override fun onCloseWindow(window: WebView) {
+                if ((tabs[id]?.opener ?: 0) != 0) main.post { if (tabs[id] != null) closeTab(id) }
+            }
             override fun onReceivedTitle(view: WebView, title: String?) {
                 val url = view.url
-                if (url != null && !isStart(url) && pages.retitle(url, title)) saveSoon()
+                if (url == null || isStart(url)) return
+                if (pages.retitle(url, title)) saveSoon()
+                if (tabs.retitle(id, title)) saveSoon()
             }
             // Android's own dialogs for these would open outside VR. Questions are answered with Cancel, as they were
             // before this client existed, but a page may not keep the user from leaving it.
@@ -519,9 +748,14 @@ class Browser(
         }
 
         web.setDownloadListener { url, userAgent, disposition, mimeType, length ->
-            offerDownload(url, userAgent, disposition, mimeType, length)
+            forPage(tab) { offerDownload(url, userAgent, disposition, mimeType, length) }
         }
+        content.addView(tab.frame, 0) // under the lists
+        live[id] = tab
+        return tab
+    }
 
+    private fun build(context: Context): View {
         address = TextView(context).apply {
             hint = "Search or enter address"
             setHintTextColor(Color.rgb(150, 154, 164))
@@ -541,31 +775,35 @@ class Browser(
                 setImageResource(icon)
                 contentDescription = label
                 scaleType = ImageView.ScaleType.FIT_CENTER
-                setPadding(10, 18, 10, 18)
+                setPadding(7, 18, 7, 18)
                 background = rounded(Color.TRANSPARENT, 20f)
                 setOnClickListener { run() }
-                this@toolbar.addView(this, LinearLayout.LayoutParams(74, 90))
+                this@toolbar.addView(this, LinearLayout.LayoutParams(BUTTON_WIDTH, 90))
             }
-            button(R.drawable.ic_back, "Back") { if (!closeFile()) { if (downloadsOpen) openDownloads(false) else if (web.canGoBack()) web.goBack() } }
-            button(R.drawable.ic_forward, "Forward") { openDownloads(false); if (web.canGoForward()) web.goForward() }
-            button(R.drawable.ic_reload, "Reload") { openDownloads(false); web.reload() }
+            /** Puts a number on a button's lower right corner. */
+            fun number(button: View): TextView {
+                val place = indexOfChild(button)
+                removeView(button)
+                val number = label(context, "", 9f).apply {
+                    setPadding(7, 0, 7, 0)
+                    background = rounded(Color.rgb(70, 76, 92), 12f)
+                }
+                addView(FrameLayout(context).apply {
+                    addView(button, FrameLayout.LayoutParams(BUTTON_WIDTH, 90))
+                    addView(number, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.BOTTOM or Gravity.END).apply { bottomMargin = 10 })
+                }, place, LinearLayout.LayoutParams(BUTTON_WIDTH, 90))
+                return number
+            }
+            button(R.drawable.ic_back, "Back") { if (!closeFile() && !closePanels()) backInTab() }
+            button(R.drawable.ic_forward, "Forward") { closePanels(); if (web.canGoForward()) web.goForward() }
+            button(R.drawable.ic_reload, "Reload") { closePanels(); if (shown.waiting) go(tabs.current.url) else web.reload() }
             button(R.drawable.ic_home, "Start page") { startPage() }
             addView(address, LinearLayout.LayoutParams(0, 90, 1f))
             star = button(R.drawable.ic_star_off, "Add bookmark") { toggleBookmark() }
             shield = button(R.drawable.ic_shield, "Ads are blocked") { offerAds() }
-            // The number sits on the shield's lower right corner.
-            val place = indexOfChild(shield)
-            removeView(shield)
-            adCount = label(context, "", 9f).apply {
-                setPadding(7, 0, 7, 0)
-                background = rounded(Color.rgb(70, 76, 92), 12f)
-                visibility = View.GONE
-            }
-            addView(FrameLayout(context).apply {
-                addView(shield, FrameLayout.LayoutParams(74, 90))
-                addView(adCount, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Gravity.BOTTOM or Gravity.END).apply { bottomMargin = 10 })
-            }, place, LinearLayout.LayoutParams(74, 90))
+            adCount = number(shield).apply { visibility = View.GONE }
+            tabCount = number(button(R.drawable.ic_tabs, "Tabs") { closeFile(); openTabs(!tabsOpen) })
             button(R.drawable.ic_up, "Scroll up") { scroll(-0.7f) }
             button(R.drawable.ic_down, "Scroll down") { scroll(0.7f) }
             pointer = button(R.drawable.ic_pointer, "Pointer") { onPointer() }
@@ -579,11 +817,14 @@ class Browser(
             setBackgroundColor(Color.rgb(45, 48, 56))
             visibility = View.GONE
         }
-        frame = PageFrame(context, web)
         fileView = DownloadView(context) { closeFile(); onMessage("This file cannot be played") }
-        val content = FrameLayout(context).apply {
-            addView(frame)
-            addView(startPanel(context))
+        startRows = LinearLayout(context)
+        startPanel = listPanel(startRows)
+        tabRows = LinearLayout(context)
+        tabsPanel = listPanel(tabRows)
+        content = FrameLayout(context).apply {
+            addView(startPanel)
+            addView(tabsPanel)
             addView(downloadsList(context))
             addView(fileView)
         }
@@ -606,63 +847,109 @@ class Browser(
 
     private val startOpen get() = startPanel.visibility == View.VISIBLE
 
-    private fun startPanel(context: Context): View {
-        startRows = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 20, 40, 20) }
-        startPanel = ScrollView(context).apply {
-            setBackgroundColor(Color.rgb(28, 30, 35))
-            isFillViewport = true
-            isClickable = true // keeps touches from reaching the page underneath
-            visibility = View.GONE
-            addView(startRows)
+    /** A page of our own over the web page, made of [rows]. */
+    private fun listPanel(rows: LinearLayout) = ScrollView(rows.context).apply {
+        rows.orientation = LinearLayout.VERTICAL
+        rows.setPadding(40, 20, 40, 20)
+        setBackgroundColor(Color.rgb(28, 30, 35))
+        isFillViewport = true
+        isClickable = true // keeps touches from reaching the page underneath
+        visibility = View.GONE
+        addView(rows)
+    }
+
+    private fun heading(rows: LinearLayout, text: String) = LinearLayout(rows.context).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(0, 30, 0, 10)
+        addView(label(context, text, 18f), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        rows.addView(this)
+    }
+
+    /** A line for a page. Buttons can be added to it, as to a [heading], with [addButton]. */
+    private fun pageRow(rows: LinearLayout, title: String, detail: String, run: () -> Unit) = LinearLayout(rows.context).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(0, 6, 0, 6)
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 12, 24, 12)
+            background = rounded(Color.rgb(45, 48, 56), 14f)
+            addView(label(context, title, 14f))
+            addView(label(context, detail, 11f, DIM))
+            setOnClickListener { run() }
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        rows.addView(this)
+    }
+
+    private fun LinearLayout.addButton(text: String, run: () -> Unit) =
+        addView(textButton(context, text, run), LinearLayout.LayoutParams(220, 76).apply { setMargins(16, 0, 0, 0) })
+
+    private val tabsOpen get() = tabsPanel.visibility == View.VISIBLE
+
+    private fun showTabCount() {
+        tabCount.text = tabs.list.size.toString()
+    }
+
+    private fun openTabs(open: Boolean) {
+        if (open) { openDownloads(false); showKeyboard(false); fillTabs(); tabsPanel.scrollTo(0, 0) }
+        tabsPanel.visibility = if (open) View.VISIBLE else View.GONE
+    }
+
+    /** Closes the downloads list or the list of tabs. False if neither was open. */
+    private fun closePanels(): Boolean {
+        val open = downloadsOpen || tabsOpen
+        openDownloads(false)
+        openTabs(false)
+        return open
+    }
+
+    /** Lists the tabs. Only called when tabs come or go: pages can change their titles all the time. */
+    private fun fillTabs(keep: Boolean = false) {
+        if (!keep) closingAll = false
+        tabRows.removeAllViews()
+        heading(tabRows, tabsHeading(tabs.list.size)).apply {
+            addButton("New tab") { newTab() }
+            addButton(if (closingAll) "Really close all?" else "Close all") {
+                if (!closingAll) { closingAll = true; fillTabs(true) }
+                else { tabs.closeAll(); states.clear(); showTab() }
+            }
         }
-        return startPanel
+        tabsNote(tabs)?.let { tabRows.addView(label(tabRows.context, it, 14f, DIM)) }
+        for (tab in tabs.list) {
+            val row = tabRow(tab, tab.id == tabs.current.id)
+            pageRow(tabRows, row.title, row.detail) {
+                closePanels()
+                if (tabs.show(row.id)) showTab()
+            }.addButton("Close") { closeTab(row.id) }
+        }
     }
 
     /** Lists the bookmarks and history. Forgets a first press on Remove or Clear history unless told to [keep] it. */
     private fun fillStart(keep: Boolean = false) {
         if (!keep) { removing = null; clearing = false }
         val context = startRows.context
-        fun params(width: Int) = LinearLayout.LayoutParams(width, 76).apply { setMargins(16, 0, 0, 0) }
-        fun heading(text: String) = LinearLayout(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 30, 0, 10)
-            addView(label(context, text, 18f), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            startRows.addView(this)
-        }
-        fun row(page: SavedPage) = LinearLayout(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 6, 0, 6)
-            addView(LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(24, 12, 24, 12)
-                background = rounded(Color.rgb(45, 48, 56), 14f)
-                addView(label(context, page.title, 14f))
-                addView(label(context, page.url, 11f, DIM))
-                setOnClickListener { web.loadUrl(page.url) }
-            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            startRows.addView(this)
-        }
         startRows.removeAllViews()
         startRows.addView(LinearLayout(context).apply {
             setPadding(0, 10, 0, 0)
             SITES.forEachIndexed { i, (name, url) ->
-                addView(textButton(context, name) { web.loadUrl(url) },
+                addView(textButton(context, name) { go(url) },
                     LinearLayout.LayoutParams(0, 100, 1f).apply { setMargins(if (i == 0) 0 else 16, 0, 0, 0) })
             }
         })
-        heading("Bookmarks")
+        heading(startRows, "Bookmarks")
         if (pages.bookmarks.isEmpty()) startRows.addView(label(context, "The star in the toolbar adds the page you are on", 14f, DIM))
-        for (page in pages.bookmarks) row(page).addView(textButton(context, if (removing == page.url) "Really remove?" else "Remove") {
-            // Removing takes a second press, so a double press cannot remove the next one in the list too.
-            if (removing != page.url) { removing = page.url; clearing = false; fillStart(true) }
-            else { pages.removeBookmark(page.url); saveSoon(); fillStart() }
-        }, params(220))
+        for (page in pages.bookmarks) {
+            pageRow(startRows, page.title, page.url) { go(page.url) }.addButton(if (removing == page.url) "Really remove?" else "Remove") {
+                // Removing takes a second press, so a double press cannot remove the next one in the list too.
+                if (removing != page.url) { removing = page.url; clearing = false; fillStart(true) }
+                else { pages.removeBookmark(page.url); saveSoon(); fillStart() }
+            }
+        }
         if (pages.history.isEmpty()) return
-        heading("History").addView(textButton(context, if (clearing) "Really clear?" else "Clear history") {
+        heading(startRows, "History").addButton(if (clearing) "Really clear?" else "Clear history") {
             if (!clearing) { clearing = true; removing = null; fillStart(true) }
             else { pages.clearHistory(); saveSoon(); fillStart() }
-        }, params(220))
-        pages.history.forEach { row(it) }
+        }
+        for (page in pages.history) pageRow(startRows, page.title, page.url) { go(page.url) }
     }
 
     private fun keys(context: Context): View {
@@ -736,9 +1023,11 @@ class Browser(
     }
 
     /** Offers the viewer that a viewer's own link describes, instead of opening the link. False for any other link. */
-    private fun offerViewer(url: String): Boolean {
+    private fun offerViewer(tab: Live, url: String): Boolean {
         val viewer = Viewer.fromLink(url) ?: return false
-        ask("Use the viewer \"${viewer.name}\"?", "This link describes a viewer. Settings > Viewer changes it back", "Use viewer") { onViewer(viewer) }
+        forPage(tab) {
+            ask("Use the viewer \"${viewer.name}\"?", "This link describes a viewer. Settings > Viewer changes it back", "Use viewer") { onViewer(viewer) }
+        }
         return true
     }
 
@@ -757,7 +1046,7 @@ class Browser(
         }, LinearLayout.LayoutParams(190, 76).apply { setMargins(12, 0, 0, 0) })
         button(accept, run)
         button("Cancel") {}
-        showPage(web.url) // a link that was not opened leaves the old page showing
+        showPage(shown, web.url) // a link that was not opened leaves the old page showing
         leaveFullScreen()
         offer.visibility = View.VISIBLE
     }
@@ -808,7 +1097,7 @@ class Browser(
         main.removeCallbacks(refreshList)
         deleting = -1
         downloadsPanel.visibility = if (open) View.VISIBLE else View.GONE
-        if (open) { downloadsPlace.text = downloads.place; refreshList.run() }
+        if (open) { openTabs(false); downloadsPlace.text = downloads.place; refreshList.run() }
     }
 
     /** Updates the rows in place when it can, so a refresh does not interrupt a press on a button. */
@@ -879,9 +1168,9 @@ class Browser(
         val typed = editing?.toString() ?: return press(KeyEvent.KEYCODE_ENTER)
         showKeyboard(false)
         if (typed.isBlank()) return
-        openDownloads(false)
+        closePanels()
         val url = toUrl(typed)
-        if (!offerViewer(url)) web.loadUrl(url) // the WebView does not ask about addresses it is given
+        if (!offerViewer(shown, url)) go(url) // the WebView does not ask about addresses it is given
     }
 
     private fun press(code: Int) {

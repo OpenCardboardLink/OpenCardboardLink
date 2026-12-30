@@ -32,11 +32,11 @@ Status is **done**, **working**, **paused** (waits for another change to the sam
 | 12 | [Theatre mode](#12-theatre-mode) | done | |
 | 13 | [Joy-Con motion control](#13-joy-con-motion-control) | done | 12 |
 | 14 | [Second review](#14-second-review) | done | 11, 12, 13 |
-| 15 | [Photos](#15-photos) | paused | 18, 19 |
-| 16 | [Video player](#16-video-player) | paused | 18, 19 |
-| 17 | [Browser tabs](#17-browser-tabs) | connecting | 14 |
-| 18 | [Quick settings](#18-quick-settings) | connecting | 14 |
-| 19 | [Window layouts](#19-window-layouts) | connecting | 14 |
+| 15 | [Photos](#15-photos) | connecting | 18, 19 |
+| 16 | [Video player](#16-video-player) | connecting | 18, 19 |
+| 17 | [Browser tabs](#17-browser-tabs) | done | 14 |
+| 18 | [Quick settings](#18-quick-settings) | done | 14 |
+| 19 | [Window layouts](#19-window-layouts) | done | 14 |
 | 20 | [Built-in scenes](#20-built-in-scenes) | done | 14 |
 | 21 | [Third review](#21-third-review) | next | 15 to 20 |
 
@@ -184,9 +184,9 @@ Several agents work on this. These rules keep their changes from colliding.
 
 | Files | Owner now | After that |
 | --- | --- | --- |
-| `MainActivity.kt`, `VrRenderer.kt`, `Ui.kt`, `UiPainter.kt`, `Theatre.kt`, `Pointer.kt` | 18, 19 | 15, 16 |
+| `MainActivity.kt`, `VrRenderer.kt`, `Ui.kt`, `UiPainter.kt`, `Theatre.kt`, `Pointer.kt` | 15, 16 | |
 | `Helper.kt`, `Controls.kt`, `Motion.kt` | nobody | |
-| `Browser.kt`, `Downloads.kt`, `DownloadInfo.kt`, `Bookmarks.kt`, `AdBlock.kt`, `Tabs.kt` | 17 | |
+| `Browser.kt`, `Downloads.kt`, `DownloadInfo.kt`, `Bookmarks.kt`, `AdBlock.kt`, `Tabs.kt` | nobody | |
 | `linux/`, `windows/`, `docs/PROTOCOL.md`, `.github/workflows/linux.yml` | P1 to P6 | P11 |
 | `README.md`, `AGENTS.md`, `docs/`, `android/README.md` | Coordinator | |
 | `ROADMAP.md`, `.github/workflows/tests.yml` | Coordinator | |
@@ -207,6 +207,9 @@ None of the steps count as confirmed until they were tried on a phone. Android 6
 - [ ] Ads are gone on a few sites, and allowing them on one site works
 - [ ] Full-screen video opens the theatre, and Back leaves it
 - [ ] A Joy-Con points where it is aimed, and recentering it works
+- [ ] Several browser tabs, and they return after a restart
+- [ ] Quick: brightness, music buttons and the timer
+- [ ] Changing a window's size, and saving and opening a layout
 - [ ] 30 minutes of use without overheating
 
 ## After this

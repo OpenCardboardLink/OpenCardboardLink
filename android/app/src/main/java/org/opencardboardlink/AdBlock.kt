@@ -55,7 +55,7 @@ class AdHosts private constructor(private val hashes: LongArray) {
 }
 
 /**
- * Decides what the page that is open may load. Requests are checked on threads of the WebView; everything else is
+ * Decides what the page in one tab may load. Requests are checked on threads of the WebView; everything else is
  * called on the main thread, except [open]. Nothing here waits for a lock.
  */
 class AdBlock {

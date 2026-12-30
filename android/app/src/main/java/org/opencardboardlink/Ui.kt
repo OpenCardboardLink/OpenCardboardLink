@@ -53,7 +53,7 @@ class Tile(
     val run: () -> Unit,
 ) {
     enum class Kind { CARD, APP, FILE, DOCK, ARROW, BUTTON, SLIDER, KEY, ROW }
-    /** The second line of a row. */
+    /** The second line of a row, or what a slider shows instead of a percentage. */
     var detail = ""
     /** Position of a slider, 0..1. */
     var value = 0f

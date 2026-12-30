@@ -243,4 +243,21 @@ class SessionTest {
         assertEquals(BootStart.NOTIFY, bootStart(true, 29, false))
         assertEquals(BootStart.OPEN, bootStart(true, 35, true))
     }
+
+    @Test fun aLayoutOpensEachWindowInItsPlace() {
+        val row = Session(listOf(window("a"), window("b"), window("c")), "c")
+        val keeper = keeper(two)
+        keeper.load(row, row.windows.drop(1)) // a is open already
+        assertNull(keeper.offered)
+        assertTrue(keeper.placed)
+        assertTrue(keeper.reopening)
+        assertEquals("b", keeper.step().pkg())
+        assertEquals("b", decodeSession(stored)!!.trying)
+        assertEquals("all of it is saved, in case this ends VR", 3, decodeSession(stored)!!.windows.size)
+        keeper.closed("b")
+        assertEquals("c", keeper.step().pkg())
+        keeper.opened("c")
+        assertEquals("c", (keeper.step(3f) as Reopen.Done).front)
+        assertFalse(keeper.placed)
+    }
 }

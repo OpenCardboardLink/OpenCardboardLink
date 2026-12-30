@@ -21,6 +21,9 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `Keyboard.kt` | Keys and layout of the keyboard for app windows |
 | `Library.kt` | What the app grid shows: filter, search ranking, favorites, recent apps and pages |
 | `Workspace.kt` | Placement, layout and dragging of app windows, the pointer among them, and how the bottom bar follows the view |
+| `Quick.kt` | Quick settings: brightness and volume steps, the timer, and the panel's tiles |
+| `Music.kt` | Follows and controls other apps' players through the notification listener, and the timer's sound |
+| `Layouts.kt` | Window sizes, saved layouts and their format, and what opening one closes, moves and opens |
 | `Session.kt` | Which windows to offer again after VR ended uncleanly, reopening them one at a time, and how to start with the phone |
 | `BootReceiver.kt` | Opens VR, or shows a notification, when the phone starts |
 | `Tasks.kt` | Decides which Android tasks need a window |
@@ -34,7 +37,8 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `Setup.kt` | First-run setup steps, root check result and its message |
 | `Lens.kt` | Lens correction math and the slider that adjusts it |
 | `Viewer.kt` | Viewer measurements, reading Google's formats, and the view and lens mesh for each eye |
-| `Browser.kt` | WebView, toolbar, keyboard and downloads list on a private virtual display |
+| `Tabs.kt` | Browser tabs: limits, new windows, which stay loaded, file format and the text of the list |
+| `Browser.kt` | WebViews, one for each loaded tab, toolbar, keyboard and downloads list on a private virtual display |
 | `Bookmarks.kt` | Bookmarks and history lists, their limits and file format, and which web addresses are this phone itself |
 | `AdBlock.kt` | Ad and tracker list, and what a page may load |
 | `Theatre.kt` | Cinema for full-screen web video: scene change, bottom bar and dots, room geometry |
@@ -132,6 +136,16 @@ drawing on the display it was created on. A window whose task is gone is closed.
 
 On Android 8 and later the helper does not watch tasks, so new ones open wherever Android puts them.
 
+A window's size changes its panel and its display's pixels alike, at the same density (`WindowSize`). Sizes are kept by package in the
+`windowSizes` preferences, so they also survive a crash. Layouts are in the `layouts` preferences and hold windows in the format of
+`Session`, with yaws counted from the middle of the row. `SessionKeeper.load` opens them one at a time, like windows after a crash.
+
+## Browser tabs
+
+Each loaded tab has its own WebView and `AdBlock`. `Tabs` decides what is open and showing, and `Browser.showTab` makes the screen
+follow. WebViews are destroyed in a later message, never inside their own callbacks. A window opened by a page gets a new, unloaded
+WebView, as Android requires. The start page always loads first, to measure the density; then the saved page follows.
+
 ## Popups and notifications
 
 Android draws dialogs, toasts, notifications and calls on the phone's screen. Two Android services in the app's
@@ -228,6 +242,9 @@ While an app is open the activity may be paused or unfocused, so sensors, the he
 stop only when the activity is stopped with no app open and no [overlay](#popups-and-notifications). Apps keep running behind the menus. Ambient sound
 plays only while the activity is resumed and no app window is shown. If the last app window closes after the phone's Home,
 work stops too. The activity handles configuration changes itself, as being recreated would close all app windows.
+
+Brightness is set on the activity's window and on the overlay. An alarm sends a broadcast to the running app when the timer is up,
+as no frames are drawn out of sight.
 
 ## Tests
 

@@ -2,6 +2,7 @@ package org.opencardboardlink
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlarmManager
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -59,6 +60,8 @@ private const val SLIDER_MILLIS = 100L // between drawings of a moving slider
 private const val HELPER_WAIT = 10_000 // milliseconds for its first line: it may still be closing the last session
 private const val SILENT_TRIES = 3
 private const val NOTICE_MILLIS = 10_000L
+private const val TIMER_DUE = "org.opencardboardlink.TIMER_DUE" // the broadcast of the timer's alarm
+private const val DEFAULT_BRIGHTNESS = 0.7f // position of the slider
 private const val HEALTH_NANOS = 250_000_000L // between checks of head tracking
 // One prompt covers both.
 private val STORAGE = arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -69,7 +72,7 @@ private const val STATUS_MILLIS = 1000L
 private const val HAND_SIDE = 0.2f // meters, for drawing a Joy-Con's ray
 private const val HELPER_PATIENCE = 10_000L // before saying that there is none
 
-private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, CONTROLLERS, RESET, VIEWER, VIEWER_TRIAL, BACKGROUND, PICKER, NOTICES, NOTICE, SESSION, PCVR, BROWSER, APP }
+private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, CONTROLLERS, RESET, VIEWER, VIEWER_TRIAL, BACKGROUND, PICKER, NOTICES, NOTICE, SESSION, QUICK, LAYOUTS, LAYOUT, PCVR, BROWSER, APP }
 /** [declared] is whether the manifest says that the app is for VR. */
 private class App(val label: String, val component: String, val declared: Boolean, val icon: () -> Drawable) {
     val pkg get() = component.substringBefore('/')
@@ -79,7 +82,7 @@ private class Spot(val x: Float, val y: Float)
 /** [component] is what started it, or empty if another app did. */
 private class AppWindow(val label: String, val pkg: String, val component: String, val panel: AppPanel,
                         onClose: (AppWindow) -> Unit, onKeyboard: (AppWindow) -> Unit,
-                        onMove: (AppWindow) -> Unit, onPointer: () -> Unit) {
+                        onMove: (AppWindow) -> Unit, onPointer: () -> Unit, onSize: (AppWindow) -> Unit) {
     var display: VirtualDisplay? = null
     val id get() = display?.display?.displayId
     val at get() = panel.placement
@@ -87,7 +90,8 @@ private class AppWindow(val label: String, val pkg: String, val component: Strin
     private val keyboard = Tile(TITLE_WIDTH - 168f, 0f, 84f, TITLE_HEIGHT.toFloat(), "Keyboard", R.drawable.ic_keyboard) { onKeyboard(this) }
     private val move = Tile(TITLE_WIDTH - 252f, 0f, 84f, TITLE_HEIGHT.toFloat(), "Move", R.drawable.ic_move) { onMove(this) }
     val pointer = Tile(TITLE_WIDTH - 336f, 0f, 84f, TITLE_HEIGHT.toFloat(), "Pointer", R.drawable.ic_pointer) { onPointer() }
-    val buttons = listOf(pointer, move, keyboard, close)
+    private val size = Tile(TITLE_WIDTH - 420f, 0f, 84f, TITLE_HEIGHT.toFloat(), "Size", R.drawable.ic_size) { onSize(this) }
+    val buttons = listOf(size, pointer, move, keyboard, close)
 }
 
 class MainActivity : Activity(), SensorEventListener {
@@ -195,8 +199,37 @@ class MainActivity : Activity(), SensorEventListener {
     private val painter by lazy { UiPainter(this) }
 
     private val lens by lazy { Slider(settings.getFloat("lens", Lens.DEFAULT)) }
-    private var lensChanged = 0L // when the slider last moved, until that is saved
+    private val brightness by lazy { Slider(settings.getFloat("brightness", DEFAULT_BRIGHTNESS)) }
+    private var usedBrightness = 0f // the slider's value that was last looked at
+    private var phoneBrightness = true // the phone's own is used, not the slider's
+    private val audio by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    private val maxVolume by lazy { audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }
+    private val volume by lazy { Slider(0f, 1f / maxVolume.coerceAtLeast(1)) }
+    private var volumeNow = 0 // Android's, which the slider stands at
+    private val sliders by lazy { listOf(lens, brightness, volume) }
+    private var sliderMoved = 0L // when one last moved, until that is saved
     private var sliderDrawn = 0L
+
+    private val music by lazy { MusicControl(this) { renderQuick() } } // follows the players only on the quick settings page
+    private val timer = QuickTimer()
+    private var timerShown = 0L // the seconds on the page
+    private val timerSound = TimerSound()
+    private var timerRings = false
+    private val timerAlarm by lazy {
+        PendingIntent.getBroadcast(this, 0, Intent(TIMER_DUE).setPackage(packageName), PendingIntent.FLAG_IMMUTABLE)
+    }
+    /** Rings on time while VR is not in sight and draws nothing. */
+    private val timerDue = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = checkTimer()
+    }
+
+    private val windowSizes by lazy { getSharedPreferences("windowSizes", Context.MODE_PRIVATE) } // percent by package, unless normal
+    private val layouts by lazy {
+        val store = getSharedPreferences("layouts", Context.MODE_PRIVATE)
+        LayoutBook(store.getString("layouts", null)) { store.edit().putString("layouts", it).apply() }
+    }
+    private var layoutPage = 0
+    private var chosen: Layout? = null // the saved layout that the user looks at
     private var viewerBefore: Viewer? = null // to return to if a viewer from a link is not kept
     private var trialUntil = 0L // when that happens, or 0
     private var gazeX = 0f // where the gaze meets the window, in panel pixels
@@ -270,6 +303,7 @@ class MainActivity : Activity(), SensorEventListener {
             }
         }
         renderer.lens = lens.value
+        readVolume()
         renderer.viewer = Viewer.load(settings.getString("viewer", null))
         view = GLSurfaceView(this)
         view.setEGLContextClientVersion(2)
@@ -281,9 +315,11 @@ class MainActivity : Activity(), SensorEventListener {
         view.setOnGenericMotionListener { _, event -> touchpadMouse(event) }
         stage = FrameLayout(this).apply { setBackgroundColor(Color.BLACK); addView(view) }
         setContentView(stage)
+        readBrightness()
         PopupService.client = alerts
         inputs.registerInputDeviceListener(inputChanges, null)
         registerReceiver(leaving, IntentFilter(Intent.ACTION_CLOSE_SYSTEM_DIALOGS).apply { addAction(Intent.ACTION_SCREEN_OFF) })
+        registerReceiver(timerDue, IntentFilter(TIMER_DUE))
         loadBackdrop()
         if (prefs.all.isNotEmpty() && !LayoutMaker.usable(prefs.all.values)) prefs.edit().clear().apply()
         if (!settings.getBoolean("setup", false)) setup = SetupStep.WELCOME
@@ -304,7 +340,11 @@ class MainActivity : Activity(), SensorEventListener {
     private fun later(run: () -> Unit) = runOnUiThread { if (!isDestroyed) run() }
 
     private val alerts = object : AlertClient {
-        override fun servicesChanged() = later { overlayFailed = false; updateOverlay() }
+        override fun servicesChanged() = later {
+            overlayFailed = false
+            updateOverlay()
+            if (page == Page.QUICK && active) music.start()
+        }
         override fun popup(popup: Popup?) = later { showPopup(popup) }
         override fun launcherShown() = later { if (stopped) leave() }
         override fun message(text: String) = later { if (overlay != null) { toast(text); repaintDock() } }
@@ -381,6 +421,7 @@ class MainActivity : Activity(), SensorEventListener {
         if (Build.VERSION.SDK_INT >= 28)
             params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         if (Build.VERSION.SDK_INT >= 30) params.fitInsetsTypes = 0
+        params.screenBrightness = wantedBrightness()
         stage.removeView(view)
         try {
             manager.addView(view, params)
@@ -448,7 +489,11 @@ class MainActivity : Activity(), SensorEventListener {
         if (page == Page.NOTICES && notices.none { it.key == next.key }) { refreshNotices(); render() }
     }
 
-    private fun hideNotice() { notice = null; layoutAlert() }
+    private fun hideNotice() {
+        if (notice?.key == TIMER_DUE && timer.state == QuickTimer.State.RINGING) { timer.reset(); timerChanged() }
+        notice = null
+        layoutAlert()
+    }
 
     /** Lays out and draws the popup, or else the notification that came up. */
     private fun layoutAlert() {
@@ -887,7 +932,8 @@ class MainActivity : Activity(), SensorEventListener {
         // The stick's release will reach the next page only.
         cursor.stick(0f, 0f)
         browserPointer.stick(0f, 0f)
-        lens.release()
+        sliders.forEach { it.release() }
+        if (page == Page.QUICK && next != Page.QUICK) music.stop()
         if (page == Page.BROWSER && next != Page.BROWSER) browser?.pause()
         if (next != Page.PICKER) { previewRound++; previews.clear() }
         page = next
@@ -911,8 +957,11 @@ class MainActivity : Activity(), SensorEventListener {
         if (next == Page.LIBRARY || next == Page.VR_APPS) { loadApps(); appPage = 0 }
         if (next == Page.LIBRARY) library.open()
         if (next == Page.NOTICES) refreshNotices()
+        if (next == Page.QUICK) readVolume()
+        if (next == Page.LAYOUTS) loadApps()
         if (next == Page.BROWSER && !openBrowser()) return render()
         go(next)
+        if (next == Page.QUICK) music.start()
     }
 
     private fun openBrowser(): Boolean {
@@ -970,7 +1019,7 @@ class MainActivity : Activity(), SensorEventListener {
         // A stick that is not bound yet moves no pointer, so its release would be missed.
         cursor.stick(0f, 0f)
         browserPointer.stick(0f, 0f)
-        lens.release()
+        sliders.forEach { it.release() }
         making = LayoutMaker()
         keyboard = null
         faceMenu()
@@ -1006,6 +1055,10 @@ class MainActivity : Activity(), SensorEventListener {
         // Android's storage prompt needs the phone's screen, so having asked for it is remembered.
         settings.edit().clear().putBoolean("askedStorage", settings.getBoolean("askedStorage", false)).apply()
         lens.set(Lens.DEFAULT)
+        brightness.set(DEFAULT_BRIGHTNESS)
+        readBrightness()
+        windowSizes.edit().clear().apply()
+        windows.forEach { if (it.at.size != WindowSize.NORMAL) reshape(it, it.at.landscape, WindowSize.NORMAL) }
         renderer.viewer = null
         trialUntil = 0L
         if (changedView) { custom.removeImage(); loadBackdrop() }
@@ -1093,12 +1146,18 @@ class MainActivity : Activity(), SensorEventListener {
             tile(4, "Settings", R.drawable.ic_settings, page in setOf(Page.SETTINGS, Page.CONTROLLERS, Page.VR_APPS, Page.RESET, Page.VIEWER, Page.BACKGROUND, Page.PICKER)) { open(Page.SETTINGS) },
             tile(5, "Bring here", R.drawable.ic_bring, false) { bringWindows() },
             tile(6, "Recenter", R.drawable.ic_recenter, false) { recenter() },
-            tile(7, if (sound) "Sound on" else "Sound off",
-                if (sound) R.drawable.ic_sound_on else R.drawable.ic_sound_off, false) {
-                settings.edit().putBoolean("sound", !sound).apply(); render()
+            if (setup == null) tile(7, "Quick", R.drawable.ic_quick, page in setOf(Page.QUICK, Page.LAYOUTS, Page.LAYOUT)) { open(Page.QUICK) }
+            else tile(7, if (sound) "Sound on" else "Sound off", if (sound) R.drawable.ic_sound_on else R.drawable.ic_sound_off, false) {
+                switchSound()
             },
         )
         return if (setup != null) tiles.takeLast(2) else tiles // setup keeps only Recenter and Sound
+    }
+
+    /** The sound of the surroundings. */
+    private fun switchSound() {
+        settings.edit().putBoolean("sound", !settings.getBoolean("sound", true)).apply()
+        renderChoice()
     }
 
     private fun card(i: Int, count: Int, label: String, icon: Int, active: Boolean = false, y: Float = 250f, h: Float = 260f,
@@ -1134,10 +1193,8 @@ class MainActivity : Activity(), SensorEventListener {
                     Tile(834f, 564f, 356f, 76f, if (cinema) "Theatre: on" else "Theatre: off", kind = Tile.Kind.BUTTON) {
                         settings.edit().putBoolean("theatre", !cinema).apply(); render()
                     },
-                    Tile(90f, 666f, 260f, 76f, "Volume down", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_LOWER) },
-                    Tile(370f, 666f, 260f, 76f, "Volume up", kind = Tile.Kind.BUTTON) { changeVolume(AudioManager.ADJUST_RAISE) },
-                    Tile(650f, 666f, 260f, 76f, "Reset settings", kind = Tile.Kind.BUTTON) { go(Page.RESET) },
-                    Tile(930f, 666f, 260f, 76f, "VR apps", kind = Tile.Kind.BUTTON) { open(Page.VR_APPS) },
+                    Tile(90f, 666f, 542f, 76f, "VR apps", kind = Tile.Kind.BUTTON) { open(Page.VR_APPS) },
+                    Tile(648f, 666f, 542f, 76f, "Reset settings", kind = Tile.Kind.BUTTON) { go(Page.RESET) },
                 ))
             }
             Page.CONTROLLERS -> {
@@ -1156,7 +1213,7 @@ class MainActivity : Activity(), SensorEventListener {
                 button("Cancel", 660f) { go(Page.SETTINGS) },
                 button("Reset", 320f) { resetSettings() },
             ), R.drawable.ic_reload, "Run setup again? This clears the controller layout, viewer,\n" +
-                "background, VR apps, favorites and recent apps.\nOpen apps and downloads are kept.")
+                "background, VR apps, favorites, recent apps, brightness\nand window sizes. Open apps, downloads and layouts are kept.")
             Page.VIEWER -> viewerSpec()
             Page.VIEWER_TRIAL -> WindowSpec("Keep this viewer?", "Viewer", listOf(
                 button("Keep", 320f) { endTrial(true) },
@@ -1172,11 +1229,159 @@ class MainActivity : Activity(), SensorEventListener {
                     button("No", 660f) { session.discard(); go(Page.HOME) },
                 ), R.drawable.ic_reload, reopenNote(found.size, helper != null, canOpenWindows))
             }
+            Page.QUICK -> quickSpec()
+            Page.LAYOUTS -> layoutsSpec()
+            Page.LAYOUT -> chosen?.let { layoutSpec(it) }
             Page.PCVR -> WindowSpec("PC VR", "Not available yet", listOf(button("Close") { home() }),
                 R.drawable.ic_pcvr, "Streaming from a PC is planned but not built yet.")
             else -> null
         }
     }
+
+    private fun quickSpec(): WindowSpec {
+        val playing = music.now
+        val time = SystemClock.elapsedRealtime()
+        timerShown = timer.seconds(time)
+        val tiles = quickTiles(brightness.value, phoneBrightness, volumeNow, maxVolume, settings.getBoolean("sound", true),
+            playing, music.allowed, timer, time) { pressQuick(it) }
+        appIcons.clear()
+        if (playing != null) appIcons[tiles.first { it.kind == Tile.Kind.ROW }] = { iconOf(playing.pkg) }
+        return WindowSpec("Quick settings", "", tiles)
+    }
+
+    private fun pressQuick(action: QuickAction) {
+        val time = SystemClock.elapsedRealtime()
+        when (action) {
+            QuickAction.PLAY -> return music.toggle()
+            QuickAction.NEXT -> return music.next()
+            QuickAction.LAYOUTS -> return open(Page.LAYOUTS)
+            QuickAction.SOUND -> return switchSound()
+            QuickAction.PHONE_BRIGHTNESS -> {
+                phoneBrightness = !phoneBrightness
+                saveBrightness()
+                applyBrightness()
+                return renderQuick()
+            }
+            QuickAction.TIMER -> timer.toggle(time)
+            QuickAction.LESS -> timer.add(-1, time)
+            QuickAction.MORE -> timer.add(1, time)
+            QuickAction.MUCH_MORE -> timer.add(10, time)
+            QuickAction.RESET -> timer.reset()
+        }
+        timerChanged()
+    }
+
+    /** Draws the quick settings again, with the highlight in the same place though labels may be new. */
+    private fun renderQuick() {
+        if (page != Page.QUICK || isDestroyed) return
+        val old = hover?.takeIf { it in windowSpec?.tiles.orEmpty() }
+        render()
+        if (old != null) windowSpec?.tiles?.firstOrNull { it.covers(old) }?.let { focus(it) }
+    }
+
+    /** Sets the alarm to when the timer is up, and ends the ringing if it has stopped. */
+    private fun timerChanged() {
+        val alarms = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val time = SystemClock.elapsedRealtime()
+        if (timer.state == QuickTimer.State.RUNNING)
+            alarms.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, time + timer.left(time), timerAlarm)
+        else alarms.cancel(timerAlarm)
+        if (timerRings && timer.state != QuickTimer.State.RINGING) {
+            timerRings = false
+            timerSound.stop()
+            if (notice?.key == TIMER_DUE) hideNotice()
+        }
+        renderQuick()
+    }
+
+    private fun checkTimer() {
+        val time = SystemClock.elapsedRealtime()
+        if (timer.update(time)) {
+            timerRings = true
+            timerSound.start()
+            // A call stays in front.
+            if (overlay != null && notice?.urgent != true) {
+                notice = Notice(TIMER_DUE, packageName, "The timer is up", "", System.currentTimeMillis(), true, false, false, null, emptyList())
+                layoutAlert()
+            } else status.note(PhoneStatus.Topic.TIMER, "The timer is up")
+            renderQuick()
+        } else if (timerRings && timer.state != QuickTimer.State.RINGING) timerChanged() // it rang long enough
+        if (page != Page.QUICK || timer.seconds(time) == timerShown) return
+        timerShown = timer.seconds(time)
+        // The tiles stay, so that a gaze can rest on them.
+        val tile = windowSpec?.tiles?.firstOrNull { it.kind == Tile.Kind.ROW && it.label == TIMER_LABEL } ?: return
+        tile.detail = timerText(timer, time)
+        repaintWindow()
+    }
+
+    private fun layoutsSpec(): WindowSpec {
+        val all = layouts.all
+        val pages = pageCount(all.size, ROWS_PER_PAGE)
+        layoutPage = layoutPage.coerceIn(0, pages - 1)
+        appIcons.clear()
+        val rows = layoutRows(all.drop(layoutPage * ROWS_PER_PAGE).take(ROWS_PER_PAGE), ::labelOf) { chosen = it; go(Page.LAYOUT) }
+        for ((i, tile) in rows.withIndex()) {
+            val first = all[layoutPage * ROWS_PER_PAGE + i].session.windows[0].pkg
+            appIcons[tile] = { iconOf(first) }
+        }
+        val save = if (windows.isEmpty()) emptyList() else
+            listOf(Tile(530f, 28f, 260f, 72f, "Save windows", kind = Tile.Kind.BUTTON) { saveLayout() })
+        return WindowSpec("Window layouts", "${all.size} of $MAX_LAYOUTS", rows + arrows(layoutPage, pages) + save,
+            heroText = if (all.isNotEmpty()) "" else if (windows.isEmpty()) "Open some apps and arrange them,\nthen come back to save them as a layout."
+                else "No layouts yet. \"Save windows\" keeps the open apps\nwith their places and sizes.", pages = pages, page = layoutPage)
+    }
+
+    private fun saveLayout() {
+        val saved = layouts.save(snapshot(), windows.associate { it.pkg to it.at.size }, rowYaw, ::labelOf)
+        toast(if (saved != null) "Saved: ${saved.name}" else "Delete a layout first: $MAX_LAYOUTS are saved")
+        layoutPage = 0
+        render()
+    }
+
+    private fun layoutSpec(layout: Layout): WindowSpec {
+        val plan = planLayout(layout, launchable(), windows.map { it.pkg })
+        return WindowSpec(layout.name, if (layout.session.windows.size == 1) "1 window" else "${layout.session.windows.size} windows", listOfNotNull(
+            if (plan.possible) Tile(173f, 680f, 300f, 80f, "Open", kind = Tile.Kind.BUTTON) { openLayout(layout) } else null,
+            Tile(490f, 680f, 300f, 80f, "Back", kind = Tile.Kind.BUTTON) { open(Page.LAYOUTS) },
+            Tile(807f, 680f, 300f, 80f, "Delete", kind = Tile.Kind.BUTTON) { layouts.delete(layout); open(Page.LAYOUTS) },
+        ), R.drawable.ic_apps, Alerts.wrap(layoutNote(plan, ::labelOf), 58, 4).joinToString("\n"))
+    }
+
+    /** Closes what is not in the layout, puts open windows in their places and opens the others there, one at a time. */
+    private fun openLayout(layout: Layout) {
+        val plan = planLayout(layout, launchable(), windows.map { it.pkg })
+        if (!plan.possible) return render()
+        if (plan.open.isNotEmpty() && helper == null) { toast("Start the helper first (see README)"); return repaintDock() }
+        for (window in windows) if (window.pkg in plan.close) {
+            window.id?.let { send("C $it") }
+            removeWindow(window)
+        }
+        for (window in layout.session.windows) keepSize(window.pkg, layout.size(window.pkg))
+        rowYaw = menuYaw
+        val moved = plan.move.mapNotNull { saved ->
+            val same = opened.filter { it.pkg == saved.pkg }
+            (same.firstOrNull { it.component.isNotEmpty() } ?: same.firstOrNull())?.let { it to saved }
+        }
+        // First all of them, as this can place the whole row anew.
+        for ((window, saved) in moved) reshape(window, saved.landscape, layout.size(saved.pkg))
+        for ((window, saved) in moved) {
+            window.at.reset()
+            window.at.putBack(saved, rowYaw)
+        }
+        session.moveOn()
+        session.changed()
+        if (plan.open.isEmpty()) {
+            sortRow()
+            windows.firstOrNull { it.pkg == layout.session.front }?.let { toFront(it) }
+        } else {
+            session.load(layout.session, plan.open)
+            toast("Opening your apps")
+        }
+        go(if (windows.isEmpty()) Page.HOME else Page.APP)
+    }
+
+    /** The windows were placed one by one. If the row is made again, each keeps its neighbors. */
+    private fun sortRow() { opened = opened.sortedBy { wrap(it.at.yaw - rowYaw) } }
 
     private fun setBoot(on: Boolean) {
         settings.edit().putBoolean("boot", on).apply()
@@ -1263,11 +1468,12 @@ class MainActivity : Activity(), SensorEventListener {
             if (at < pages - 1) arrow(1196f, "Next page", R.drawable.ic_forward, 1) else null)
     }
 
-    /** Turns the page of the app grid, file picker or notifications, if there is one that way. */
+    /** Turns the page of the app grid, file picker, notifications or layouts, if there is one that way. */
     private fun turnPage(by: Int): Boolean {
         val (at, pages) = when (page) {
             Page.PICKER -> filePage to pageCount(entries.size)
             Page.NOTICES -> noticePage to pageCount(notices.size, ROWS_PER_PAGE)
+            Page.LAYOUTS -> layoutPage to pageCount(layouts.all.size, ROWS_PER_PAGE)
             Page.LIBRARY -> library.page to library.pages
             else -> appPage to pageCount(apps.size)
         }
@@ -1277,6 +1483,7 @@ class MainActivity : Activity(), SensorEventListener {
         when (page) {
             Page.PICKER -> showFiles(to)
             Page.NOTICES -> { noticePage = to; render() }
+            Page.LAYOUTS -> { layoutPage = to; render() }
             Page.LIBRARY -> { library.turn(by); render() }
             else -> { appPage = to; render() }
         }
@@ -1422,6 +1629,8 @@ class MainActivity : Activity(), SensorEventListener {
             @Suppress("DEPRECATION")
             online = (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).activeNetworkInfo?.isConnected == true
         }
+        // Android's own volume buttons may have changed it.
+        if (page == Page.QUICK && !volume.moving && audio.getStreamVolume(AudioManager.STREAM_MUSIC) != volumeNow) { readVolume(); drawSliders() }
         if (statusLine() != shownStatus || now() != minute) repaintDock()
     }
 
@@ -1458,8 +1667,8 @@ class MainActivity : Activity(), SensorEventListener {
             if (touching) browser?.touch(MotionEvent.ACTION_MOVE, browserPointer.x, browserPointer.y)
         }
         updateTheatre(seconds)
-        lens.update(seconds)
-        updateLens()
+        updateSliders(seconds)
+        checkTimer()
         if (trialUntil != 0L && SystemClock.uptimeMillis() > trialUntil) endTrial(false)
         checkTracking()
         watchStatus()
@@ -1611,34 +1820,112 @@ class MainActivity : Activity(), SensorEventListener {
         return window.at.hitTitle(yaw, y)?.let { (u, v) -> window.buttons.firstOrNull { it.contains(u * TITLE_WIDTH, v * TITLE_HEIGHT) } }
     }
 
-    private fun lensTile() = windowSpec?.tiles?.firstOrNull { it.kind == Tile.Kind.SLIDER }
+    /** The slider that a touchpad swipe moves: the highlighted one, or the only one of the page. */
+    private fun swipeTile(): Tile? {
+        val all = windowSpec?.tiles?.filter { it.kind == Tile.Kind.SLIDER } ?: return null
+        return all.firstOrNull { it === hover } ?: all.singleOrNull()
+    }
 
-    /** Applies slider movement at most once per frame, and saves it once the slider rests. */
-    private fun updateLens() {
+    private fun sliderOf(tile: Tile) = when (tile.label) {
+        BRIGHTNESS_LABEL -> brightness
+        VOLUME_LABEL -> volume
+        else -> lens
+    }
+
+    /** Applies slider movement, and saves it once the sliders rest. */
+    private fun updateSliders(seconds: Float) {
+        for (i in sliders.indices) sliders[i].update(seconds)
         val time = SystemClock.uptimeMillis()
         if (lens.value != renderer.lens) {
             renderer.lens = lens.value
-            lensChanged = time
+            sliderMoved = time
         }
-        if (lensChanged == 0L) return
-        if (time - sliderDrawn >= SLIDER_MILLIS) lensTile()?.takeIf { it.value != lens.value }?.let {
-            it.value = lens.value
+        if (brightness.value != usedBrightness) {
+            usedBrightness = brightness.value
+            phoneBrightness = false
+            sliderMoved = time
+        }
+        val wanted = volumeAt(volume.value, maxVolume)
+        if (wanted != volumeNow) {
+            setVolume(wanted)
+            sliderMoved = time
+        }
+        if (sliderMoved == 0L) return
+        if (time - sliderDrawn >= SLIDER_MILLIS) {
             sliderDrawn = time
-            repaintWindow()
+            applyBrightness()
+            drawSliders()
         }
-        if (time - lensChanged > 500) saveLens()
+        if (time - sliderMoved > 500) saveSliders()
     }
 
-    private fun saveLens() {
-        if (lensChanged != 0L) settings.edit().putFloat("lens", lens.value).apply()
-        lensChanged = 0L
+    /** Shows the sliders of the page as they are now. */
+    private fun drawSliders() {
+        var changed = false
+        for (tile in windowSpec?.tiles ?: return) {
+            if (tile.label == PHONE_BRIGHTNESS_LABEL && tile.active != phoneBrightness) { tile.active = phoneBrightness; changed = true }
+            if (tile.kind != Tile.Kind.SLIDER) continue
+            val value = if (tile.label == VOLUME_LABEL) volumePosition(volumeNow, maxVolume) else sliderOf(tile).value
+            val text = when (tile.label) {
+                BRIGHTNESS_LABEL -> brightnessText(value, phoneBrightness)
+                VOLUME_LABEL -> volumeText(volumeNow, maxVolume)
+                else -> ""
+            }
+            if (tile.value == value && tile.detail == text) continue
+            tile.value = value
+            tile.detail = text
+            changed = true
+        }
+        if (changed) repaintWindow()
+    }
+
+    private fun saveSliders() {
+        if (sliderMoved == 0L) return
+        sliderMoved = 0L
+        settings.edit().putFloat("lens", lens.value).apply()
+        saveBrightness()
+    }
+
+    private fun saveBrightness() {
+        settings.edit().putFloat("brightness", brightness.value).putBoolean("phoneBrightness", phoneBrightness).apply()
+    }
+
+    private fun readBrightness() {
+        usedBrightness = brightness.value
+        phoneBrightness = settings.getBoolean("phoneBrightness", true)
+        applyBrightness()
+    }
+
+    private fun wantedBrightness() =
+        if (phoneBrightness) WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE else screenBrightness(brightness.value)
+
+    /** Sets the brightness of the screen while VR is on it. Android takes it from the topmost window that has one. */
+    private fun applyBrightness() {
+        val wanted = wantedBrightness()
+        if (window.attributes.screenBrightness != wanted) window.attributes = window.attributes.also { it.screenBrightness = wanted }
+        val params = view.layoutParams as? WindowManager.LayoutParams ?: return
+        if (overlay == null || params.screenBrightness == wanted) return
+        params.screenBrightness = wanted
+        try { overlay?.updateViewLayout(view, params) } catch (e: IllegalArgumentException) {} // it went with the service
+    }
+
+    private fun readVolume() {
+        volumeNow = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        volume.set(volumePosition(volumeNow, maxVolume))
+    }
+
+    private fun setVolume(to: Int) {
+        try { audio.setStreamVolume(AudioManager.STREAM_MUSIC, to, 0) }
+        catch (e: SecurityException) { toast("Android refused to change the volume"); repaintDock() }
+        volumeNow = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        if (volumeNow != to) volume.set(volumePosition(volumeNow, maxVolume)) // Android has limits, such as for headphones
     }
 
     /** A swipe on the DualSense touchpad, as a fraction of its width. */
     private fun swiped(amount: Float) {
-        val tile = lensTile() ?: return
+        val tile = swipeTile() ?: return
         focus(tile)
-        lens.set(lens.value + amount)
+        sliderOf(tile).let { it.set(it.value + amount) }
     }
 
     private fun gaze() {
@@ -1680,7 +1967,7 @@ class MainActivity : Activity(), SensorEventListener {
             is Tile -> {
                 if (target.kind != Tile.Kind.ARROW) clicked = target // resting on an arrow keeps turning pages
                 if (gazeOn() && target.kind in listOf(Tile.Kind.APP, Tile.Kind.FILE, Tile.Kind.CARD, Tile.Kind.SLIDER, Tile.Kind.KEY)) focus(target)
-                if (target.kind == Tile.Kind.SLIDER) lens.set((gazeX - target.trackX) / target.trackWidth)
+                if (target.kind == Tile.Kind.SLIDER) sliderOf(target).set((gazeX - target.trackX) / target.trackWidth)
                 target.run()
             }
             is Spot -> click(target.x, target.y)
@@ -1771,7 +2058,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** A button, D-pad or stick was released: its token without the value, or empty for all of them. */
     private fun letGo(name: String) {
-        lens.release()
+        sliders.forEach { it.release() }
         making?.release(name)
         if (steering.release(name)) releaseTouch(MotionEvent.ACTION_UP)
         if (name.isEmpty() && steering.moving) drop()
@@ -1783,7 +2070,7 @@ class MainActivity : Activity(), SensorEventListener {
         val tile = tileAt(direction)
         if (tile != null) {
             if (tile.kind == Tile.Kind.SLIDER) hitMenu(direction)?.let {
-                lens.set((it.first * PANEL_WIDTH - tile.trackX) / tile.trackWidth)
+                sliderOf(tile).set((it.first * PANEL_WIDTH - tile.trackX) / tile.trackWidth)
             }
             return tile.run()
         }
@@ -1849,12 +2136,30 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     /** Resizes the app's display in place, so the app stays open. */
-    private fun rotate(window: AppWindow) {
+    private fun reshape(window: AppWindow, landscape: Boolean, size: WindowSize) {
         releaseTouch()
-        window.panel.rotate(!window.at.landscape)
+        window.panel.reshape(landscape, size)
         window.display?.resize(window.panel.width, window.panel.height, APP_DPI)
         arrange(ordered(), center = rowYaw)
         session.changed()
+    }
+
+    private fun rotate(window: AppWindow) = reshape(window, !window.at.landscape, window.at.size)
+
+    /** The Size button in a window's title. */
+    private fun resize(window: AppWindow) {
+        val size = window.at.size.next()
+        toFront(window)
+        keepSize(window.pkg, size)
+        reshape(window, window.at.landscape, size)
+        toast("Window size: ${size.label}")
+        repaintDock()
+    }
+
+    /** An app opens in the size that it had last. */
+    private fun keepSize(pkg: String, size: WindowSize) {
+        val edit = windowSizes.edit()
+        (if (size == WindowSize.NORMAL) edit.remove(pkg) else edit.putInt(pkg, size.percent)).apply()
     }
 
     private var opened = listOf<AppWindow>() // in the order they were opened, for the layout
@@ -1962,11 +2267,13 @@ class MainActivity : Activity(), SensorEventListener {
         opened.map { SavedWindow(it.pkg, it.component, it.at.landscape, it.at.moved, it.at.yaw, it.at.y) },
         windows.lastOrNull()?.pkg ?: "")
 
+    /** What starts the apps that can have a window, by package. */
+    private fun launchable() = apps.filter { !opensInVr(it) }.groupBy({ it.pkg }, { it.component })
+
     /** The windows to offer again that can be opened now. */
     private fun toReopen(): List<SavedWindow> {
         val offered = session.offered ?: return emptyList()
-        return reopenable(offered, apps.filter { !opensInVr(it) }.groupBy({ it.pkg }, { it.component }),
-            windows.map { it.pkg }.toSet(), MAX_WINDOWS - windows.size)
+        return reopenable(offered, launchable(), windows.map { it.pkg }.toSet(), MAX_WINDOWS - windows.size)
     }
 
     private fun reopen(found: List<SavedWindow>) {
@@ -1986,6 +2293,7 @@ class MainActivity : Activity(), SensorEventListener {
                 removeWindow(window)
             }
             is Reopen.Done -> {
+                sortRow()
                 windows.firstOrNull { it.pkg == step.front }?.let { toFront(it) }
                 toast(if (step.opened == 1) "1 app is open again" else "${step.opened} apps are open again")
                 repaintDock()
@@ -2042,7 +2350,7 @@ class MainActivity : Activity(), SensorEventListener {
                 }
             }
         }
-        if (saved?.landscape == true) panel.rotate(true)
+        panel.reshape(saved?.landscape == true, WindowSize.of(windowSizes.getInt(pkg, WindowSize.NORMAL.percent)))
         window = AppWindow(label, pkg, component, panel,
             onClose = { closing -> closing.id?.let { send("C $it") }; removeWindow(closing) },
             onKeyboard = { on -> // on another window's title it moves the keyboard there
@@ -2051,7 +2359,8 @@ class MainActivity : Activity(), SensorEventListener {
                 if (front || keyboard == null) toggleKeyboard()
             },
             onMove = { pickUp(it) },
-            onPointer = { switchPointer() })
+            onPointer = { switchPointer() },
+            onSize = { resize(it) })
         window.pointer.active = steering.pointer
         windows = windows + window
         opened = opened + window
@@ -2104,7 +2413,7 @@ class MainActivity : Activity(), SensorEventListener {
         // A stick moves a focused slider even if only other buttons are bound to Left and Right.
         if (popup == null && hover?.kind == Tile.Kind.SLIDER && !prefs.contains(token)) {
             val sign = Sticks.sideways(token)
-            if (sign != 0) return lens.press(sign)
+            if (sign != 0) return sliderOf(hover!!).press(sign)
         }
         // A saved binding wins; DualSense works without setup, other controllers are asked to bind first.
         val preset = DualSense.defaultAction(token)
@@ -2219,6 +2528,8 @@ class MainActivity : Activity(), SensorEventListener {
         Page.PICKER -> folderUp()
         Page.BACKGROUND, Page.VIEWER, Page.RESET, Page.VR_APPS, Page.CONTROLLERS -> go(Page.SETTINGS)
         Page.VR_OPEN -> go(Page.LIBRARY)
+        Page.LAYOUTS -> open(Page.QUICK)
+        Page.LAYOUT -> open(Page.LAYOUTS)
         Page.LIBRARY -> if (keyboard != null) closeSearch() else if (library.back()) render() else home()
         Page.NOTICE -> open(Page.NOTICES)
         Page.VIEWER_TRIAL -> endTrial(false)
@@ -2228,7 +2539,7 @@ class MainActivity : Activity(), SensorEventListener {
     /** D-pad focus. Past the side of a grid it turns the page. */
     private fun move(action: Action) {
         if (popup == null && hover?.kind == Tile.Kind.SLIDER && (action == Action.LEFT || action == Action.RIGHT))
-            return lens.press(if (action == Action.LEFT) -1 else 1)
+            return sliderOf(hover!!).press(if (action == Action.LEFT) -1 else 1)
         val tiles = tiles()
         // The dock is treated as lying below the window.
         val rects = tiles.map { floatArrayOf(it.x, it.y + if (it.kind == Tile.Kind.DOCK) WINDOW_HEIGHT else 0, it.w, it.h) }
@@ -2312,7 +2623,7 @@ class MainActivity : Activity(), SensorEventListener {
                 later {
                     making?.release("")
                     if (mine == generation) controllers = null
-                    lens.release()
+                    sliders.forEach { it.release() }
                     releaseTouch()
                     drop()
                     steering.stop()
@@ -2348,6 +2659,7 @@ class MainActivity : Activity(), SensorEventListener {
         health.hold(SystemClock.elapsedRealtimeNanos())
         readDisplay()
         if (page == Page.BROWSER) browser?.resume()
+        if (page == Page.QUICK) { readVolume(); music.start() }
         if (!running) { running = true; lastFrame = 0L; nextFrame() }
         updateOverlay()
         render()
@@ -2387,8 +2699,9 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun release() {
-        saveLens()
-        lens.release()
+        saveSliders()
+        sliders.forEach { it.release() }
+        music.stop()
         steering.stop()
         if (active) unregisterReceiver(batteryChanges)
         active = false
@@ -2400,9 +2713,18 @@ class MainActivity : Activity(), SensorEventListener {
         view.onPause()
     }
 
+    @Suppress("DEPRECATION") // later versions send fewer levels, but still these
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) browser?.trim()
+    }
+
     override fun onDestroy() {
         if (isFinishing) session.end() else if (session.reopening) session.cancel() else session.flush(snapshot())
         unregisterReceiver(leaving)
+        unregisterReceiver(timerDue)
+        (getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(timerAlarm)
+        timerSound.stop()
         inputs.unregisterInputDeviceListener(inputChanges)
         lower()
         PopupService.current?.watch(null)
@@ -2471,10 +2793,11 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun changeVolume(direction: Int) {
-        val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         try { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0) }
         catch (e: SecurityException) { toast("Android refused to change the volume"); return repaintDock() }
-        toast("Volume ${audio.getStreamVolume(AudioManager.STREAM_MUSIC)} of ${audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)}")
+        readVolume()
+        if (page == Page.QUICK) drawSliders()
+        toast("Volume $volumeNow of $maxVolume")
         repaintDock()
     }
 
@@ -2503,7 +2826,7 @@ class MainActivity : Activity(), SensorEventListener {
         }
     }
 
-    // Without the helper, Android turns the DualSense touchpad into a mouse. In Settings it moves the slider instead.
+    // Without the helper, Android turns the DualSense touchpad into a mouse. On pages with sliders it moves one instead.
     private var mouseX = 0f
     private fun touchpadMouse(event: MotionEvent): Boolean {
         val pad = event.device ?: return false
@@ -2511,7 +2834,7 @@ class MainActivity : Activity(), SensorEventListener {
             !DualSense.matches(pad.vendorId, pad.productId)) return false
         val from = mouseX
         mouseX = event.x
-        if (lensTile() == null) return false
+        if (swipeTile() == null) return false
         val moved = event.actionMasked == MotionEvent.ACTION_HOVER_MOVE || event.actionMasked == MotionEvent.ACTION_MOVE
         if (moved) swiped((event.x - from) / view.width.coerceAtLeast(1))
         return true

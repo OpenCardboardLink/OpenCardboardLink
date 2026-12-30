@@ -38,7 +38,7 @@ Setup runs until you finish it once. To run it again, use **Settings > Reset set
 ## Menus
 
 The bar below you has **Apps, Browser, PC VR** (not built yet), **Alerts, Settings, Bring here,
-Recenter** and **Sound**.
+Recenter** and **Quick**.
 
 - **The bar follows you:** turn past its side and it glides back in front of you. It rests while you look at or above
   it, so you can aim at its buttons, and it stays below eye level. The keyboard for app windows does the same.
@@ -52,13 +52,13 @@ Recenter** and **Sound**.
 - The bar stays below open apps. Apps keep running while a menu is open.
 - A dot marks the center of your view.
 - **Recenter:** the Recenter button, pressing the right stick (R3) on a DualSense, a Joy-Con's stick click, or a tap while looking at nothing.
-- **Volume:** L1 and R1 on a DualSense, or the volume buttons in Settings.
+- **Volume:** L1 and R1 on a DualSense, or the slider in [Quick](#quick-settings).
 - Nothing needs the phone's own buttons. In menus, they change the volume, and holding volume up recenters. While app
   windows are shown they go to the app.
 - **Phone Back button:** leaves a menu page.
-- **Settings:** controllers (setup, gaze select, Joy-Con motion), background, Exit VR, lens correction, [viewer](#viewer), [start with phone](#start-with-phone), theatre, volume, reset and [VR apps](#vr-apps).
-- **Reset settings** asks first. It returns all settings to their defaults, clears the controller layout, your viewer, favorites, recent apps, your
-  [VR apps](#vr-apps) choices and your background, then starts [setup](#first-run) again. Open apps, downloads and browser data are kept.
+- **Settings:** controllers (setup, gaze select, Joy-Con motion), background, Exit VR, lens correction, [viewer](#viewer), [start with phone](#start-with-phone), theatre, reset and [VR apps](#vr-apps).
+- **Reset settings** asks first. It returns all settings to their defaults, clears brightness, window sizes, the controller layout, your viewer, favorites, recent apps, your
+  [VR apps](#vr-apps) choices and your background, then starts [setup](#first-run) again. Open apps, downloads and browser data are kept. Saved window layouts are kept.
 
 ### Battery, heat and connections
 
@@ -70,6 +70,13 @@ helper, No controller (not with gaze select on), Hot, Poor tracking, or Offline 
   38 °C, or when frames are late, to keep the phone cooler. Phones differ, so one may slow down before a warning.
 - **Sensors:** if they stop, VR starts them again. The front may have moved after that: use Recenter.
 - **Helper:** if one started with root stops after at least a minute, VR starts it again. App windows close when it stops.
+
+### Quick settings
+
+**Quick** has brightness, volume, music, a timer, the ambient sound switch and window layouts. Brightness changes only VR;
+**Phone's brightness** goes back to the phone's own. Music shows what another app plays, with play, pause and next. It needs
+notification access, which the helper turns on. The timer goes up to 3 hours and rings for 30 seconds at the music volume, so it is
+silent when that is off. It also rings while a VR app is open, unless Android has ended OpenCardboardLink meanwhile. Exit VR ends it.
 
 ### Finding apps
 
@@ -90,7 +97,7 @@ edges of the menu look straight. 50% matches the original Google Cardboard, and 
 
 | Controller | Moving the slider |
 | --- | --- |
-| DualSense touchpad | Swipe left or right anywhere in Settings |
+| DualSense touchpad | Swipe left or right in Settings, or on a highlighted slider in Quick |
 | Joy-Con stick, DualSense left stick, any D-pad | Move down to the slider, then push left or right; hold to keep going |
 | Screen tap | Look at a point on the slider and tap |
 
@@ -130,10 +137,10 @@ Select, go up with Back or the Up button, and turn pages with the arrows or by m
 
 ## Browser
 
-Needs no helper or root. The toolbar has back, forward, reload, start page, address, scroll up/down, downloads,
+Needs no helper or root. The toolbar has back, forward, reload, start page, tabs, address, scroll up/down, downloads,
 keyboard and close. Select the address bar to type an address or a DuckDuckGo search.
 
-It opens only `http` and `https`, and has no tabs. Full-screen video fills the browser, and Back leaves it. Questions
+It opens only `http` and `https`. Full-screen video fills the browser, and Back leaves it. Questions
 that a page asks in a pop-up are answered with Cancel.
 
 **Forms:** drop-down lists open over the page. Choose with the pointer or gaze, scroll with up and down, and Back cancels.
@@ -150,6 +157,12 @@ down, and come up again when you leave with Back. Look below the screen for the 
 and **Tap video** taps the middle of the picture, which shows the buttons or pauses in most players. The dots disappear
 when nothing moves for a few seconds. With gaze select, looking at the video does not press it. Turn the cinema off with
 **Settings > Theatre**; full screen then stays in the normal browser window.
+
+**Tabs:** the tabs button shows how many are open and lists them, up to 12. Links that ask for a new window open a tab, one for
+each press; Back returns from it once its own history is used up. The last three tabs used stay loaded. Others load again when you
+show them, so what you typed there is lost. Open tabs are kept when you close the browser or restart the phone, but without their
+page history. They are stored on the phone and left out of Android's backups. If VR ended while the last page was being restored,
+the browser shows the list instead of loading it again. Hidden tabs cannot ask questions, download or go full screen.
 
 **Bookmarks and history:** the star bookmarks the current page. The start page lists up to 60 bookmarks and the last 40
 pages you visited. Remove and Clear history ask for a second press. Both lists stay on the phone and are left out of
@@ -223,6 +236,15 @@ Open an app, press Home, and open another: they stand side by side, up to six.
 - **New windows** (Android 6 and 7): when an app opens something separately, such as a link in another app, it gets
   its own window instead of covering VR. It is restarted once on the way there.
 
+### Window size and layouts
+
+The **Size** button in a window's title switches between small, normal and large. Text keeps its size; the app shows more or less.
+The app opens in that size next time.
+
+**Quick > Window layouts > Save windows** keeps the open apps with their places and sizes, up to 12 layouts, named after their
+apps. Select one to open or delete it. Opening it closes windows that are not part of it; the page lists them first. Apps start
+fresh: only the windows are saved, not what was open in them.
+
 ### Keyboard
 
 Select a text field in the app first, then open the keyboard. It takes the place of the bottom bar and types into the
@@ -289,7 +311,7 @@ Hold Create + PS until the light bar blinks, then pair over Bluetooth. No setup 
 | Square | In the app grid: open or close search. In apps: open or close the keyboard |
 | Right stick press (R3) | Recenter |
 | L1, R1 | Volume down, up |
-| Touchpad | In Settings: move the lens correction slider (not on older phones, see above) |
+| Touchpad | In Settings: move the lens correction slider. In Quick: move the highlighted slider (not on older phones, see above) |
 | Right stick | Move the pointer (menus, apps and browser) |
 | L2 | In apps: hold to move a window |
 | R2 | Select in menus, at the pointer if it is shown; in apps and browser, tap at the pointer, or hold and move the stick to drag |

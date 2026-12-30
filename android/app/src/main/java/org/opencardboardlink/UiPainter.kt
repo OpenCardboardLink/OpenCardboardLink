@@ -173,8 +173,8 @@ class UiPainter(private val context: Context) {
                 card(canvas, tile, hover)
                 val percent = Math.round(tile.value * 100)
                 write(canvas, tile.label, tile.trackX, tile.y + 54f, 32f, Color.WHITE, Paint.Align.LEFT)
-                write(canvas, if (percent == 0) "Off" else "$percent%", tile.trackX + tile.trackWidth, tile.y + 54f, 32f,
-                    if (percent == 0) MUTED else Color.WHITE, Paint.Align.RIGHT)
+                val value = tile.detail.ifEmpty { if (percent == 0) "Off" else "$percent%" }
+                write(canvas, value, tile.trackX + tile.trackWidth, tile.y + 54f, 32f, if (value == "Off") MUTED else Color.WHITE, Paint.Align.RIGHT)
                 val y = tile.y + tile.h - 42f
                 val knob = tile.trackX + tile.value * tile.trackWidth
                 box(canvas, tile.trackX, y - 6f, tile.trackWidth, 12f, 6f, MUTED)
