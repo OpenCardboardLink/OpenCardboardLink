@@ -8,6 +8,11 @@ on:
     paths: ["linux/**", "windows/**", ".github/workflows/windows.yml"]
   workflow_dispatch:
 
+# A newer commit makes the older one's check pointless.
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -44,7 +49,7 @@ jobs:
           pacboy: gcc:p cmake:p ninja:p pkgconf:p ffmpeg:p libusb:p openssl:p qt6-base:p
       - run: cmake -S windows -B build -G Ninja
       - run: cmake --build build
-      - run: mkdir -p shots && OCL_SCREENSHOTS="$(cygpath -m "$PWD/shots")" ctest --test-dir build --output-on-failure --timeout 120
+      - run: mkdir -p shots && OCL_SCREENSHOTS="$(cygpath -m "$PWD/shots")" ctest --test-dir build --output-on-failure --timeout 120 --parallel 4
       - uses: actions/download-artifact@v4
         with:
           name: driver-only

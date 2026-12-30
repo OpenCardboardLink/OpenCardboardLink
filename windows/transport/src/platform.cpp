@@ -8,6 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <io.h>
+#include <algorithm>
 #include <system_error>
 
 namespace ocl {
@@ -73,6 +74,8 @@ int64_t receive(int fd, std::span<uint8_t> buffer) {
 }
 
 int64_t send(int fd, std::span<const uint8_t> data) {
+    // Windows takes any amount in one call as long as its queue is not full yet, and what waits there cannot be dropped.
+    data = data.first(std::min<size_t>(data.size(), 16 * 1024));
     const int n = ::send(number(fd), reinterpret_cast<const char*>(data.data()), static_cast<int>(data.size()), 0);
     if (n >= 0) return n;
     return WSAGetLastError() == WSAEWOULDBLOCK ? 0 : -1;
