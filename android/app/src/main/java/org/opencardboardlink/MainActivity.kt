@@ -13,6 +13,7 @@ import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.FeatureInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Point
@@ -68,11 +69,15 @@ private val STORAGE = arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifes
 private const val STORAGE_AT_START = 2
 private const val STORAGE_FOR_PICKER = 3
 private const val STORAGE_FOR_VIEWER = 4
+private const val STORAGE_FOR_GALLERY = 5
+private const val PLACE_MILLIS = 5000L // between savings of the place in a video
 private const val STATUS_MILLIS = 1000L
 private const val HAND_SIDE = 0.2f // meters, for drawing a Joy-Con's ray
 private const val HELPER_PATIENCE = 10_000L // before saying that there is none
 
-private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, CONTROLLERS, RESET, VIEWER, VIEWER_TRIAL, BACKGROUND, PICKER, NOTICES, NOTICE, SESSION, QUICK, LAYOUTS, LAYOUT, PCVR, BROWSER, APP }
+private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, CONTROLLERS, RESET, VIEWER, VIEWER_TRIAL, BACKGROUND, PICKER, NOTICES, NOTICE, SESSION, QUICK, LAYOUTS, LAYOUT, PCVR, GALLERY, MEDIA, FORMAT, BROWSER, APP }
+/** A photo or video stays open on these, so that Back returns to it. */
+private val MEDIA_PAGES = setOf(Page.MEDIA, Page.FORMAT, Page.QUICK, Page.LAYOUTS, Page.LAYOUT)
 /** [declared] is whether the manifest says that the app is for VR. */
 private class App(val label: String, val component: String, val declared: Boolean, val icon: () -> Drawable) {
     val pkg get() = component.substringBefore('/')
@@ -234,9 +239,44 @@ class MainActivity : Activity(), SensorEventListener {
     private var trialUntil = 0L // when that happens, or 0
     private var gazeX = 0f // where the gaze meets the window, in panel pixels
 
+    // Photos and videos of the phone.
+    private val mediaLibrary by lazy { MediaLibrary(this) }
+    private val mediaMemory by lazy {
+        val store = getSharedPreferences("media", Context.MODE_PRIVATE)
+        MediaMemory(store.getString("memory", null)) { store.edit().putString("memory", it).apply() }
+    }
+    /** They stand in the app grid like apps. */
+    private val photosApp by lazy { App("VR Photos", "$packageName/photos", false) { getDrawable(R.drawable.ic_image)!! } }
+    private val videosApp by lazy { App("VR Videos", "$packageName/videos", false) { getDrawable(R.drawable.ic_video)!! } }
+    private val photos = Gallery()
+    private val videos = Gallery()
+    private var filming = false // the grid shows videos, not photos
+    private val gallery get() = if (filming) videos else photos
+    private var listing = false // Android's list is being read
+    private val mediaTiles = HashMap<Tile, MediaItem>() // of the current page
+    private var viewing: MediaItem? = null // the photo or video that is open
+    private var look: MediaLook? = null // how it is shown, once it is known
+    private var mediaPanel: Curved? = null // what a flat one is on
+    private var loadingPhoto = false // the one shown is still another
+    private var zoom = 0 // index in Projection.ZOOMS
+    private var playAgain = false // when the user returns to the video
+    private var mediaChecked = 0L
+    private var placeSaved = 0L
+    private var mediaLine = "" // shown above the bar
+    private val winding = Winding()
+    private val player by lazy { VideoPlayer(this, ::playerChanged) { toast(it); repaintDock() } }
+    private val mediaScene = MediaScene({ surface, old ->
+        runOnUiThread {
+            if (isDestroyed) surface?.release() else player.setSurface(surface)
+            old?.release()
+        }
+    }) { later { viewing?.let { if (!it.video) loadPhoto(it) } } }
+
     private val theatre = Theatre()
-    /** Whether the browser is on the cinema screen now. A menu over it is shown at home. */
-    private val inTheatre get() = page == Page.BROWSER && windowSpec == null && Theatre.inside(theatre.time)
+    /** Whether the browser or a video is on the cinema screen now. A menu over it is shown at home. */
+    private val inTheatre get() = (page == Page.BROWSER || page == Page.MEDIA) && windowSpec == null && Theatre.inside(theatre.time)
+    /** Whether there is a picture that the bar and the dots should not disturb. */
+    private val watching get() = inTheatre || page == Page.MEDIA && look != null && windowSpec == null
 
     private val dwell = Dwell()
     private var spot: Spot? = null
@@ -296,12 +336,12 @@ class MainActivity : Activity(), SensorEventListener {
         (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(BOOT_NOTICE)
         volumeControlStream = AudioManager.STREAM_MUSIC
         sensors = getSystemService(Context.SENSOR_SERVICE) as SensorManager
-        renderer = VrRenderer(tracker) { web ->
+        renderer = VrRenderer(tracker, { web ->
             runOnUiThread {
                 browserSurface = web
                 browser?.setSurface(web)
             }
-        }
+        }, mediaScene)
         renderer.lens = lens.value
         readVolume()
         renderer.viewer = Viewer.load(settings.getString("viewer", null))
@@ -398,9 +438,10 @@ class MainActivity : Activity(), SensorEventListener {
         watchPopups()
         if (overlay == null) {
             showPopup(null)
-            if (stopped) browser?.pause()
+            if (stopped) { browser?.pause(); restMedia() }
             if (active && stopped && windows.isEmpty()) release()
         }
+        if (page == Page.MEDIA && inSight) player.restore()
     }
 
     /** The view gets a new surface and graphics context by this, which the renderer handles like a lost one. */
@@ -619,6 +660,8 @@ class MainActivity : Activity(), SensorEventListener {
             else storageRefused()
         } else if (requestCode == STORAGE_FOR_VIEWER) {
             if (canReadFiles()) importViewer() else storageRefused()
+        } else if (requestCode == STORAGE_FOR_GALLERY) {
+            if (canReadFiles()) openGallery(filming) else storageRefused()
         }
     }
 
@@ -831,7 +874,7 @@ class MainActivity : Activity(), SensorEventListener {
     /** The ambience plays in the home environment, quietly behind the browser and not over apps. */
     private fun updateAmbient() {
         val player = ambient ?: return
-        val play = resumed && !appOpen && !theatre.open && settings.getBoolean("sound", true)
+        val play = resumed && !appOpen && !theatre.open && viewing?.video != true && settings.getBoolean("sound", true)
         val volume = if (page == Page.BROWSER) 0.2f else 0.8f
         player.setVolume(volume, volume)
         if (play != player.isPlaying) { if (play) player.start() else player.pause() }
@@ -855,7 +898,7 @@ class MainActivity : Activity(), SensorEventListener {
             }
             .sortedBy { it.label.lowercase() }
         icons.clear() // an update may have changed them
-        library.load(apps, ::isKnown)
+        library.load(listOf(photosApp, videosApp) + apps, ::isKnown)
     }
 
     /** Whether a package is installed, also if it is disabled or on an SD card that is missing now. */
@@ -917,7 +960,7 @@ class MainActivity : Activity(), SensorEventListener {
         releaseTouch()
         drop()
         menuYaw = bar.yaw
-        if (inTheatre) placeMenu(bar.yaw) // a whole room gliding around the viewer would be unpleasant
+        if (inTheatre || page == Page.MEDIA && mediaPanel == null) placeMenu(bar.yaw) // a whole room gliding around the viewer would be unpleasant
         else menuGlide = Glide(renderer.menuYaw, 0f, menuYaw, 0f)
         rowYaw = bar.yaw
         gather(ordered(), rowYaw)
@@ -933,11 +976,17 @@ class MainActivity : Activity(), SensorEventListener {
         cursor.stick(0f, 0f)
         browserPointer.stick(0f, 0f)
         sliders.forEach { it.release() }
+        winding.release()
+        val from = page
+        if (viewing != null && next !in MEDIA_PAGES) closeMedia()
+        else if (from == Page.MEDIA && next != Page.MEDIA) { playAgain = player.willPlay; player.pause(); savePlace() }
+        if (from == Page.GALLERY && next != Page.GALLERY) mediaLibrary.stopThumbnails()
         if (page == Page.QUICK && next != Page.QUICK) music.stop()
         if (page == Page.BROWSER && next != Page.BROWSER) browser?.pause()
         if (next != Page.PICKER) { previewRound++; previews.clear() }
         page = next
-        if (next != Page.BROWSER) { theatre.close(); showTheatre() }
+        if (next != from) { theatre.close(); showTheatre() }
+        if (next == Page.MEDIA && from != Page.MEDIA) { hover = null; returnToMedia() }
         if (next != Page.APP) faceMenu()
         if (next == Page.APP) windows.lastOrNull()?.id?.let { send("F $it") }
         hidePointer()
@@ -958,7 +1007,7 @@ class MainActivity : Activity(), SensorEventListener {
         if (next == Page.LIBRARY) library.open()
         if (next == Page.NOTICES) refreshNotices()
         if (next == Page.QUICK) readVolume()
-        if (next == Page.LAYOUTS) loadApps()
+        if (next == Page.LAYOUTS) { loadApps(); layoutPage = 0 }
         if (next == Page.BROWSER && !openBrowser()) return render()
         go(next)
         if (next == Page.QUICK) music.start()
@@ -976,7 +1025,8 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** A video on a page fills the browser, or no longer does. */
     private fun fullScreen(on: Boolean) {
-        if (on && page == Page.BROWSER && settings.getBoolean("theatre", true)) theatre.enter()
+        if (page != Page.BROWSER) return // the theatre may be used by a video of the phone
+        if (on && settings.getBoolean("theatre", true)) theatre.enter()
         else if (!theatre.active) return
         else if (stopped && overlay == null) theatre.close() // nobody sees the lights go up
         else theatre.leave()
@@ -985,18 +1035,274 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun updateTheatre(seconds: Float) {
-        if (!theatre.active) return
+        if (!theatre.active && page != Page.MEDIA) return
         val before = inTheatre
-        val busy = browserPointer.moving || touching || layout != null || beam.moving(SystemClock.uptimeMillis())
-        theatre.update(seconds, aim(Pose.forward(renderer.view)), busy, message.isNotEmpty())
+        val busy = browserPointer.moving || page == Page.MEDIA && cursor.moving || touching || layout != null || beam.moving(SystemClock.uptimeMillis())
+        theatre.update(seconds, aim(Pose.forward(renderer.view)), busy,
+            message.isNotEmpty() || page == Page.MEDIA && onDock, watching)
         showTheatre()
         if (inTheatre != before && pointerShown) showPointer()
     }
 
     private fun showTheatre() {
         renderer.theatre = theatre.time
-        renderer.barAlpha = if (inTheatre) theatre.bar else 1f
-        renderer.dotsHidden = inTheatre && theatre.still
+        renderer.barAlpha = if (watching) theatre.bar else 1f
+        renderer.dotsHidden = watching && theatre.still
+    }
+
+    private fun openGallery(video: Boolean) {
+        filming = video
+        if (!canReadFiles()) return requestPermissions(STORAGE, STORAGE_FOR_GALLERY)
+        listing = true
+        val lit = hover != null // by a controller or gaze select; otherwise nothing is highlighted
+        go(Page.GALLERY)
+        mediaLibrary.list(video, { listing = false; toast("Cannot list the files: $it"); render() }) { found ->
+            listing = false
+            (if (video) videos else photos).load(found)
+            if (page != Page.GALLERY || filming != video) return@list
+            showGallery()
+            if (lit) focus(windowSpec?.tiles?.firstOrNull())
+        }
+    }
+
+    /** Draws the grid, then reads its thumbnails. */
+    private fun showGallery() {
+        val focused = hover != null
+        render()
+        if (focused && hover == null) focus(windowSpec?.tiles?.firstOrNull())
+        mediaLibrary.thumbnails(gallery.onPage.map { it.cover }) { if (page == Page.GALLERY) repaintWindow() }
+    }
+
+    private fun gallerySpec(): WindowSpec {
+        mediaTiles.clear()
+        val what = if (filming) "videos" else "photos"
+        val tiles = gallery.onPage.mapIndexed { i, cell ->
+            val inside = cell.folder
+            gridTile(i, if (inside == null) cell.label else "${cell.label} (${inside.items.size})", Tile.Kind.FILE,
+                if (filming) R.drawable.ic_video else R.drawable.ic_image) {
+                if (inside == null) openMedia(cell.cover) else { gallery.open(inside); showGallery() }
+            }.also { mediaTiles[it] = cell.cover; if (inside != null) it.badge = R.drawable.ic_folder }
+        }
+        val header = galleryHeader(gallery.order, gallery.folder != null && gallery.folders.size > 1, {
+            val lit = hover?.label == gallery.order.label
+            gallery.sort(MediaOrder.entries[(gallery.order.ordinal + 1) % MediaOrder.entries.size])
+            showGallery()
+            if (lit) focus(windowSpec?.tiles?.firstOrNull { it.label == gallery.order.label })
+        }) { gallery.back(); showGallery() }
+        val status = if (gallery.empty) "" else gallery.folder?.name ?: "Folders"
+        return WindowSpec(if (filming) "Videos" else "Photos", status, tiles + arrows(gallery.page, gallery.pages) + header,
+            heroText = if (!gallery.empty) "" else if (listing) "Looking for $what" else "Android knows of no $what on this phone",
+            pages = gallery.pages, page = gallery.page)
+    }
+
+    private fun openMedia(item: MediaItem) {
+        viewing = item
+        gallery.show(item)
+        zoom = 0
+        playAgain = false
+        go(Page.MEDIA)
+        if (!item.video) return loadPhoto(item)
+        mediaScene.hold()
+        mediaScene.video = true
+        val at = mediaMemory.resume(item)
+        if (at > 0) toast("Continues at ${playClock(at)}")
+        player.open(item, at)
+    }
+
+    /** The photo before stays in view until this one is ready. */
+    private fun loadPhoto(item: MediaItem) {
+        loadingPhoto = true
+        mediaLibrary.photo(item, mediaMemory.format(item), {
+            loadingPhoto = false
+            setLook(null)
+            toast("${item.name} cannot be shown: $it")
+            repaintDock()
+        }) { photo ->
+            loadingPhoto = false
+            setLook(MediaLook(false, photo.format, photo.width, photo.height, photo.area, zoom = Projection.ZOOMS[zoom]), photo.image)
+        }
+    }
+
+    /** Shows the photo or video in this way. The [image] is only for a new photo. */
+    private fun setLook(next: MediaLook?, image: Bitmap? = null) {
+        look = next
+        mediaPanel = next?.takeIf { !it.surrounds }?.panel()
+        mediaScene.show(next, image)
+        if (page != Page.MEDIA) return
+        if (next?.theatre == true) theatre.enter() else if (theatre.active) theatre.close()
+        showTheatre()
+        if (pointerShown) showPointer()
+    }
+
+    /** How to show a video, once its size is known. */
+    private fun videoLook(item: MediaItem): MediaLook? {
+        val width = player.width
+        val height = player.height
+        if (width <= 0 || height <= 0) return look // it is being opened again
+        val format = mediaMemory.format(item) ?: guessFormat(item.name, width, height, true)
+        return MediaLook(true, format, width, height, theatre = format.around == Around.FLAT && settings.getBoolean("theatre", true))
+    }
+
+    private fun playerChanged() {
+        val item = viewing ?: return
+        if (isDestroyed || player.item !== item) return
+        val next = videoLook(item)
+        if (next != look) setLook(next)
+        if (player.state == PlayState.ENDED) savePlace()
+        if (page != Page.MEDIA) return
+        // The highlight stays in its place, though the label may be new.
+        val old = hover?.takeIf { onDock }
+        dockTiles = dock()
+        if (old != null) hover = dockTiles.firstOrNull { it.covers(old) }
+        repaintDock()
+    }
+
+    /** From a menu that was opened over the photo or video. */
+    private fun returnToMedia() {
+        look?.let { setLook(it) }
+        if (viewing?.video != true) return
+        player.restore()
+        if (playAgain) player.play()
+        playAgain = false
+    }
+
+    private fun closeMedia() {
+        savePlace()
+        viewing = null
+        playAgain = false
+        mediaLibrary.stopPhoto()
+        player.close()
+        setLook(null)
+        mediaScene.video = false
+    }
+
+    /** VR is out of sight: the phone's decoder is freed. */
+    private fun restMedia() {
+        winding.release()
+        savePlace()
+        player.suspend()
+    }
+
+    private fun savePlace() {
+        val item = viewing ?: return
+        if (player.item !== item || player.state !in setOf(PlayState.PLAYING, PlayState.PAUSED, PlayState.ENDED)) return
+        placeSaved = SystemClock.uptimeMillis()
+        mediaMemory.stopped(item, player.position, player.duration)
+    }
+
+    private fun leaveMedia() {
+        val item = viewing
+        go(Page.GALLERY)
+        showGallery()
+        mediaTiles.entries.firstOrNull { it.value.id == item?.id }?.let { focus(it.key) }
+    }
+
+    /** The highlight is on the bottom bar. */
+    private val onDock get() = hover?.kind == Tile.Kind.DOCK
+
+    private fun mediaButton(button: MediaButton) = when (button) {
+        MediaButton.LEAVE -> leaveMedia()
+        // A press by gaze or a tap has no end, so only the directions wind for as long as they are held.
+        MediaButton.EARLIER -> { mediaStep(-1); winding.release() }
+        MediaButton.PRESS -> pressMedia()
+        MediaButton.LATER -> { mediaStep(1); winding.release() }
+        MediaButton.FORMAT -> if (look != null) go(Page.FORMAT) else { toast("Still opening"); repaintDock() }
+    }
+
+    /** Plays or pauses a video, or changes the size of a flat photo. */
+    private fun pressMedia() {
+        val item = viewing ?: return
+        val shown = look
+        theatre.showBar()
+        if (item.video) {
+            // After an error it goes on from the last place that was saved.
+            if (player.state == PlayState.FAILED) player.open(item, mediaMemory.resume(item)) else player.toggle()
+        } else if (shown != null && !shown.surrounds) {
+            zoom = (zoom + 1) % Projection.ZOOMS.size
+            setLook(shown.copy(zoom = Projection.ZOOMS[zoom]))
+        }
+    }
+
+    /** Winds the video, or shows the photo before or after. */
+    private fun mediaStep(by: Int) {
+        val item = viewing ?: return
+        if (item.video) return wind(winding.press(by))
+        val next = gallery.beside(by)
+        if (next == null) { toast(if (by > 0) "This is the last photo" else "This is the first photo"); return repaintDock() }
+        viewing = next
+        gallery.show(next)
+        zoom = 0
+        theatre.showBar()
+        loadPhoto(next)
+        repaintDock()
+    }
+
+    private fun wind(millis: Long) {
+        theatre.showBar()
+        player.skip(millis)
+    }
+
+    /** Uses a format from now on for what is open, or the one it seems to have for null. */
+    private fun chooseFormat(format: ViewFormat?) {
+        val item = viewing ?: return
+        val shown = look ?: return
+        mediaMemory.choose(item, format)
+        if (item.video) setLook(videoLook(item))
+        // A photo all around is read with more pixels.
+        else if (loadingPhoto || format == null || format.surrounds != shown.surrounds) loadPhoto(item)
+        else setLook(shown.copy(format = format))
+    }
+
+    private fun formatSpec(): WindowSpec? {
+        val item = viewing ?: return null
+        val now = look?.format ?: ViewFormat.FLAT
+        return WindowSpec("Format", plainLine(item.name, 60), formatTiles(now, mediaMemory.format(item) != null,
+            { chooseFormat(it); go(Page.MEDIA) },
+            { chooseFormat(now.copy(swapped = !now.swapped)); renderChoice() }) { go(Page.MEDIA) })
+    }
+
+    private fun moveMedia(action: Action) {
+        when (mediaMove(action, onDock)) {
+            MediaMove.PRESS_PICTURE -> if (pointing()) pressPointer(hold = false) else pressMedia()
+            MediaMove.PRESS_BAR -> if (pointing()) pressPointer(hold = false) else hover?.run?.invoke()
+            MediaMove.SHOW_BAR -> { highlight(); focus(dockTiles.getOrNull(2)) }
+            MediaMove.ALONG_BAR -> { highlight(); move(action) }
+            MediaMove.LEAVE_BAR -> { highlight(); focus(null) }
+            MediaMove.EARLIER -> { highlight(); mediaStep(-1) }
+            MediaMove.LATER -> { highlight(); mediaStep(1) }
+            MediaMove.FORMAT -> look?.let {
+                val next = it.format.next()
+                chooseFormat(next)
+                toast(next.label)
+                repaintDock()
+            }
+            MediaMove.CLOSE -> leaveMedia()
+            MediaMove.HOME -> home()
+        }
+    }
+
+    /** What the bar says while there is no message: the time in a video, and the name. */
+    private fun mediaText(): String {
+        val item = viewing?.takeIf { page == Page.MEDIA } ?: return ""
+        val name = plainLine(item.name, 60)
+        return if (!item.video) name else when (player.state) {
+            PlayState.OPENING -> "Opening $name"
+            PlayState.FAILED -> "Not playing: $name"
+            else -> "${playClock(player.position)} / ${playClock(player.duration)}   $name"
+        }
+    }
+
+    /** Once per frame. */
+    private fun updateMedia(seconds: Float) {
+        if (page != Page.MEDIA) return
+        val by = winding.update(seconds)
+        if (by != 0L) wind(by)
+        if (theatre.still && !pointerShown && onDock) focus(null)
+        val time = SystemClock.uptimeMillis()
+        if (time - mediaChecked < 500) return
+        mediaChecked = time
+        if (player.playing && time - placeSaved >= PLACE_MILLIS) savePlace()
+        if (theatre.bar > 0f && message.isEmpty() && mediaText() != mediaLine) repaintDock()
     }
 
     private fun closeBrowser() {
@@ -1052,6 +1358,7 @@ class MainActivity : Activity(), SensorEventListener {
         prefs.edit().clear().apply()
         vrChoices.edit().clear().apply()
         library.reset()
+        mediaMemory.clear()
         // Android's storage prompt needs the phone's screen, so having asked for it is remembered.
         settings.edit().clear().putBoolean("askedStorage", settings.getBoolean("askedStorage", false)).apply()
         lens.set(Lens.DEFAULT)
@@ -1133,24 +1440,26 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun dock(): List<Tile> {
         val sound = settings.getBoolean("sound", true)
-        fun tile(i: Int, label: String, icon: Int, active: Boolean, run: () -> Unit) =
-            Tile(236f + i * 129f, 78f, 125f, 176f, label, icon, Tile.Kind.DOCK, active, run)
+        val open = viewing
         val tiles = listOf(
-            tile(0, "Apps", R.drawable.ic_apps, page == Page.LIBRARY || page == Page.VR_OPEN || appOpen) { open(Page.LIBRARY) },
-            if (theatre.open) tile(1, "Leave", R.drawable.ic_theatre, true) { browser?.back() }
-            else tile(1, "Browser", R.drawable.ic_browser, page == Page.BROWSER) { open(Page.BROWSER) },
+            dockTile(0, "Apps", R.drawable.ic_apps, page == Page.LIBRARY || page == Page.VR_OPEN || page == Page.GALLERY || appOpen) { open(Page.LIBRARY) },
+            if (theatre.open) dockTile(1, "Leave", R.drawable.ic_theatre, true) { browser?.back() }
+            else dockTile(1, "Browser", R.drawable.ic_browser, page == Page.BROWSER) { open(Page.BROWSER) },
             // Most players show their buttons or pause by this. Gaze alone does not press the cinema screen.
-            if (theatre.open) tile(2, "Tap video", R.drawable.ic_pointer, false) { click(BROWSER_WIDTH / 2f, BROWSER_HEIGHT / 2f) }
-            else tile(2, "PC VR", R.drawable.ic_pcvr, page == Page.PCVR) { open(Page.PCVR) },
-            tile(3, "Alerts", R.drawable.ic_alerts, page == Page.NOTICES || page == Page.NOTICE) { open(Page.NOTICES) },
-            tile(4, "Settings", R.drawable.ic_settings, page in setOf(Page.SETTINGS, Page.CONTROLLERS, Page.VR_APPS, Page.RESET, Page.VIEWER, Page.BACKGROUND, Page.PICKER)) { open(Page.SETTINGS) },
-            tile(5, "Bring here", R.drawable.ic_bring, false) { bringWindows() },
-            tile(6, "Recenter", R.drawable.ic_recenter, false) { recenter() },
-            if (setup == null) tile(7, "Quick", R.drawable.ic_quick, page in setOf(Page.QUICK, Page.LAYOUTS, Page.LAYOUT)) { open(Page.QUICK) }
-            else tile(7, if (sound) "Sound on" else "Sound off", if (sound) R.drawable.ic_sound_on else R.drawable.ic_sound_off, false) {
+            if (theatre.open) dockTile(2, "Tap video", R.drawable.ic_pointer, false) { click(BROWSER_WIDTH / 2f, BROWSER_HEIGHT / 2f) }
+            else if (open != null) dockTile(2, if (open.video) "Video" else "Photo", if (open.video) R.drawable.ic_video else R.drawable.ic_image, false) {
+                go(Page.MEDIA)
+            } else dockTile(2, "PC VR", R.drawable.ic_pcvr, page == Page.PCVR) { open(Page.PCVR) },
+            dockTile(3, "Alerts", R.drawable.ic_alerts, page == Page.NOTICES || page == Page.NOTICE) { open(Page.NOTICES) },
+            dockTile(4, "Settings", R.drawable.ic_settings, page in setOf(Page.SETTINGS, Page.CONTROLLERS, Page.VR_APPS, Page.RESET, Page.VIEWER, Page.BACKGROUND, Page.PICKER)) { open(Page.SETTINGS) },
+            dockTile(5, "Bring here", R.drawable.ic_bring, false) { bringWindows() },
+            dockTile(6, "Recenter", R.drawable.ic_recenter, false) { recenter() },
+            if (setup == null) dockTile(7, "Quick", R.drawable.ic_quick, page in setOf(Page.QUICK, Page.LAYOUTS, Page.LAYOUT)) { open(Page.QUICK) }
+            else dockTile(7, if (sound) "Sound on" else "Sound off", if (sound) R.drawable.ic_sound_on else R.drawable.ic_sound_off, false) {
                 switchSound()
             },
         )
+        if (page == Page.MEDIA && open != null) return mediaDock(open.video, player.willPlay, ::mediaButton) + tiles.takeLast(3)
         return if (setup != null) tiles.takeLast(2) else tiles // setup keeps only Recenter and Sound
     }
 
@@ -1213,7 +1522,7 @@ class MainActivity : Activity(), SensorEventListener {
                 button("Cancel", 660f) { go(Page.SETTINGS) },
                 button("Reset", 320f) { resetSettings() },
             ), R.drawable.ic_reload, "Run setup again? This clears the controller layout, viewer,\n" +
-                "background, VR apps, favorites, recent apps, brightness\nand window sizes. Open apps, downloads and layouts are kept.")
+                "background, VR apps, favorites, recent apps, brightness, window\nsizes and places in videos. Apps, downloads and layouts are kept.")
             Page.VIEWER -> viewerSpec()
             Page.VIEWER_TRIAL -> WindowSpec("Keep this viewer?", "Viewer", listOf(
                 button("Keep", 320f) { endTrial(true) },
@@ -1230,6 +1539,8 @@ class MainActivity : Activity(), SensorEventListener {
                 ), R.drawable.ic_reload, reopenNote(found.size, helper != null, canOpenWindows))
             }
             Page.QUICK -> quickSpec()
+            Page.GALLERY -> gallerySpec()
+            Page.FORMAT -> formatSpec()
             Page.LAYOUTS -> layoutsSpec()
             Page.LAYOUT -> chosen?.let { layoutSpec(it) }
             Page.PCVR -> WindowSpec("PC VR", "Not available yet", listOf(button("Close") { home() }),
@@ -1368,7 +1679,7 @@ class MainActivity : Activity(), SensorEventListener {
             window.at.reset()
             window.at.putBack(saved, rowYaw)
         }
-        session.moveOn()
+        session.discard() // also ends a layout that is still opening
         session.changed()
         if (plan.open.isEmpty()) {
             sortRow()
@@ -1457,9 +1768,6 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun pageCount(items: Int, perPage: Int = TILES_PER_PAGE) = maxOf(1, (items + perPage - 1) / perPage)
 
-    private fun gridTile(i: Int, label: String, kind: Tile.Kind, icon: Int = 0, active: Boolean = false, run: () -> Unit) =
-        Tile(100f + (i % 5) * 218f, 134f + (i / 5) * 206f, 208f, 190f, label, icon, kind, active, run)
-
     private fun arrows(at: Int, pages: Int): List<Tile> {
         fun arrow(x: Float, label: String, icon: Int, by: Int) =
             Tile(x, 350f, 64f, 150f, label, icon, Tile.Kind.ARROW) { turnPage(by) }
@@ -1468,13 +1776,14 @@ class MainActivity : Activity(), SensorEventListener {
             if (at < pages - 1) arrow(1196f, "Next page", R.drawable.ic_forward, 1) else null)
     }
 
-    /** Turns the page of the app grid, file picker, notifications or layouts, if there is one that way. */
+    /** Turns the page of the app grid, photos, file picker, notifications or layouts, if there is one that way. */
     private fun turnPage(by: Int): Boolean {
         val (at, pages) = when (page) {
             Page.PICKER -> filePage to pageCount(entries.size)
             Page.NOTICES -> noticePage to pageCount(notices.size, ROWS_PER_PAGE)
             Page.LAYOUTS -> layoutPage to pageCount(layouts.all.size, ROWS_PER_PAGE)
             Page.LIBRARY -> library.page to library.pages
+            Page.GALLERY -> gallery.page to gallery.pages
             else -> appPage to pageCount(apps.size)
         }
         val to = at + by
@@ -1485,6 +1794,7 @@ class MainActivity : Activity(), SensorEventListener {
             Page.NOTICES -> { noticePage = to; render() }
             Page.LAYOUTS -> { layoutPage = to; render() }
             Page.LIBRARY -> { library.turn(by); render() }
+            Page.GALLERY -> { gallery.turn(by); showGallery() }
             else -> { appPage = to; render() }
         }
         tiles().firstOrNull { it.label == arrow }?.let { focus(it) } // stay on the arrow to keep turning
@@ -1505,6 +1815,7 @@ class MainActivity : Activity(), SensorEventListener {
             binding -> Screen.NONE
             page == Page.APP -> Screen.APPS
             page == Page.BROWSER -> Screen.BROWSER
+            page == Page.MEDIA -> Screen.MEDIA
             else -> Screen.NONE
         }
         updateAmbient()
@@ -1529,6 +1840,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun repaintWindow() {
         renderer.window = windowSpec?.let { painter.window(it, hover) { tile ->
             appIcons[tile]?.invoke() ?: fileTiles[tile]?.let { file -> previews[file] }
+                ?: mediaTiles[tile]?.let { item -> mediaLibrary.thumbnail(item) }?.let { image -> BitmapDrawable(resources, image) }
         } }
     }
 
@@ -1536,7 +1848,8 @@ class MainActivity : Activity(), SensorEventListener {
         val line = statusLine()
         shownStatus = line
         minute = now()
-        renderer.dock = painter.dock(dockTiles, hover, minute, line, message)
+        mediaLine = mediaText()
+        renderer.dock = painter.dock(dockTiles, hover, minute, line, message.ifEmpty { mediaLine })
         repaintKeyboard()
     }
 
@@ -1666,6 +1979,7 @@ class MainActivity : Activity(), SensorEventListener {
             showPointer()
             if (touching) browser?.touch(MotionEvent.ACTION_MOVE, browserPointer.x, browserPointer.y)
         }
+        updateMedia(seconds)
         updateTheatre(seconds)
         updateSliders(seconds)
         checkTimer()
@@ -1707,14 +2021,14 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     /** Where a direction meets the bottom bar, or the keyboard in its place. */
-    private fun hitBar(direction: FloatArray) = if (inTheatre && theatre.bar < 0.5f) null
+    private fun hitBar(direction: FloatArray) = if (watching && theatre.bar < 0.5f) null
         else (if (keyboard != null) KEYBOARD_SHAPE else DOCK_SHAPE).hit(direction[0], direction[1], direction[2], bar.yaw)
 
-    /** What the menu or browser is shown on. */
-    private val menuShape get() = if (inTheatre) THEATRE_SCREEN else WINDOW_SHAPE
+    /** What the menu, browser or flat picture is shown on, or null if there is nothing such as in a 360 picture. */
+    private val menuShape get() = if (page == Page.MEDIA && !binding) mediaPanel else if (inTheatre) THEATRE_SCREEN else WINDOW_SHAPE
 
-    /** Where a direction meets the menu or browser. */
-    private fun hitMenu(direction: FloatArray) = menuShape.hit(direction[0], direction[1], direction[2], renderer.menuYaw)
+    /** Where a direction meets the menu, browser or flat picture. */
+    private fun hitMenu(direction: FloatArray) = menuShape?.hit(direction[0], direction[1], direction[2], renderer.menuYaw)
 
     /** A line about the motion of a Joy-Con. */
     private fun turnedHand(line: String) {
@@ -1741,7 +2055,7 @@ class MainActivity : Activity(), SensorEventListener {
         if (!touching) beside = page == Page.BROWSER && popup == null &&
             (hitPopup(direction) != null || hitBar(direction) != null || hitMenu(direction) == null)
         if (onWeb) {
-            val (u, v) = menuShape.locate(wrap(cursor.yaw - renderer.menuYaw), cursor.y / WORKSPACE_RADIUS)
+            val (u, v) = (if (inTheatre) THEATRE_SCREEN else WINDOW_SHAPE).locate(wrap(cursor.yaw - renderer.menuYaw), cursor.y / WORKSPACE_RADIUS)
             browserPointer.set(u * BROWSER_WIDTH, v * BROWSER_HEIGHT)
             if (dragged) browser?.touch(MotionEvent.ACTION_MOVE, browserPointer.x, browserPointer.y)
         } else if (dragged) touched?.let { touchApp(it, MotionEvent.ACTION_MOVE) }
@@ -1943,20 +2257,25 @@ class MainActivity : Activity(), SensorEventListener {
                 target = current
             }
         }
+        if (page == Page.MEDIA && windowSpec == null && popup == null && hitBar(direction) == null && hitPopup(direction) == null &&
+            hitMenu(direction) != null) target = pictureSpot
         if (tile != null) target = tile
         gazed = target
-        renderer.dotFar = inTheatre && hitBar(direction) == null && hitPopup(direction) == null
+        renderer.dotFar = (inTheatre || watching && mediaPanel == null) && hitBar(direction) == null && hitPopup(direction) == null
         val useGaze = gazeOn()
         // Focus follows the gaze when it moves, so it does not override the controller while the head is still.
         val focusable = if (useGaze) tile else null
-        if (focusable !== looked) { looked = focusable; if (focusable != null) focus(focusable) }
+        if (focusable !== looked) {
+            looked = focusable
+            if (focusable != null || page == Page.MEDIA) focus(focusable) // else the bar would stay over a picture
+        }
         // A selection may put a new tile under a resting gaze. Look away first, so it is not selected too.
         val last = clicked
         if (last != null && tile?.covers(last) != true) clicked = null
         // While a system prompt covers the menus the activity is paused, and gaze must not select behind it.
         // Nor should it press a video that is only being watched.
-        val watching = inTheatre && target is Spot
-        val canDwell = useGaze && !watching && clicked == null && !away && (resumed || overlay != null || windows.isNotEmpty())
+        val resting = watching && target is Spot
+        val canDwell = useGaze && !resting && clicked == null && !away && (resumed || overlay != null || windows.isNotEmpty())
         if (dwell.update(if (canDwell) target else null, SystemClock.uptimeMillis())) gazeClick()
         renderer.dwell = dwell.progress
     }
@@ -1970,9 +2289,11 @@ class MainActivity : Activity(), SensorEventListener {
                 if (target.kind == Tile.Kind.SLIDER) sliderOf(target).set((gazeX - target.trackX) / target.trackWidth)
                 target.run()
             }
-            is Spot -> click(target.x, target.y)
+            is Spot -> if (page == Page.MEDIA) pressMedia() else click(target.x, target.y)
         }
     }
+
+    private val pictureSpot = Spot(0f, 0f) // anywhere on a flat photo or video
 
     private fun click(x: Float, y: Float) {
         browser?.touch(MotionEvent.ACTION_DOWN, x, y)
@@ -1984,14 +2305,14 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun showPointer() {
         renderer.pointer = if (!onWeb) onSurface(cursor.direction())
-            else menuShape.point(browserPointer.x / BROWSER_WIDTH, browserPointer.y / BROWSER_HEIGHT, renderer.menuYaw)
+            else (if (inTheatre) THEATRE_SCREEN else WINDOW_SHAPE).point(browserPointer.x / BROWSER_WIDTH, browserPointer.y / BROWSER_HEIGHT, renderer.menuYaw)
     }
 
     /** The pointer's direction, moved nearer to lie on the menu or window under it, as wide ones curve toward the viewer. */
     private fun onSurface(direction: FloatArray): FloatArray {
         val away = if (hitPopup(direction) != null) POPUP_SHAPE.distance(wrap(cursor.yaw - renderer.popupYaw))
             else if (hitBar(direction) != null) return direction
-            else if (!appOpen) { if (hitMenu(direction) == null) return direction else menuShape.distance(wrap(cursor.yaw - renderer.menuYaw)) }
+            else if (!appOpen) menuShape?.takeIf { hitMenu(direction) != null }?.distance(wrap(cursor.yaw - renderer.menuYaw)) ?: return direction
             else windowAt(direction)?.at?.let { it.shape.distance(wrap(cursor.yaw - it.yaw)) } ?: return direction
         return FloatArray(3) { direction[it] * away / WORKSPACE_RADIUS }
     }
@@ -2059,6 +2380,7 @@ class MainActivity : Activity(), SensorEventListener {
     /** A button, D-pad or stick was released: its token without the value, or empty for all of them. */
     private fun letGo(name: String) {
         sliders.forEach { it.release() }
+        winding.release()
         making?.release(name)
         if (steering.release(name)) releaseTouch(MotionEvent.ACTION_UP)
         if (name.isEmpty() && steering.moving) drop()
@@ -2074,6 +2396,7 @@ class MainActivity : Activity(), SensorEventListener {
             }
             return tile.run()
         }
+        if (page == Page.MEDIA && popup == null && hitPopup(direction) == null && hitBar(direction) == null) return pressMedia()
         if (!appOpen || hitPopup(direction) != null) return
         val window = windowAt(direction) ?: return
         toFront(window)
@@ -2166,6 +2489,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun ordered() = opened.map { it.at }
 
     private fun launchApp(app: App) {
+        if (app === photosApp || app === videosApp) { library.opened(app); return openGallery(app === videosApp) }
         if (opensInVr(app)) {
             opening = app
             return if (windows.isEmpty() && helper != null) openVrApp() else go(Page.VR_OPEN)
@@ -2506,6 +2830,7 @@ class MainActivity : Activity(), SensorEventListener {
             }
             return
         }
+        if (page == Page.MEDIA) return moveMedia(action)
         if (setup != null && (action == Action.BACK || action == Action.HOME)) {
             if (action == Action.BACK) setup?.previous()?.let { showSetup(it) }
             return
@@ -2528,6 +2853,10 @@ class MainActivity : Activity(), SensorEventListener {
         Page.PICKER -> folderUp()
         Page.BACKGROUND, Page.VIEWER, Page.RESET, Page.VR_APPS, Page.CONTROLLERS -> go(Page.SETTINGS)
         Page.VR_OPEN -> go(Page.LIBRARY)
+        Page.QUICK -> if (viewing != null) go(Page.MEDIA) else home()
+        Page.GALLERY -> if (gallery.back()) showGallery() else open(Page.LIBRARY)
+        Page.MEDIA -> leaveMedia()
+        Page.FORMAT -> go(Page.MEDIA)
         Page.LAYOUTS -> open(Page.QUICK)
         Page.LAYOUT -> open(Page.LAYOUTS)
         Page.LIBRARY -> if (keyboard != null) closeSearch() else if (library.back()) render() else home()
@@ -2545,7 +2874,12 @@ class MainActivity : Activity(), SensorEventListener {
         val rects = tiles.map { floatArrayOf(it.x, it.y + if (it.kind == Tile.Kind.DOCK) WINDOW_HEIGHT else 0, it.w, it.h) }
         val current = tiles.indexOfFirst { it === hover }
         val next = neighbor(rects, current, action)
-        if (next == current && (hover?.kind == Tile.Kind.APP || hover?.kind == Tile.Kind.FILE) &&
+        val turns = when (hover?.kind) {
+            Tile.Kind.APP, Tile.Kind.FILE -> true
+            Tile.Kind.ROW -> page == Page.LAYOUTS || page == Page.NOTICES // a single row is out of reach of the arrows
+            else -> false
+        }
+        if (next == current && turns &&
             (action == Action.LEFT || action == Action.RIGHT)) {
             if (turnPage(if (action == Action.LEFT) -1 else 1)) focus(windowSpec!!.tiles.first())
             return
@@ -2693,6 +3027,7 @@ class MainActivity : Activity(), SensorEventListener {
         // Under the overlay something else is in front, but the user still sees VR.
         if (overlay == null) {
             browser?.pause()
+            restMedia()
             if (windows.isEmpty()) release()
         }
         super.onStop()
@@ -2733,6 +3068,8 @@ class MainActivity : Activity(), SensorEventListener {
         release()
         browser?.destroy()
         browser = null
+        player.destroy()
+        mediaLibrary.close()
         ambient?.release()
         ambient = null
         windows.forEach { it.display?.release() }

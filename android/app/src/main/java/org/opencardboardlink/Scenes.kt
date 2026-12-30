@@ -103,7 +103,7 @@ class SceneImage(private val scene: Scene, val width: Int = scene.width, seed: L
         val spread = (3 * star.size / texel / level).toInt() + 1 // a circle on the sphere is wide in the picture
         val middle = floor(star.x).toInt()
         for (i in middle - spread..middle + spread) {
-            val x = Math.floorMod(i, width)
+            val x = i.mod(width)
             if (pitch < far[x] + 2 * texel) continue
             val across = (i + 0.5f - star.x) * texel * level
             val down = star.pitch - pitch

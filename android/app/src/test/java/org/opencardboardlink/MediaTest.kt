@@ -232,4 +232,90 @@ class MediaTest {
         assertTrue("cannot play this kind" in playError(1, -1010))
         assertTrue("(1, -99)" in playError(1, -99))
     }
+
+    @Test fun windingGetsFasterInARow() {
+        val winding = Winding()
+        assertEquals(10_000L, winding.press(1))
+        winding.release()
+        assertEquals(0L, winding.update(1f))
+        assertEquals(-10_000L, winding.press(-1))
+        winding.release()
+        winding.update(2f)
+        val row = (1..11).map { winding.press(1).also { winding.release(); winding.update(0.2f) } }
+        assertEquals(List(4) { 10_000L } + List(6) { 30_000L } + 60_000L, row)
+        winding.update(2f)
+        assertEquals(10_000L, winding.press(1)) // after a pause it starts small again
+    }
+
+    @Test fun windingGoesOnWhileHeldButNotForever() {
+        val winding = Winding()
+        winding.press(-1)
+        fun hold(seconds: Int) = (1..seconds * 50).map { winding.update(0.02f) }.filter { it != 0L }
+        val first = hold(1)
+        assertTrue(first.size in 2..3 && first.all { it < 0 })
+        assertTrue(hold(20).size in 30..60)
+        assertTrue(hold(5).isEmpty()) // its release never came
+    }
+
+    @Test fun buttonsWhileWatching() {
+        for (action in Action.values()) assertNotEquals(action.name, MediaMove.PRESS_BAR, mediaMove(action, false))
+        assertEquals(MediaMove.PRESS_PICTURE, mediaMove(Action.SELECT, false))
+        assertEquals(MediaMove.SHOW_BAR, mediaMove(Action.DOWN, false))
+        assertEquals(MediaMove.LATER, mediaMove(Action.RIGHT, false))
+        assertEquals(MediaMove.ALONG_BAR, mediaMove(Action.RIGHT, true))
+        assertEquals(MediaMove.LEAVE_BAR, mediaMove(Action.BACK, true))
+        assertEquals(MediaMove.CLOSE, mediaMove(Action.BACK, false))
+        for (onBar in listOf(true, false)) assertEquals(MediaMove.HOME, mediaMove(Action.HOME, onBar))
+    }
+
+    private fun rects(tiles: List<Tile>) =
+        tiles.map { floatArrayOf(it.x, it.y + if (it.kind == Tile.Kind.DOCK) 800f else 0f, it.w, it.h) }
+    private val fullDock = (0..7).map { dockTile(it, "$it", 0) {} }
+
+    private fun assertUsable(tiles: List<Tile>) {
+        for (a in tiles) for (b in tiles) if (a !== b) assertFalse("${a.label} ${b.label}", a.covers(b))
+        for (tile in tiles) if (tile.kind != Tile.Kind.DOCK)
+            assertTrue(tile.label, tile.x >= 0 && tile.y >= 0 && tile.x + tile.w <= 1280 && tile.y + tile.h <= 780)
+        val all = rects(tiles)
+        for (from in all.indices) {
+            val reached = mutableSetOf(from)
+            do {
+                val before = reached.size
+                for (at in reached.toList()) for (way in listOf(Action.LEFT, Action.RIGHT, Action.UP, Action.DOWN)) reached += neighbor(all, at, way)
+            } while (reached.size > before)
+            assertEquals("from ${tiles[from].label}", tiles.indices.toSet(), reached)
+        }
+    }
+
+    @Test fun dpadReachesEverythingInTheGrid() {
+        for (count in listOf(0, 1, 3, 7, 15)) for (inFolder in listOf(true, false)) for (order in MediaOrder.entries) {
+            val grid = (0 until count).map { gridTile(it, "photo $it", Tile.Kind.FILE) {} }
+            assertUsable(grid + galleryHeader(order, inFolder, {}, {}) + fullDock)
+        }
+    }
+
+    @Test fun dpadReachesAllFormats() {
+        var picked: ViewFormat? = ViewFormat.FLAT
+        val now = ViewFormat(Around.FULL, Stereo.SIDE, swapped = true)
+        val tiles = formatTiles(now, true, { picked = it }, {}, {})
+        assertUsable(tiles + fullDock)
+        assertEquals(tiles.size, tiles.map { it.label }.toSet().size)
+        assertEquals(listOf("360 3D side by side"), tiles.filter { it.active }.map { it.label })
+        tiles[0].run()
+        assertNull(picked)
+        tiles.first { it.label == "180" }.run()
+        assertEquals(ViewFormat(Around.HALF, swapped = true), picked)
+        assertEquals("Automatic", formatTiles(now, false, {}, {}, {}).single { it.active }.label)
+    }
+
+    @Test fun barWhileWatching() {
+        for (video in listOf(true, false)) for (playing in listOf(true, false)) {
+            val pressed = ArrayList<MediaButton>()
+            val tiles = mediaDock(video, playing) { pressed += it }
+            assertUsable(tiles + fullDock.takeLast(3))
+            tiles.forEach { it.run() }
+            assertEquals(MediaButton.entries, pressed)
+        }
+        assertEquals("Pause", mediaDock(true, true) {}[2].label)
+    }
 }

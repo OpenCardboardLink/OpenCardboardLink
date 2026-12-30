@@ -17,6 +17,8 @@ enum class Stereo { MONO, SIDE, STACKED }
  * @param squeezed each eye's flat picture was narrowed or flattened to half, so it is stretched to the frame's shape
  */
 data class ViewFormat(val around: Around, val stereo: Stereo = Stereo.MONO, val squeezed: Boolean = false, val swapped: Boolean = false) {
+    /** Whether it takes the place of the environment. */
+    val surrounds get() = around != Around.FLAT
     val label: String get() = listOf(
         when (around) { Around.FLAT -> if (stereo == Stereo.MONO) "Flat" else ""; Around.HALF -> "180"; Around.FULL -> "360" },
         when (stereo) { Stereo.MONO -> ""; Stereo.SIDE -> "3D side by side"; Stereo.STACKED -> "3D top-bottom" },

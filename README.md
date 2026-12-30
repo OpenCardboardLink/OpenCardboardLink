@@ -18,11 +18,15 @@ The Android client has:
 - A bottom bar of icon buttons that follows your view, and a paged grid of your installed apps, with search, favorites and recent apps
 - A first-run setup that checks for root and sets up a controller
 - DualSense, Joy-Con, gamepad and screen tap input, plus optional gaze selection (off by default)
-- A web browser with its own on-screen keyboard, bookmarks, downloads, an ad blocker and a virtual theatre for full-screen video
+- A web browser with its own on-screen keyboard, bookmarks, downloads, tabs, an ad blocker and a virtual theatre for full-screen video
 - 2D Android apps in windows side by side, in portrait or landscape (needs a [helper](android/README.md#helper))
 - A keyboard for typing in those windows
 - Android's notifications, dialogs and messages shown in VR instead of over it (turned on by the helper, or by hand)
 - Opening apps made for VR, and returning with PS or Home (needs the helper)
+- Photos and videos from the phone: flat, 3D, 180 and 360, with flat videos in the theatre
+- Quick settings: brightness, volume, music buttons and a timer
+- Saved window layouts, and four built-in surroundings
+- A Joy-Con as a laser pointer (rotation only)
 - 3DoF head tracking (rotation only, not position) and recentering
 - Lens correction with an adjustable strength, and viewer profiles
 
@@ -31,7 +35,7 @@ The Android client has:
 | Area | Status |
 | --- | --- |
 | Showing an app and tapping it with a DualSense pointer | Tried on a rooted Samsung Galaxy Note 4 (Android 6.0.1), before the current menus |
-| Current menus, app windows and keyboard, VR apps, setup, file picker, gaze, browser, environment, sound, lens correction, viewer profiles and head tracking prediction | Built, **not run on any device** |
+| Everything else: current menus, photos and videos, app windows and keyboard, VR apps, setup, file picker, gaze, browser, environment, sound, lens correction, viewer profiles and head tracking prediction | Built, **not run on any device** |
 | R2 drag, Joy-Cons, ADB helper, other devices and Android versions | Not verified |
 
 ## Getting started

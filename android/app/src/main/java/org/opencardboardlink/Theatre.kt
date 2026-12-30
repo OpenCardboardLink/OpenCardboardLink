@@ -4,7 +4,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.*
 
-/** The virtual cinema for full-screen web video, without Android dependencies, so it is unit tested. */
+/** The virtual cinema for full-screen web video and videos of the phone, without Android dependencies, so it is unit tested. */
 
 /**
  * The cinema screen: about 55 degrees wide, its middle slightly above the eyes, and curved a little. It shows all of
@@ -43,11 +43,14 @@ class Theatre {
     /** The controller or a tap was used. */
     fun wake() { stillFor = 0f }
 
+    /** Brings up the bar for a moment, as after winding a video. */
+    fun showBar() { barWanted = maxOf(barWanted, BAR_GLANCE) }
+
     /**
      * Call once per frame with [aim] of the view. [busy] is while the pointer or a popup is in use, and [message] while
-     * the bar shows one.
+     * the bar shows one or is in use. [watching] is whether there is a picture that the bar should not disturb.
      */
-    fun update(seconds: Float, look: Pair<Float, Float>, busy: Boolean, message: Boolean) {
+    fun update(seconds: Float, look: Pair<Float, Float>, busy: Boolean, message: Boolean, watching: Boolean) {
         time = if (open) min(time + seconds, DARK) else max(time - seconds * LEAVE_SPEED, 0f)
         if (busy || abs(wrap(look.first - restYaw)) > STILL_ANGLE || abs(look.second - restY) > STILL_ANGLE * WORKSPACE_RADIUS) {
             restYaw = look.first
@@ -55,7 +58,7 @@ class Theatre {
             wake()
         } else stillFor += seconds
         // The bar begins below the screen, so looking at the picture never brings it up.
-        if (!inside(time) || message || look.second < if (barWanted > 0f) BAR_KEEP else BAR_SHOW) barWanted = BAR_SECONDS
+        if (!watching || message || look.second < if (barWanted > 0f) BAR_KEEP else BAR_SHOW) barWanted = maxOf(barWanted, BAR_SECONDS)
         else barWanted -= seconds
         bar = (bar + if (barWanted > 0f) seconds * BAR_SPEED else -seconds * BAR_SPEED).coerceIn(0f, 1f)
     }
@@ -71,6 +74,7 @@ class Theatre {
         private const val BAR_SHOW = -0.65f
         private const val BAR_KEEP = -0.45f
         private const val BAR_SECONDS = 1f
+        private const val BAR_GLANCE = 2.5f
         private const val BAR_SPEED = 4f
 
         /** Whether the room is shown at a [time], and not the home environment. */

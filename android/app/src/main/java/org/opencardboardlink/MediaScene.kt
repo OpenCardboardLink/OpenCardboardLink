@@ -19,8 +19,7 @@ import java.nio.ByteOrder
  */
 data class MediaLook(val video: Boolean, val format: ViewFormat, val width: Int, val height: Int, val area: PanoArea? = null,
                      val theatre: Boolean = false, val zoom: Float = 1f) {
-    /** Whether it takes the place of the environment. */
-    val surrounds get() = format.around != Around.FLAT
+    val surrounds get() = format.surrounds
 
     /** What a flat picture is on, for the pointer. */
     fun panel() = Projection.panel(Projection.aspect(format, width, height), theatre, zoom)
@@ -35,10 +34,11 @@ data class MediaLook(val video: Boolean, val format: ViewFormat, val width: Int,
 /**
  * Draws a photo or video for [VrRenderer], which calls [created], [update] and [draw] on the GL thread.
  *
- * @param videoReady called on the GL thread with the surface for the player, or null when that is gone
+ * @param videoReady called on the GL thread with the surface for the player, or null if it needs none, and with what the
+ *   surface before that belongs to. Release that once the player has the new one: a decoder fails without its surface
  * @param imageLost called on the GL thread when the photo must be read again: its memory is freed once it is on the GPU
  */
-class MediaScene(private val videoReady: (Surface?) -> Unit, private val imageLost: () -> Unit) {
+class MediaScene(private val videoReady: (Surface?, SurfaceTexture?) -> Unit, private val imageLost: () -> Unit) {
     /** Whether there must be a surface for a video. Keep it on from one video to the next. */
     @Volatile var video = false
     @Volatile private var arrived = false // a picture of the current video
@@ -50,6 +50,7 @@ class MediaScene(private val videoReady: (Surface?) -> Unit, private val imageLo
     private var shown: MediaLook? = null
     private var videoSeen = false
     private var frames: SurfaceTexture? = null
+    private var lostFrames: SurfaceTexture? = null // of a lost context
     private var videoTexture = 0
     private var imageTexture = 0
     private var flat: Shader? = null
@@ -63,6 +64,12 @@ class MediaScene(private val videoReady: (Surface?) -> Unit, private val imageLo
     private val videoMatrix = FloatArray(16)
     // Bitmaps have their first row at 0, unlike GL.
     private val imageMatrix = FloatArray(16).also { Matrix.setIdentityM(it, 0); it[5] = -1f; it[13] = 1f }
+
+    private val ready get() = shown?.let { if (it.video) videoSeen && frames != null else imageTexture != 0 } == true
+    /** Whether there is a picture that takes the place of the environment. GL thread only. */
+    val surrounds get() = ready && shown?.surrounds == true
+    /** Whether it belongs into the cinema, and not into the home environment. GL thread only. */
+    val inTheatre get() = shown?.theatre == true
 
     private class Shader(val id: Int) {
         val matrix = glGetUniformLocation(id, "m")
@@ -95,7 +102,8 @@ class MediaScene(private val videoReady: (Surface?) -> Unit, private val imageLo
         if (imageTexture != 0 && synchronized(lock) { image == null }) imageLost()
         imageTexture = 0
         videoTexture = 0
-        frames?.let { it.release(); frames = null; videoReady(null) }
+        frames?.let { lostFrames = it }
+        frames = null
     }
 
     private fun shader(program: (String, String, Array<out String>) -> Int, header: String, sampler: String) = Shader(program(
@@ -114,14 +122,15 @@ class MediaScene(private val videoReady: (Surface?) -> Unit, private val imageLo
             arrived = false
             frames = SurfaceTexture(videoTexture).also {
                 it.setOnFrameAvailableListener { arrived = true }
-                videoReady(Surface(it))
+                videoReady(Surface(it), lostFrames)
             }
-        } else if (!wanted && frames != null) {
-            frames?.release()
+            lostFrames = null
+        } else if (!wanted && (frames != null || lostFrames != null)) {
+            videoReady(null, frames ?: lostFrames)
             frames = null
-            glDeleteTextures(1, intArrayOf(videoTexture), 0)
+            lostFrames = null
+            if (videoTexture != 0) glDeleteTextures(1, intArrayOf(videoTexture), 0)
             videoTexture = 0
-            videoReady(null)
         }
         videoSeen = arrived // before taking the picture, or the last one of another video could be seen
         frames?.let { it.updateTexImage(); it.getTransformMatrix(videoMatrix) }
@@ -194,7 +203,7 @@ class MediaScene(private val videoReady: (Surface?) -> Unit, private val imageLo
      */
     fun draw(eye: Int, projection: FloatArray, head: FloatArray, eyeView: FloatArray, yaw: Float, shade: Float) {
         val now = shown ?: return
-        if (if (now.video) !videoSeen || frames == null else imageTexture == 0) return
+        if (!ready) return
         val program = (if (now.video) external else flat) ?: return
         if (now.surrounds) Matrix.multiplyMM(mvp, 0, projection, 0, head, 0) else eyeView.copyInto(mvp)
         Matrix.rotateM(mvp, 0, -Math.toDegrees(yaw.toDouble()).toFloat(), 0f, 1f, 0f)

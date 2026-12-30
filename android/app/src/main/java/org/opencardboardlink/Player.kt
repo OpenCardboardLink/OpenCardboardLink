@@ -32,6 +32,8 @@ class VideoPlayer(private val context: Context, private val changed: () -> Unit,
     var duration = 0L
         private set
     val playing get() = state == PlayState.PLAYING
+    /** It plays, or will once it has opened or another app's sound is over. */
+    val willPlay get() = playing || state == PlayState.OPENING && startPlaying || interrupted
 
     private val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var player: MediaPlayer? = null
@@ -60,7 +62,7 @@ class VideoPlayer(private val context: Context, private val changed: () -> Unit,
         try {
             player?.setSurface(next)
             // Draws the picture again if nothing moves.
-            if (next != null && state == PlayState.PAUSED) seek(position)
+            if (next != null && (state == PlayState.PAUSED || state == PlayState.ENDED)) seek(position)
         } catch (e: IllegalStateException) { fail("the phone's player stopped") }
         old?.release()
     }
@@ -162,7 +164,7 @@ class VideoPlayer(private val context: Context, private val changed: () -> Unit,
 
     /** Moves by some milliseconds. Presses in quick succession add up. */
     fun skip(delta: Long) {
-        if (!ready()) return
+        if (duration <= 0 || !ready()) return // its length is unknown
         if (aim.by(delta, position, duration, SystemClock.uptimeMillis())) seekNow()
         changed()
     }

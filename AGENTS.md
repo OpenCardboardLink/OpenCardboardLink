@@ -23,6 +23,7 @@ The sections below describe direction and rules. This one describes what exists.
 - Four built-in surroundings drawn by the app (`Scenes.kt`), chosen in Settings > Background.
 - User-chosen background: JPG image and MP3 sound, picked from storage inside VR.
 - Quick settings (`Quick.kt`, `Music.kt`): brightness, volume, music, timer. Window sizes and saved window layouts (`Layouts.kt`).
+- Photos and videos of the phone (`Media.kt`, `Player.kt`, `MediaScene.kt`): flat, 3D, 180, 360.
 - WebView browser with tabs (restored after a restart), bookmarks, history, full-screen video and downloads on a private virtual display.
 - 2D apps in up to six draggable windows, each on its own virtual display, controlled through a privileged helper (root, or ADB on Android 8+).
 - VR apps (detected from the manifest, or chosen in Settings) open full screen; the helper returns on PS or Home.
@@ -47,7 +48,7 @@ The sections below describe direction and rules. This one describes what exists.
 **Verified on hardware:** only showing an app and pointer taps with a DualSense on a rooted Galaxy Note 4
 (Android 6.0.1), before the current menus. The current menus, app windows, VR apps, popups and notifications, setup, file picker, gaze, browser,
 environment, sound, lens correction, viewer profiles, head tracking prediction, reopening
-windows, battery and heat warnings, ad blocker, theatre, Joy-Con motion, built-in surroundings, browser tabs, quick settings, window sizes and layouts, and start with phone have not been run on any device.
+windows, battery and heat warnings, ad blocker, theatre, Joy-Con motion, built-in surroundings, browser tabs, quick settings, window sizes and layouts, photos and videos, and start with phone have not been run on any device.
 
 **Build and test**, from `android/`:
 
@@ -62,7 +63,7 @@ windows, battery and heat warnings, ad blocker, theatre, Joy-Con motion, built-i
 - targetSdk stays 23 (requested by the maintainer). Android 15+ refuses ordinary installation of such apps.
 - Gaze navigation is unimportant (maintainer's call). The existing gaze selection is not a requirement for new features.
 - Menus are drawn with Canvas into textures; Android views are used only inside the browser.
-- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Setup.kt`, `Files.kt`, `Lens.kt`, `Viewer.kt`, `Bookmarks.kt`, `Library.kt`, `Session.kt`, `Status.kt`, `AdBlock.kt`, `Theatre.kt`, `Motion.kt`, `Scenes.kt`, `Tabs.kt`, `Quick.kt`, `Layouts.kt`,
+- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Setup.kt`, `Files.kt`, `Lens.kt`, `Viewer.kt`, `Bookmarks.kt`, `Library.kt`, `Session.kt`, `Status.kt`, `AdBlock.kt`, `Theatre.kt`, `Motion.kt`, `Scenes.kt`, `Tabs.kt`, `Quick.kt`, `Layouts.kt`, `Media.kt`, `Projection.kt`,
   `Workspace.kt`, `Keyboard.kt`, `Tasks.kt`, `Pointer.kt`, `Tracking.kt`, `DualSense.kt`, `Controls.kt`, `DownloadInfo.kt`, `VrApps.kt`, `Alerts.kt`) with tests.
 - Bundled assets `bg.jpg` and `bg.mp3` are CC0. `adblock.txt` is MIT (Anudeep ND). Only add assets that may be redistributed.
 

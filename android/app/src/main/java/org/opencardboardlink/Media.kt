@@ -333,7 +333,8 @@ class MediaMemory(text: String?, private val save: (String) -> Unit) {
 
     /** What the user chose for it, or null. */
     fun format(item: MediaItem): ViewFormat? = entries[item.key]?.format
-    fun choose(item: MediaItem, format: ViewFormat) = put(item, Entry(format, resume(item)))
+    /** Null for the one it seems to have. */
+    fun choose(item: MediaItem, format: ViewFormat?) = put(item, Entry(format, resume(item)))
 
     /** Where to go on with a video, in milliseconds, or 0. */
     fun resume(item: MediaItem): Long = entries[item.key]?.millis ?: 0
@@ -415,6 +416,95 @@ class SeekAim {
         const val PATIENCE = 5000L
     }
 }
+
+/**
+ * How far Left and Right move a video: 10 seconds, then more with several presses in a row or while held.
+ * Main thread only.
+ */
+class Winding {
+    private var sign = 0 // while held
+    private var last = 0 // the direction pressed last
+    private var steps = 0 // in a row
+    private var held = 0f
+    private var next = 0f
+    private var idle = PAUSE
+
+    /** Returns the milliseconds to move. */
+    fun press(direction: Int): Long {
+        if (direction != last || idle >= PAUSE) steps = 0
+        last = direction
+        sign = direction
+        held = 0f
+        next = HOLD
+        return step()
+    }
+
+    fun release() { sign = 0 }
+
+    /** Call once per frame. Returns the milliseconds to move, or 0. */
+    fun update(seconds: Float): Long {
+        idle += seconds
+        if (sign == 0) return 0
+        held += seconds
+        if (held > LONGEST) release() // the release never came
+        if (sign == 0 || held < next) return 0
+        next += REPEAT
+        return step()
+    }
+
+    private fun step(): Long {
+        idle = 0f
+        steps++
+        return last * if (steps <= 4) 10_000L else if (steps <= 10) 30_000L else 60_000L
+    }
+
+    private companion object { // seconds
+        const val PAUSE = 1.5f
+        const val HOLD = 0.5f
+        const val REPEAT = 0.25f
+        const val LONGEST = 12f
+    }
+}
+
+/** What a button does while a photo or video is shown. */
+enum class MediaMove { PRESS_PICTURE, PRESS_BAR, SHOW_BAR, ALONG_BAR, LEAVE_BAR, EARLIER, LATER, FORMAT, CLOSE, HOME }
+
+/** [onBar] is whether the highlight is on the bottom bar. */
+fun mediaMove(action: Action, onBar: Boolean) = when (action) {
+    Action.SELECT -> if (onBar) MediaMove.PRESS_BAR else MediaMove.PRESS_PICTURE
+    Action.LEFT -> if (onBar) MediaMove.ALONG_BAR else MediaMove.EARLIER
+    Action.RIGHT -> if (onBar) MediaMove.ALONG_BAR else MediaMove.LATER
+    Action.UP, Action.DOWN -> if (onBar) MediaMove.LEAVE_BAR else MediaMove.SHOW_BAR
+    Action.BACK -> if (onBar) MediaMove.LEAVE_BAR else MediaMove.CLOSE
+    Action.HOME -> MediaMove.HOME
+    Action.ROTATE -> MediaMove.FORMAT
+}
+
+enum class MediaButton { LEAVE, EARLIER, PRESS, LATER, FORMAT }
+
+/** The first five buttons on the bottom bar while a photo or video is shown. The others are the usual ones. */
+fun mediaDock(video: Boolean, playing: Boolean, act: (MediaButton) -> Unit) = listOf(
+    dockTile(0, "Leave", R.drawable.ic_close) { act(MediaButton.LEAVE) },
+    dockTile(1, if (video) "-10 s" else "Previous", R.drawable.ic_back) { act(MediaButton.EARLIER) },
+    if (video) dockTile(2, if (playing) "Pause" else "Play", if (playing) R.drawable.ic_pause else R.drawable.ic_play) { act(MediaButton.PRESS) }
+    else dockTile(2, "Zoom", R.drawable.ic_size) { act(MediaButton.PRESS) },
+    dockTile(3, if (video) "+10 s" else "Next", R.drawable.ic_forward) { act(MediaButton.LATER) },
+    dockTile(4, "Format", R.drawable.ic_format) { act(MediaButton.FORMAT) })
+
+/** The buttons that choose a format. [chosen] is false while the guessed one is used. Null stands for guessing. */
+fun formatTiles(now: ViewFormat, chosen: Boolean, choose: (ViewFormat?) -> Unit, swap: () -> Unit, back: () -> Unit): List<Tile> {
+    fun button(i: Int, label: String, active: Boolean, run: () -> Unit) =
+        Tile(90f + i % 2 * 558f, 136f + i / 2 * 86f, 542f, 74f, label, kind = Tile.Kind.BUTTON, active = active, run = run)
+    return listOf(button(0, "Automatic", !chosen) { choose(null) }) +
+        ViewFormat.ALL.mapIndexed { i, format ->
+            button(i + 1, format.label, chosen && format == now.copy(swapped = false)) { choose(format.copy(swapped = now.swapped)) }
+        } + button(12, if (now.swapped) "Swap eyes: on" else "Swap eyes: off", false, swap) + button(13, "Back", false, back)
+}
+
+/** The buttons between the title and the status of the grid. */
+fun galleryHeader(order: MediaOrder, inFolder: Boolean, sort: () -> Unit, up: () -> Unit) = listOfNotNull(
+    Tile(250f, 28f, 230f, 72f, order.label, kind = Tile.Kind.BUTTON, run = sort),
+    if (inFolder) Tile(494f, 28f, 200f, 72f, "Folders", kind = Tile.Kind.BUTTON, run = up) else null)
 
 /** A time in a video, such as 4:05 or 1:02:09. */
 fun playClock(millis: Long): String {

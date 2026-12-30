@@ -177,6 +177,17 @@ Downloaded web pages and SVG files cannot be opened. Which video and sound forma
 
 Pages are laid out about 730 CSS pixels wide on every phone. The size is `DPI` in `Browser.kt`: higher is larger.
 
+## Photos and videos
+
+**Apps > VR Photos** and **VR Videos** show what Android has listed on the phone and SD card. They need the storage permission, but
+no helper. Flat videos play in the theatre unless **Settings > Theatre** is off; 180 and 360 surround you.
+
+Select plays or pauses, or zooms a flat photo. Left and Right wind, faster when held, or show the photo before or after. Up or Down
+goes to the bar. Back leaves. A video continues where you stopped.
+
+The format is guessed from the name (such as `Dive_360_TB.mp4`), the size and a photo's 360 data. If it looks wrong, choose
+**Format**; the choice is remembered. **Swap eyes** helps if depth looks inside out.
+
 ## Popups and notifications
 
 While VR is open it covers everything Android draws on the phone's screen, and shows it in VR instead:
@@ -351,6 +362,9 @@ helper, and on most phones probably root. It is off while a VR app runs. Switch 
 
 ## Known limits
 
+- Photos and videos: files Android has not listed are missing, and 360 data inside video files is not read. The second eye hidden in
+  VR180 and Cardboard Camera photos is not used. Before Android 8, winding lands on an earlier key frame. Large videos may be too
+  much for the phone.
 - Opening VR apps and returning from them has only been compiled and unit tested, not run on a device.
 - Popups and notifications in VR have only been compiled and unit tested, not run on a device. The way it works was checked against
   the source of stock Android 6 and 14; Samsung's version may differ.

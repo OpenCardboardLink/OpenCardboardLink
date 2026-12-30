@@ -27,7 +27,7 @@ const val BROWSER_HEIGHT = 800
 val WINDOW_SHAPE = Curved(2.5f, 2.56f, 0.12f, 2.56f * WINDOW_HEIGHT / PANEL_WIDTH, WIDE_BEND)
 val DOCK_SHAPE = Curved(2.4f, 2.1f, -0.95f, 2.1f * DOCK_HEIGHT / PANEL_WIDTH)
 
-enum class Screen { NONE, APPS, BROWSER }
+enum class Screen { NONE, APPS, BROWSER, MEDIA }
 
 /** An app window in the scene. [ready] is called on the GL thread with the surface its display draws into. */
 class AppPanel(val ready: (Surface) -> Unit) {
@@ -54,6 +54,8 @@ class VrRenderer(
     private val tracker: Tracker,
     /** Called on the GL thread with the surface the browser's display draws into. */
     private val browserReady: (Surface) -> Unit,
+    /** The photo or video, for [Screen.MEDIA]. */
+    private val media: MediaScene,
 ) : GLSurfaceView.Renderer {
     /** Nanoseconds from drawing a frame until it is seen, which the head's rotation is predicted for. */
     @Volatile var lead = Tracker.displayLead(60f)
@@ -79,7 +81,7 @@ class VrRenderer(
     /** How far to the right the hand is that a ray comes from to the pointer, in meters, or 0 without a ray. */
     @Volatile var raySide = 0f
     @Volatile var dwell = 0f
-    /** The state of the cinema that the browser is shown in, as [Theatre.time]. 0 is the home environment. */
+    /** The state of the cinema that the browser or a video is shown in, as [Theatre.time]. 0 is the home environment. */
     @Volatile var theatre = 0f
     /** How visible the bottom bar is, 0..1. */
     @Volatile var barAlpha = 1f
@@ -214,6 +216,7 @@ class VrRenderer(
         val browser = SurfaceTexture(browserTexture).apply { setDefaultBufferSize(BROWSER_WIDTH, BROWSER_HEIGHT) }
         browserFrames = browser
         browserReady(Surface(browser))
+        media.created(::program)
         // After a lost context the open windows need new textures too.
         for (panel in panels) { panel.frames?.release(); panel.titleSlot.texture = 0; panel.titleSlot.source = null; attach(panel) }
     }
@@ -367,6 +370,7 @@ class VrRenderer(
             panel.title?.let { upload(panel.titleSlot, it) }
         }
         browserFrames?.updateTexImage()
+        media.update()
         backdrop?.let { showBackdrop(it) }
         window?.let { upload(windowSlot, it) }
         dock?.let { upload(dockSlot, it) }
@@ -376,9 +380,10 @@ class VrRenderer(
         card?.let { upload(popupSlot, it) }
         val shown = screen
         val showWindow = shown == Screen.NONE && window != null
-        val scene = if (shown == Screen.BROWSER) theatre else 0f
+        val scene = if (shown == Screen.BROWSER || shown == Screen.MEDIA) theatre else 0f
         val inTheatre = Theatre.inside(scene)
         val shade = Theatre.shade(scene)
+        val surrounded = shown == Screen.MEDIA && media.surrounds
         if (scene > 0f && roomBuffer == 0) loadRoom()
 
         glViewport(0, 0, width, height)
@@ -440,7 +445,7 @@ class VrRenderer(
             val vp = FloatArray(16)
             Matrix.multiplyMM(vp, 0, projection, 0, eyeView, 0)
 
-            if (shownBackdrop != null && !inTheatre) draw(flat, sphere, distant, sky.texture, red = shade, green = shade, blue = shade)
+            if (shownBackdrop != null && !inTheatre && !surrounded) draw(flat, sphere, distant, sky.texture, red = shade, green = shade, blue = shade)
             if (shown == Screen.APPS) for (panel in open) {
                 val at = panel.placement
                 if (panel.frames != null) draw(external, curved(at.shape), placed(vp, at.yaw, at.y), panel.texture, EXTERNAL)
@@ -452,6 +457,7 @@ class VrRenderer(
             if (inTheatre) drawRoom(menu, Theatre.lights(scene) * shade, shade)
             if (shown == Screen.BROWSER) draw(external, curved(if (inTheatre) THEATRE_SCREEN else WINDOW_SHAPE), menu, browserTexture,
                 EXTERNAL, red = shade, green = shade, blue = shade)
+            if (shown == Screen.MEDIA && (inTheatre || !media.inTheatre)) media.draw(eye, projection, current, vp, menuYaw, shade)
             if (showWindow) draw(flat, curved(WINDOW_SHAPE), menu, windowSlot.texture)
             if (keys != null) draw(flat, curved(KEYBOARD_SHAPE), bar, keyboardSlot.texture)
             else if (dockSlot.texture != 0 && barAlpha > 0f) draw(flat, curved(DOCK_SHAPE), bar, dockSlot.texture, alpha = barAlpha)

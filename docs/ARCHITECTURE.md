@@ -38,6 +38,11 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `Lens.kt` | Lens correction math and the slider that adjusts it |
 | `Viewer.kt` | Viewer measurements, reading Google's formats, and the view and lens mesh for each eye |
 | `Tabs.kt` | Browser tabs: limits, new windows, which stay loaded, file format and the text of the list |
+| `Media.kt` | Photos and videos: lists, format guess, remembered formats and places, winding, buttons |
+| `MediaLibrary.kt` | Android's media list, thumbnails, reading photos |
+| `Projection.kt` | Panels, sphere parts and each eye's part of a frame |
+| `Player.kt` | MediaPlayer, seeking, audio focus |
+| `MediaScene.kt` | Draws the photo or video |
 | `Browser.kt` | WebViews, one for each loaded tab, toolbar, keyboard and downloads list on a private virtual display |
 | `Bookmarks.kt` | Bookmarks and history lists, their limits and file format, and which web addresses are this phone itself |
 | `AdBlock.kt` | Ad and tracker list, and what a page may load |
@@ -88,6 +93,9 @@ With a viewer chosen, `ViewerOptics` gives each eye its own off-center projectio
 and the screen's size in meters, following the Cardboard SDK. The eyes are then as far apart as the lenses. Without one,
 or if it does not fit the screen, `Lens` is used for both eyes. The browser does not open links that describe a viewer
 (`Viewer.fromLink`): it asks whether to use it.
+
+`MediaScene` draws 180 and 360 pictures without eye offset, in place of the environment. The player must have a new surface before the
+old `SurfaceTexture` is released, or its decoder fails. A photo's bitmap is freed after upload and read again if the context is lost.
 
 ## Input
 

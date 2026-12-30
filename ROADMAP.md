@@ -32,8 +32,8 @@ Status is **done**, **working**, **paused** (waits for another change to the sam
 | 12 | [Theatre mode](#12-theatre-mode) | done | |
 | 13 | [Joy-Con motion control](#13-joy-con-motion-control) | done | 12 |
 | 14 | [Second review](#14-second-review) | done | 11, 12, 13 |
-| 15 | [Photos](#15-photos) | connecting | 18, 19 |
-| 16 | [Video player](#16-video-player) | connecting | 18, 19 |
+| 15 | [Photos](#15-photos) | done | 18, 19 |
+| 16 | [Video player](#16-video-player) | done | 18, 19 |
 | 17 | [Browser tabs](#17-browser-tabs) | done | 14 |
 | 18 | [Quick settings](#18-quick-settings) | done | 14 |
 | 19 | [Window layouts](#19-window-layouts) | done | 14 |
@@ -156,17 +156,19 @@ folder, so that parts can be built side by side.
 
 | # | Step | Status | Waits for |
 | --- | --- | --- | --- |
-| P1 | OCL Protocol and its document, with test data that both sides use | working | |
-| P2 | USB link to the phone (Android Open Accessory) | next | P1 |
-| P3 | Joy-Con input: 3DoF rotation, and other controls on the Joy-Con that move the hand to simulate 6DoF | next | P1 |
-| P4 | SteamVR driver: headset and two controllers | next | P1 |
-| P5 | Taking the picture from SteamVR and encoding it | next | P1 |
-| P6 | The Linux client that joins P1 to P5, with setup and a phone simulator for tests | next | P2 to P5 |
-| P7 | Android: protocol and USB connection | paused | P6 |
+| P1 | OCL Protocol and its document, with test data that both sides use | done | |
+| P2 | USB link to the phone (Android Open Accessory) | done | P1 |
+| P3 | Joy-Con input: 3DoF rotation, and other controls on the Joy-Con that move the hand to simulate 6DoF | done | P1 |
+| P4 | SteamVR driver: headset and two controllers | done | P1 |
+| P5 | Taking the picture from SteamVR and encoding it | done | P1 |
+| P6 | The Linux client that joins P1 to P5, with setup and a phone simulator for tests | done | P2 to P5 |
+| P7 | Android: protocol and USB connection | working | P6 |
 | P8 | Android: decode and show the video, send head rotation and controllers | paused | P7 |
-| P9 | Android: PC VR page, pairing, reconnecting and messages | paused | P8 |
+| P9 | Android: PC VR page, reconnecting and messages | paused | P8 |
 | P10 | Review of all PC VR parts, and a try with a real phone, PC and SteamVR | next | P9 |
 | P11 | Windows client | next | P10 |
+
+P1 to P6 have not been tried with SteamVR, a phone or Joy-Cons.
 
 Simulated 6DoF moves the hands with buttons and sticks. It does not measure where they are, and the head stays 3DoF.
 
@@ -210,6 +212,7 @@ None of the steps count as confirmed until they were tried on a phone. Android 6
 - [ ] Several browser tabs, and they return after a restart
 - [ ] Quick: brightness, music buttons and the timer
 - [ ] Changing a window's size, and saving and opening a layout
+- [ ] Photos and videos: flat, 3D, 180 and 360
 - [ ] 30 minutes of use without overheating
 
 ## After this

@@ -90,7 +90,7 @@ class Placement {
 
     fun rotate(toLandscape: Boolean) { finishGlide(); landscape = toLandscape; y = clampY(y) }
 
-    fun resize(to: WindowSize) { finishGlide(); size = to; y = clampY(y) }
+    fun resize(to: WindowSize) { finishGlide(); size = to; if (moved) y = clampY(y) else reset() }
 
     /** Position on the window's screen as fractions from the top left, or null. */
     fun hit(atYaw: Float, atY: Float) = hit(shape, y, atYaw, atY)

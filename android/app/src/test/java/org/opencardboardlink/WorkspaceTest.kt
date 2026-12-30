@@ -170,4 +170,11 @@ class WorkspaceTest {
         arrange(row + added, added)
         for (other in row) assertTrue(kotlin.math.abs(wrap(added.yaw - other.yaw)) > (added.arc + other.arc) / 2)
     }
+
+    @Test fun `a window that was not dragged returns to its height after changing its size`() {
+        val at = Placement()
+        val y = at.y
+        for (size in listOf(WindowSize.LARGE, WindowSize.SMALL, WindowSize.NORMAL)) at.resize(size)
+        assertEquals(y, at.y, 0.001f)
+    }
 }
