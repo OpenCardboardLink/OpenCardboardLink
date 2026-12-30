@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 
 #include "decisions.h"
@@ -26,6 +27,8 @@ public:
     virtual void video_request(const protocol::VideoRequest& request) = 0;
     /** The times are on this PC's clock, unchecked, 0 if unknown. */
     virtual void video_stats(const protocol::VideoStats& stats) = 0;
+    /** The phone wants to come back over Wi-Fi. */
+    virtual void wifi_request() = 0;
     /** Comes once after phone_ready(), before the sender stops working. */
     virtual void phone_gone() = 0;
 };
@@ -43,6 +46,7 @@ enum class SessionEnd {
     Refused,
     ProtocolError,
     PhoneLeft,       // DISCONNECT from the phone
+    Replaced,        // another phone, or the same one, connected over Wi-Fi
 };
 
 /**
@@ -64,8 +68,8 @@ class Session {
 public:
     Session(Transport& transport, SessionHandler& handler, SessionTiming timing = {});
 
-    /** Returns when the connection is over, soon after `stop` becomes true. The transport is closed then. */
-    SessionEnd run(const std::atomic<bool>& stop);
+    /** Returns when the connection is over, soon after `stop` or `replaced` becomes true. The transport is closed then. */
+    SessionEnd run(const std::atomic<bool>& stop, const std::function<bool()>& replaced = {});
 
     protocol::DisconnectReason phone_reason() const { return phone_reason_; }
 
@@ -73,7 +77,7 @@ private:
     /** Something if the session ends here. */
     std::optional<SessionEnd> handle(const protocol::StreamReader::Item& item, uint64_t now);
     std::optional<SessionEnd> handle_connected(const protocol::Message& message, uint64_t now);
-    std::optional<SessionEnd> loop(const std::atomic<bool>& stop);
+    std::optional<SessionEnd> loop(const std::atomic<bool>& stop, const std::function<bool()>& replaced);
 
     Transport& transport_;
     SessionHandler& handler_;

@@ -50,6 +50,10 @@ TEST(rate_is_what_panel_and_decoder_both_do) {
     CHECK(plan_video(p).refresh_mhz == 72000 && plan_video(p).fps == 72);
     p.refresh_mhz = 59940;
     CHECK(plan_video(p).refresh_mhz == 59940 && plan_video(p).fps == 60);
+    p.max_video_fps = 30;  // half the rate, as over Wi-Fi: the headset stays at the phone's
+    CHECK(plan_video(p).refresh_mhz == 59940 && plan_video(p).fps == 30);
+    p.refresh_mhz = 90000;
+    CHECK(plan_video(p).refresh_mhz == 60000 && plan_video(p).fps == 30);
 }
 
 TEST(default_bitrate) {

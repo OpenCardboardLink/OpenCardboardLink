@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <utility>
 
 namespace ocl::server {
@@ -21,6 +22,10 @@ VideoPlan plan_video(const protocol::DeviceInfo& phone) {
     plan.eye_height = static_cast<uint16_t>(std::max(height / 2 * 2, 16u));
     plan.refresh_mhz = std::min(phone.refresh_mhz, phone.max_video_fps * 1000u);
     plan.fps = static_cast<uint16_t>((plan.refresh_mhz + 500) / 1000);
+    // No headset runs at 30 Hz, and games would move in steps. Then only every second picture is encoded.
+    while (plan.refresh_mhz < 50000) plan.refresh_mhz *= 2;
+    const int64_t off = int64_t{plan.refresh_mhz} - phone.refresh_mhz;
+    if (std::abs(off) < 1000) plan.refresh_mhz = phone.refresh_mhz;  // 59.94 instead of 60
     return plan;
 }
 

@@ -35,6 +35,26 @@ private:
     std::deque<std::shared_ptr<Pipe>> waiting_;
 };
 
+struct FakeWifi : WirelessHost {
+    std::mutex mutex;
+    std::shared_ptr<Pipe> arrived;
+    std::string paired;
+    bool waiting() const override { return const_cast<FakeWifi*>(this)->peek(); }
+    bool peek() {
+        const std::lock_guard lock(mutex);
+        return arrived != nullptr;
+    }
+    std::unique_ptr<Transport> take() override {
+        const std::lock_guard lock(mutex);
+        return arrived ? std::exchange(arrived, nullptr)->pc_end() : nullptr;
+    }
+    WifiOffer pair(const std::string& phone) override {
+        const std::lock_guard lock(mutex);
+        paired = phone;
+        return {.port = 5, .key = {7}, .text = "PC"};
+    }
+};
+
 struct FakeJoyCons : JoyCons {
     std::atomic<bool> left_connected{false};
     std::atomic<int> rumbles{0}, recenters{0}, heads{0};
@@ -52,7 +72,7 @@ struct FakeJoyCons : JoyCons {
 };
 
 struct World {
-    World(bool test_pattern = false) {
+    explicit World(bool test_pattern = false, bool with_wifi = true) {
         static int count = 0;
         name = "ocl-server-test." + std::to_string(getpid()) + "." + std::to_string(count++);
         auto connector = std::make_unique<Port>();
@@ -62,6 +82,11 @@ struct World {
         Server::Parts parts;
         parts.connector = std::move(connector);
         parts.joycons = std::move(fake_joycons);
+        if (with_wifi) {
+            auto fake_wifi = std::make_unique<FakeWifi>();
+            wifi = fake_wifi.get();
+            parts.wifi = std::move(fake_wifi);
+        }
         parts.make_encoder = fake_factory(encoders);
         std::string error;
         if (!test_pattern) parts.listener = ipc::Listener::open(error, name);
@@ -76,8 +101,18 @@ struct World {
     }
 
     /** Plugs in a phone and does the handshake. */
-    std::shared_ptr<Pipe> phone(bool streaming = true) {
-        auto pipe = port->plug_in();
+    std::shared_ptr<Pipe> phone(bool streaming = true) { return greet(port->plug_in(), streaming); }
+
+    std::shared_ptr<Pipe> phone_over_wifi() {
+        auto pipe = std::make_shared<Pipe>();
+        {
+            const std::lock_guard lock(wifi->mutex);
+            wifi->arrived = pipe;
+        }
+        return greet(pipe, true);
+    }
+
+    std::shared_ptr<Pipe> greet(std::shared_ptr<Pipe> pipe, bool streaming) {
         const auto hello = pipe->expect<Hello>();
         CHECK(hello.has_value());
         if (!hello) return pipe;
@@ -95,6 +130,7 @@ struct World {
     std::string name;
     std::shared_ptr<EncoderLog> encoders = std::make_shared<EncoderLog>();
     Port* port = nullptr;
+    FakeWifi* wifi = nullptr;
     FakeJoyCons* joycons = nullptr;
     std::atomic<bool> stop{false};
     std::unique_ptr<Server> server;
@@ -176,6 +212,33 @@ TEST(phone_comes_back) {
         CHECK(d.expect<ipc::FrameDone>());
         phone->close();
     }
+}
+
+TEST(phone_is_paired_by_cable_and_comes_back_over_wifi) {
+    World w;
+    const auto cable = w.phone();
+    cable->send(WifiRequest{});
+    const auto offer = cable->expect<WifiOffer>();
+    CHECK(offer && offer->state == WifiState::Paired && offer->key == WifiKey{7});
+    CHECK(w.wifi->paired == "Test phone");
+
+    const auto radio = w.phone_over_wifi();  // the phone at the cable has to go
+    const auto bye = cable->expect<Disconnect>();
+    CHECK(bye && bye->reason == DisconnectReason::Replaced);
+    radio->send(WifiRequest{});  // never answered over the air
+    CHECK(!radio->expect<WifiOffer>(200ms));
+
+    const auto again = w.phone_over_wifi();
+    const auto second_bye = radio->expect<Disconnect>();
+    CHECK(second_bye && second_bye->reason == DisconnectReason::Replaced);
+}
+
+TEST(says_so_if_wifi_is_off) {
+    World w(false, false);
+    const auto phone = w.phone();
+    phone->send(WifiRequest{});
+    const auto offer = phone->expect<WifiOffer>();
+    CHECK(offer && offer->state == WifiState::TurnedOff && !offer->text.empty() && offer->key == WifiKey{});
 }
 
 TEST(pictures_are_released_without_a_phone) {

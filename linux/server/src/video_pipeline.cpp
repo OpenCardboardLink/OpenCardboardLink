@@ -35,6 +35,13 @@ void VideoPipeline::submit(Picture picture) {
     if (!target_ || !streaming_) return;
     wrong_size_ = !size_fits(picture);
     if (wrong_size_) return;
+    if (target_->every > 1) {
+        // By time instead of counting, so that a picture SteamVR leaves out does not add to the gap.
+        const uint64_t interval = 1'000'000'000 / std::max(target_->fps, 1u);
+        const uint64_t since = picture.render_time_ns - taken_at_;
+        if (since < interval - interval / (2 * target_->every)) return;
+        taken_at_ = picture.render_time_ns;
+    }
     if (next_) {
         ++measured_.skipped;
         if (gate_.unsent() && !encoding_) bitrate_.frame_skipped();

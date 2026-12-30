@@ -19,23 +19,26 @@ uint64_t ns(std::chrono::milliseconds t) { return static_cast<uint64_t>(t.count(
 Session::Session(Transport& transport, SessionHandler& handler, SessionTiming timing)
     : transport_(transport), handler_(handler), timing_(timing), id_(std::random_device{}()) {}
 
-SessionEnd Session::run(const std::atomic<bool>& stop) {
+SessionEnd Session::run(const std::atomic<bool>& stop, const std::function<bool()>& replaced) {
     sender_ = std::make_shared<Sender>(transport_, timing_.write);
-    const SessionEnd end = loop(stop).value_or(SessionEnd::Stopped);
+    const SessionEnd end = loop(stop, replaced).value_or(SessionEnd::Stopped);
     if (ready_) handler_.phone_gone();
     // Without a handshake the phone would not know what the DISCONNECT is about, and may not even read it.
     const bool say_goodbye =
-        greeted_ && (end == SessionEnd::Stopped || end == SessionEnd::ProtocolError || end == SessionEnd::Silent);
-    sender_->finish(end == SessionEnd::ProtocolError ? DisconnectReason::ProtocolError : DisconnectReason::Closing,
+        greeted_ && (end == SessionEnd::Stopped || end == SessionEnd::Replaced || end == SessionEnd::ProtocolError || end == SessionEnd::Silent);
+    sender_->finish(end == SessionEnd::ProtocolError ? DisconnectReason::ProtocolError
+                    : end == SessionEnd::Replaced    ? DisconnectReason::Replaced
+                                                     : DisconnectReason::Closing,
                     say_goodbye ? timing_.flush : std::chrono::milliseconds(0));
     return end;
 }
 
-std::optional<SessionEnd> Session::loop(const std::atomic<bool>& stop) {
+std::optional<SessionEnd> Session::loop(const std::atomic<bool>& stop, const std::function<bool()>& replaced) {
     std::vector<uint8_t> buffer(16384);
     uint64_t next_hello = 0, next_ping = 0, heard_at = 0;
     int pings = 0;
     while (!stop) {
+        if (replaced && replaced()) return SessionEnd::Replaced;
         const uint64_t now = now_ns();
         if (const auto failure = sender_->failure()) {
             if (*failure == Transport::Status::Closed) return SessionEnd::Closed;
@@ -129,6 +132,8 @@ std::optional<SessionEnd> Session::handle_connected(const Message& message, uint
         handler_.config_update(*update);
     } else if (const auto* request = std::get_if<VideoRequest>(&message)) {
         handler_.video_request(*request);
+    } else if (std::holds_alternative<WifiRequest>(message)) {
+        handler_.wifi_request();
     } else if (const auto* stats = std::get_if<VideoStats>(&message)) {
         VideoStats s = *stats;
         for (uint64_t* t : {&s.received_ns, &s.decoded_ns, &s.displayed_ns}) {

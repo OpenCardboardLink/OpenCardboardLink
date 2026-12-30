@@ -71,6 +71,26 @@ TEST(stream_starts_with_config_and_keyframe) {
     CHECK(second && !second->keyframe && second->frame == first->frame + 1);
 }
 
+TEST(half_the_pictures_for_half_the_rate) {
+    Bench b;
+    b.pipeline.set_phone({b.sender, 2560, 1440, 30, protocol::kCodecH264, 2});
+    std::vector<uint8_t> pixels(640 * 480 * 4);
+    uint64_t time = 1'000'000'000;
+    const auto submit = [&](uint64_t later_us) {
+        time += later_us * 1000;
+        b.pipeline.submit({pixels, 640, 480, 640 * 4, time, {}, nullptr});
+        const auto frame = b.pipe->expect<VideoFrame>(50ms);
+        if (frame) b.pipeline.phone_stats({.stream = frame->stream, .frame = frame->frame});
+        return frame.has_value();
+    };
+    CHECK(submit(0));
+    for (int i = 0; i < 4; ++i) {
+        CHECK(!submit(16'667 + i * 1000));  // SteamVR is not on time to the microsecond
+        CHECK(submit(16'667 - i * 1000));
+    }
+    CHECK(submit(33'333));  // it left one out itself
+}
+
 TEST(picture_is_released_after_encoding_not_after_sending) {
     Bench b;
     b.pipe->set_capacity(0);

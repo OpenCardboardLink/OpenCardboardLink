@@ -36,7 +36,8 @@ std::vector<Message> one_of_each() {
     VideoConfig video{1, Codec::H264, 2560, 1440, 60, 40000, {0, 0, 0, 1, 0x67}};
     VideoFrame frame{1, 2, 100, 0, true, 9, {}, data};
     return {Hello{1, 1, 5, "PC"}, HelloAck{}, info, HmdConfig{1280, 1440, 60000, 0.063f, {}}, ConfigUpdate{},
-            ModeChange{}, AppStatus{AppState::Waiting, "Start SteamVR"}, Disconnect{}, head, ControllerPose{},
+            ModeChange{}, AppStatus{AppState::Waiting, "Start SteamVR"}, Disconnect{}, WifiRequest{},
+            WifiOffer{WifiState::Paired, 47810, {1}, {2}, {{192, 168, 1, 2}}, "PC"}, WifiLogin{}, head, ControllerPose{},
             ControllerHaptic{}, video, frame, VideoRequest{}, VideoStats{}, Ping{}, Pong{}, Padding{}};
 }
 
@@ -72,7 +73,7 @@ TEST(values_survive) {
 }
 
 TEST(payload_sizes_match_the_document) {
-    const size_t expected[] = {11, 8, 62, 44, 8, 1, 15, 1, 52, 60, 12, 23, 144, 8, 36, 8, 24, 0};
+    const size_t expected[] = {11, 8, 62, 44, 8, 1, 15, 1, 0, 75, 32, 52, 60, 12, 23, 144, 8, 36, 8, 24, 0};
     const auto messages = one_of_each();
     CHECK(messages.size() == std::size(expected));
     for (size_t i = 0; i < messages.size(); ++i) {
@@ -155,7 +156,7 @@ TEST(shared_test_data) {
         if (!right) ocl::test::fail(OCL_VECTORS, 0, name);
         ++seen;
     }
-    CHECK(seen == 26);
+    CHECK(seen == 32);
 }
 
 TEST(messages_split_anywhere_come_out_whole) {

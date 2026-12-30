@@ -16,7 +16,7 @@ inline constexpr uint64_t kMs = 1'000'000;
 struct VideoPlan {
     uint16_t eye_width = 0, eye_height = 0;
     uint32_t refresh_mhz = 60000;
-    uint16_t fps = 60;
+    uint16_t fps = 60;  // of the video. The headset's refresh rate is this or a multiple
 };
 
 /** The largest picture with the panel's shape that the panel, its decoder and the protocol allow. */

@@ -10,6 +10,7 @@
 #include "driver_link.h"
 #include "ocl/joycon.h"
 #include "ocl/transport.h"
+#include "ocl/wifi.h"
 #include "session.h"
 #include "test_pattern.h"
 #include "tracker.h"
@@ -23,6 +24,7 @@ class Server final : private SessionHandler {
 public:
     struct Parts {
         std::unique_ptr<Connector> connector;
+        std::unique_ptr<WirelessHost> wifi;       // may be null
         std::unique_ptr<JoyCons> joycons;         // may be null
         EncoderFactory make_encoder;
         std::unique_ptr<ipc::Listener> listener;  // null: send the test pattern
@@ -48,6 +50,7 @@ private:
     void config_update(const protocol::ConfigUpdate& update) override;
     void video_request(const protocol::VideoRequest& request) override;
     void video_stats(const protocol::VideoStats& stats) override;
+    void wifi_request() override;
     void phone_gone() override;
 
     void phone_loop(const std::atomic<bool>& stop);
@@ -58,6 +61,7 @@ private:
     void print_measurements();
 
     const std::unique_ptr<Connector> connector_;
+    const std::unique_ptr<WirelessHost> wifi_;
     const std::unique_ptr<JoyCons> joycons_;
     const bool verbose_;
     const SessionTiming timing_;
@@ -68,7 +72,9 @@ private:
     protocol::HmdConfig hmd_;
     std::shared_ptr<Sender> sender_;  // null without a phone
 
-    std::string told_video_;  // only used by the phone's thread
+    // Only used by the phone's thread.
+    std::string told_video_;
+    bool wireless_ = false;  // this session
 
     // Only used by the thread in run().
     std::string shown_phone_, shown_driver_, shown_video_, shown_joycons_;

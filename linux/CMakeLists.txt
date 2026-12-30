@@ -11,6 +11,7 @@ endif()
 
 find_package(PkgConfig REQUIRED)
 find_package(Threads REQUIRED)
+find_package(OpenSSL 3.0 REQUIRED COMPONENTS SSL)
 include(CTest)
 
 # Every module calls these, so warnings and tests are set up the same way.

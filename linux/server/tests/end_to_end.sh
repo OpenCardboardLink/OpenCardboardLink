@@ -4,12 +4,15 @@
 client=$1
 simulator=$2
 shift 2
-config=$(mktemp) || exit 1
+home=$(mktemp -d) || exit 1
+config=$home/client.conf
+export XDG_CONFIG_HOME="$home"  # pairing must not touch the user's own files
 client_pid=
-trap '[ -n "$client_pid" ] && kill "$client_pid" 2>/dev/null; rm -f "$config"' EXIT
+trap '[ -n "$client_pid" ] && kill "$client_pid" 2>/dev/null; rm -rf "$home"' EXIT
 
 port=$((20000 + $$ % 20000))
 for attempt in 1 2 3 4 5; do
+    echo "wifi_port = $((port + 7))" >"$config"
     "$client" run --test-pattern --port "$port" --encoder software --no-joycons --verbose --config "$config" &
     client_pid=$!
     "$simulator" --port "$port" "$@"

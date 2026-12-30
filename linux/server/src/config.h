@@ -18,6 +18,8 @@ struct Config {
     VideoBackend encoder = VideoBackend::Auto;
     std::string vaapi_device;
     float eye_height_m = 1.65f;
+    bool wifi = true;  // let paired phones in
+    uint16_t wifi_port = 47810;
     bool joycons = true;
     JoyConSettings joycon;
 };
@@ -34,8 +36,11 @@ std::vector<std::string> load_config(const std::string& path, bool missing_is_fi
 /** $XDG_CONFIG_HOME, or ~/.config. Empty if neither is known. */
 std::string config_home();
 
+/** Where the certificate and the paired phones are kept. Empty if no home directory is known. */
+std::string wifi_directory();
+
 struct Options {
-    enum class Command { Run, InstallDriver, UninstallDriver, Check, Help, Version };
+    enum class Command { Run, InstallDriver, UninstallDriver, ForgetPhones, Check, Help, Version };
     Command command = Command::Run;
     std::string driver_directory;  // empty: look for it
     Config config;

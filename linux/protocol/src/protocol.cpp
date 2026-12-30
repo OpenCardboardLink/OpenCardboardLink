@@ -1,5 +1,6 @@
 #include "ocl/protocol.h"
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -90,6 +91,11 @@ public:
         at_ += size;
         return part;
     }
+    template <size_t N>
+    void copy(std::array<uint8_t, N>& out) {
+        const auto b = bytes(N);
+        std::copy(b.begin(), b.end(), out.begin());
+    }
     std::string text() {
         const size_t size = u8();
         check(size <= kMaxText);
@@ -154,6 +160,19 @@ struct Encoder {
     Type operator()(const Disconnect& m) {
         w.u8(static_cast<uint8_t>(m.reason));
         return Type::Disconnect;
+    }
+    Type operator()(const WifiRequest&) { return Type::WifiRequest; }
+    Type operator()(const WifiOffer& m) {
+        const size_t count = std::min(m.addresses.size(), kMaxAddresses);
+        w.u8(static_cast<uint8_t>(m.state)), w.u8(static_cast<uint8_t>(count)), w.u16(m.port);
+        w.bytes(m.certificate), w.bytes(m.key);
+        for (size_t i = 0; i < count; ++i) w.bytes(m.addresses[i]);
+        w.text(m.text);
+        return Type::WifiOffer;
+    }
+    Type operator()(const WifiLogin& m) {
+        w.bytes(m.key);
+        return Type::WifiLogin;
     }
     Type operator()(const HeadPose& m) {
         w.u64(m.sample_time_ns), w.quat(m.orientation), w.vec(m.angular_velocity), w.vec(m.position);
@@ -326,7 +345,29 @@ std::optional<Message> decode(const Header& header, std::span<const uint8_t> pay
         }
         case Type::Disconnect: {
             const uint8_t reason = r.u8();  // a reason from a later version still disconnects
-            result = Disconnect{reason <= 3 ? static_cast<DisconnectReason>(reason) : DisconnectReason::Closing};
+            result = Disconnect{reason <= 4 ? static_cast<DisconnectReason>(reason) : DisconnectReason::Closing};
+            break;
+        }
+        case Type::WifiRequest:
+            result = WifiRequest{};
+            break;
+        case Type::WifiOffer: {
+            WifiOffer m;
+            m.state = r.one_of(r.u8(), {WifiState::Paired, WifiState::TurnedOff, WifiState::NoNetwork});
+            const size_t count = r.u8();
+            r.check(count <= kMaxAddresses);
+            m.port = r.u16(), r.copy(m.certificate), r.copy(m.key);
+            m.addresses.resize(r.ok() ? count : 0);
+            for (auto& address : m.addresses) r.copy(address);
+            m.text = r.text();
+            r.check(m.state != WifiState::Paired || m.port != 0);
+            result = m;
+            break;
+        }
+        case Type::WifiLogin: {
+            WifiLogin m;
+            r.copy(m.key);
+            result = m;
             break;
         }
         case Type::HeadPose: {

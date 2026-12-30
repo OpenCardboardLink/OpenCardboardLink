@@ -69,6 +69,13 @@ std::string set_option(Config& config, std::string_view key, std::string_view va
         config.vaapi_device = value;
     } else if (key == "eye_height_m") {
         return set_number(config.eye_height_m, value, 0, 3);
+    } else if (key == "wifi") {
+        return set_switch(config.wifi, value);
+    } else if (key == "wifi_port") {
+        float port = 0;
+        if (!set_number(port, value, 1024, 65535).empty() || port != std::floor(port))
+            return "must be a whole number from 1024 to 65535";
+        config.wifi_port = static_cast<uint16_t>(port);
     } else if (key == "joycons") {
         return set_switch(config.joycons, value);
     } else if (key == "joycon_hand_speed") {
@@ -131,6 +138,11 @@ std::string config_home() {
     return {};
 }
 
+std::string wifi_directory() {
+    const std::string home = config_home();
+    return home.empty() ? home : home + "/opencardboardlink/wifi";
+}
+
 std::vector<std::string> parse_command_line(const std::vector<std::string>& arguments, Options& options) {
     using Command = Options::Command;
     std::vector<std::string> errors;
@@ -143,6 +155,7 @@ std::vector<std::string> parse_command_line(const std::vector<std::string>& argu
         if (name == "run") options.command = Command::Run;
         else if (name == "install-driver") options.command = Command::InstallDriver;
         else if (name == "uninstall-driver") options.command = Command::UninstallDriver;
+        else if (name == "forget-phones") options.command = Command::ForgetPhones;
         else if (name == "status-check") options.command = Command::Check;
         else if (name == "help") options.command = Command::Help;
         else return {"unknown command: " + name};
@@ -171,6 +184,10 @@ std::vector<std::string> parse_command_line(const std::vector<std::string>& argu
         }
         if (name == "--verbose") {
             options.verbose = true;
+            continue;
+        }
+        if (name == "--no-wifi") {
+            settings.emplace_back("wifi", "no");
             continue;
         }
         if (name == "--no-joycons") {
@@ -231,6 +248,7 @@ const char* usage() {
   opencardboardlink [run] [options]      connect the phone and SteamVR
   opencardboardlink install-driver [DIR]     add the driver to SteamVR
   opencardboardlink uninstall-driver [DIR]   remove it
+  opencardboardlink forget-phones            no longer let phones in over Wi-Fi
   opencardboardlink status-check             say what is missing on this PC
 
 Options for run:
@@ -240,6 +258,7 @@ Options for run:
   --bitrate MBIT     highest video bitrate in Mbit/s, or auto
   --codec NAME       auto, h264 or h265
   --encoder NAME     auto, nvenc, vaapi or software
+  --no-wifi          only use the cable
   --no-joycons       leave the Joy-Cons alone
   --config PATH      instead of ~/.config/opencardboardlink/client.conf
   --verbose          print measurements every 5 seconds

@@ -13,6 +13,7 @@
 #include "config.h"
 #include "ocl/ipc.h"
 #include "ocl/log.h"
+#include "ocl/wifi.h"
 #include "server.h"
 #include "steamvr.h"
 
@@ -137,6 +138,12 @@ int status_check(const Config& config) {
     std::unique_ptr<ipc::Listener> listener = ipc::Listener::open(error);
     note("Client", listener ? "not running" : error);
 
+    const size_t paired = paired_phones(wifi_directory());
+    note("Wi-Fi", !config.wifi  ? "turned off"
+                  : paired == 0 ? "no phone is paired. Connect it by cable once, and choose it in the app"
+                                : std::to_string(paired) + " paired, port " + std::to_string(config.wifi_port) +
+                                      " (TCP and UDP) must be open in this PC's firewall");
+
     if (config.joycons) {
         const bool joycon_rules = rules_installed("71-opencardboardlink-joycon.rules");
         if (!joycon_rules) note("Joy-Cons", "71-opencardboardlink-joycon.rules is not installed, see linux/README.md");
@@ -189,6 +196,9 @@ int run(const Options& options) {
         log("Cannot use USB on this PC");
         return 1;
     }
+    if (options.config.wifi && !wifi_directory().empty())
+        parts.wifi = make_wifi_host({.directory = wifi_directory(), .port = options.config.wifi_port,
+                                     .loopback = options.port != 0});
     if (options.config.joycons) parts.joycons = make_joycons(options.config.joycon);
     parts.make_encoder = make_video_encoder;
     {
@@ -215,6 +225,13 @@ int main(int argc, char** argv) {
         case Options::Command::Run: return run(options);
         case Options::Command::InstallDriver: return change_driver(options, true);
         case Options::Command::UninstallDriver: return change_driver(options, false);
+        case Options::Command::ForgetPhones:
+            if (!forget_phones(wifi_directory())) {
+                log("Cannot delete the list of phones in %s", wifi_directory().c_str());
+                return 1;
+            }
+            log("No phone may connect over Wi-Fi any more, until it is paired again");
+            return 0;
         case Options::Command::Check: return status_check(options.config);
         case Options::Command::Version: std::printf("opencardboardlink %s\n", OCL_VERSION); return 0;
         case Options::Command::Help: break;

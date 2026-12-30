@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: >
-          sudo apt-get update && sudo apt-get install -y cmake ninja-build pkg-config libusb-1.0-0-dev
+          sudo apt-get update && sudo apt-get install -y cmake ninja-build pkg-config libusb-1.0-0-dev libssl-dev
           libavcodec-dev libavutil-dev libvulkan-dev glslang-tools mesa-vulkan-drivers
       - run: cmake -S linux -B build -G Ninja -DCMAKE_CXX_FLAGS=-Werror
       - run: cmake --build build
