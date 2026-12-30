@@ -42,8 +42,9 @@ struct VideoMeasurements {
     uint32_t frames = 0, skipped = 0, keyframes = 0, dropped = 0;  // dropped: by the phone
     uint64_t bytes = 0;
     uint64_t send_ns = 0, encode_ns = 0;        // sums over the frames
-    uint64_t arrival_ns = 0, display_ns = 0;    // sums, from rendering until the phone received / showed the frame
-    uint32_t arrivals = 0, displays = 0;
+    uint64_t arrival_ns = 0, decoded_ns = 0, display_ns = 0;  // sums, from rendering until the phone had done that
+    uint32_t arrivals = 0, decodes = 0, displays = 0;
+    uint32_t at_once = 0;  // frames that may be on their way to the phone's screen, see FrameGate
 };
 
 /**

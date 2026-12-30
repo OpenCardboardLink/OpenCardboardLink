@@ -68,6 +68,8 @@ private:
     protocol::HmdConfig hmd_;
     std::shared_ptr<Sender> sender_;  // null without a phone
 
+    std::string told_video_;  // only used by the phone's thread
+
     // Only used by the thread in run().
     std::string shown_phone_, shown_driver_, shown_video_, shown_joycons_;
     std::shared_ptr<Sender> told_sender_;

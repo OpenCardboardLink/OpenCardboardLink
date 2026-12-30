@@ -123,6 +123,48 @@ TEST(gate_gives_up_on_answers_and_wants_a_keyframe) {
     CHECK(g.take_keyframe() && !g.take_keyframe());
 }
 
+namespace {
+
+/** A phone that shows a picture only after `held` more went in, at 60 Hz. Returns how many it shows in `seconds`. */
+int play(FrameGate& g, uint64_t& t, uint32_t& frame, uint32_t held, int seconds, int slowness = 1) {
+    static uint32_t answered = 0;
+    if (frame == 0) answered = 0;
+    int shown = 0;
+    for (int i = 0; i < seconds * 60; ++i, t += 16'666'667) {
+        if (i % slowness == 0 && frame - answered > held) g.answered(++answered), ++shown;
+        if (g.open(t)) g.encoding(), g.sent(++frame, t, t);
+        else g.frame_skipped();
+    }
+    return shown;
+}
+
+}  // namespace
+
+TEST(gate_finds_out_how_many_frames_a_decoder_holds_back) {
+    for (uint32_t held = 0; held <= 6; ++held) {
+        FrameGate g;
+        uint64_t t = 1;
+        uint32_t frame = 0;
+        play(g, t, frame, held, 6);
+        CHECK(play(g, t, frame, held, 5) >= 297);
+        CHECK(g.limit() <= std::max<size_t>(held + 2, 3));
+        g.reset();
+        CHECK(g.limit() >= std::min<size_t>(held + 1, 8));  // the same phone does not start again from three
+    }
+}
+
+TEST(gate_does_not_fill_the_queue_of_a_slow_phone) {
+    FrameGate g;
+    uint64_t t = 1;
+    uint32_t frame = 0;
+    int high = 0;
+    for (int i = 0; i < 60; ++i) {
+        CHECK(play(g, t, frame, 0, 1, 3) >= 19);
+        high += g.limit() > 3;
+    }
+    CHECK(high <= 20 && g.limit() <= 4);
+}
+
 TEST(gate_numbers_may_wrap) {
     FrameGate g;
     g.encoding(), g.sent(UINT32_MAX, 1, 0), g.encoding(), g.sent(0, 2, 0);
@@ -177,12 +219,11 @@ TEST(skipped_and_dropped_frames_lower_it_too) {
 
     BitrateController d(40000);
     t = 1;
-    d.phone_dropped(50);  // from before
     d.started(t, 40000);
     second(d, t, 3), second(d, t, 3);
-    d.phone_dropped(50);
+    d.phone_dropped();
     CHECK(!second(d, t, 3));
-    d.phone_dropped(60);
+    for (int i = 0; i < 10; ++i) d.phone_dropped();
     CHECK(second(d, t, 3) && d.wanted() == 30000);
 }
 

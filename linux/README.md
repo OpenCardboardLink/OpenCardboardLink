@@ -2,8 +2,8 @@
 
 Runs on the PC. It shows SteamVR the phone as a VR headset, sends the picture to the phone over USB and reads Joy-Cons.
 
-**State:** built, with automatic tests against simulated devices. It has **not** been tried with SteamVR, a real GPU, a phone on USB or real Joy-Cons.
-The Android app can connect to it, tested only over TCP on one computer.
+**State:** built, with automatic tests against simulated devices. First try on real hardware (Fedora, Galaxy Note 4 over USB, December 2026): it works, but
+the picture was slow and coarse. Changes since then have not been tried on hardware.
 
 - [What it does](#what-it-does)
 - [Build](#build)
@@ -33,6 +33,24 @@ sudo apt install build-essential cmake ninja-build pkg-config libusb-1.0-0-dev \
 cmake -S linux -B build -G Ninja
 cmake --build build
 ```
+
+Fedora:
+
+```bash
+sudo dnf install gcc-c++ libstdc++-static cmake ninja-build pkgconf-pkg-config libusb1-devel \
+  ffmpeg-free-devel vulkan-loader-devel glslang
+```
+
+Then build in the same way. Fedora leaves H.264 out of its video drivers, so without
+[RPM Fusion](https://rpmfusion.org/Configuration) most PCs encode on the CPU, which is slow:
+
+```bash
+sudo dnf install --allowerasing ffmpeg ffmpeg-devel    # then build again
+sudo dnf install mesa-va-drivers-freeworld             # AMD only
+```
+
+Intel may need `intel-media-driver`, and NVIDIA the proprietary driver, both from RPM Fusion. `status-check` shows which encoder is used.
+The RPM Fusion steps have not been tried with this project.
 
 Other distributions need the same packages and FFmpeg 6.1 or newer. Build on the PC that runs it: the SteamVR driver does not load on systems older than the one it
 was built on. `ctest --test-dir build` runs the tests; `mesa-vulkan-drivers` lets them check pixels without a GPU.
@@ -113,12 +131,28 @@ build/server/opencardboardlink --port 5000 --test-pattern
 | The phone is not found | Set its USB mode to file transfer, or turn on USB debugging. Some cables only charge |
 | SteamVR shows no headset | Start this program and connect the phone first, then restart SteamVR. With another headset installed, see [`forcedDriver`](driver/README.md#register) |
 | Tracking works, but no picture | Look for "No picture" in `~/.local/share/Steam/logs/vrserver.txt` |
+| Slow or coarse picture | See [below](#slow-or-coarse-picture) |
+| SteamVR Home or the tutorial ends with "Unknown error" | Known on Linux without this driver too ([579](https://github.com/ValveSoftware/SteamVR-for-Linux/issues/579), [899](https://github.com/ValveSoftware/SteamVR-for-Linux/issues/899)). Turn SteamVR Home off in SteamVR's settings and start games directly |
 | Torn or old pieces in the picture (NVIDIA) | Raise [`unsyncedFrameDelayMs`](driver/README.md#settings) |
 | The view turns the wrong way or swims | Please report it with the phone model; this is untested |
 | A Joy-Con points beside the target | It drifts. Hold SL and SR for half a second while looking at the target |
 | Joy-Con buttons also do something on the desktop | Turn off Steam Input for them |
 
 Flatpak Steam keeps its files elsewhere, so `install-driver` does not find it.
+
+### Slow or coarse picture
+
+Start the client with `--verbose` and look at its lines:
+
+| Line | Meaning |
+| --- | --- |
+| `Phone: screen ..., the video will be ...` | If the video is smaller than the screen, the phone says that its decoder cannot do more |
+| `Video: libx264 ...` or `libopenh264 ...` | The CPU encodes. Install a driver that lets the GPU do it, see [Build](#build) |
+| `only 12 Mbit/s` | A bad cable or port. The picture cannot be good this way |
+| `encoded in` above 16 ms | The PC is too slow for 60 frames a second |
+| `sent in` above 10 ms | The cable is slow, so the bitrate goes down |
+| `decoded` much later than `received` | The phone's decoder is slow |
+| Few frames, but none of the above | SteamVR or the game renders slowly. Lower its settings |
 
 ## Parts
 

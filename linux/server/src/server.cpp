@@ -106,7 +106,10 @@ void Server::phone_loop(const std::atomic<bool>& stop) {
         switch (session.run(stop)) {
             case SessionEnd::Stopped: break;
             case SessionEnd::NotOpen: set_phone_status(kOpenApp); break;
-            case SessionEnd::Closed: set_phone_status("connection closed"); break;
+            case SessionEnd::Closed:
+                set_phone_status("connection closed");
+                wait = 100ms;  // a loose cable is back at once
+                break;
             case SessionEnd::Silent: set_phone_status("stopped answering, connecting again"); break;
             case SessionEnd::OtherVersion:
                 set_phone_status("its app is another version. Update the app and this program");
@@ -145,6 +148,13 @@ void Server::phone_ready(const protocol::DeviceInfo& phone, const std::shared_pt
         hmd_.fov = phone.fov;
         phone_status_ = "connected (" + (phone.model.empty() ? std::string("unknown model") : phone.model) + ")";
     }
+    char text[200];
+    std::snprintf(text, sizeof text,
+                  "screen %ux%u at %.1f Hz, decodes up to %ux%u at %u fps; the video will be %ux%u at %u fps",
+                  phone.panel_width, phone.panel_height, phone.refresh_mhz / 1000.0, phone.max_video_width,
+                  phone.max_video_height, phone.max_video_fps, plan.eye_width * 2, plan.eye_height, plan.fps);
+    if (told_video_ != text) log("Phone: %s", text);
+    told_video_ = text;
     pipeline_->set_phone({.sender = sender,
                           .max_width = std::min(phone.max_video_width, protocol::kMaxVideoWidth),
                           .max_height = std::min(phone.max_video_height, protocol::kMaxVideoHeight),
@@ -281,10 +291,10 @@ void Server::print_measurements() {
     };
     log("  %.1f fps, %.1f Mbit/s, %u keyframes, %u skipped, %u dropped by the phone; on average encoded in %.1f ms, "
         "sent in "
-        "%.1f ms, received %.1f ms and shown %.1f ms after rendering",
+        "%.1f ms; received %.1f, decoded %.1f and shown %.1f ms after rendering; up to %u at once",
         m.frames / seconds, static_cast<double>(m.bytes) * 8 / 1e6 / seconds, m.keyframes, m.skipped, m.dropped,
         average(m.encode_ns, m.frames), average(m.send_ns, m.frames), average(m.arrival_ns, m.arrivals),
-        average(m.display_ns, m.displays));
+        average(m.decoded_ns, m.decodes), average(m.display_ns, m.displays), m.at_once);
 }
 
 }  // namespace ocl::server
