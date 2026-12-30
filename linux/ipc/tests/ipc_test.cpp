@@ -3,10 +3,10 @@
 #ifdef _WIN32
 #include <windows.h>
 #endif
-#include <unistd.h>
 
 #include <thread>
 
+#include "ocl/clock.h"
 #include "ocl/test.h"
 
 using namespace ocl;
@@ -23,7 +23,7 @@ struct Pair {
 
 std::string test_name() {
     static int count = 0;
-    return "ocl-test." + std::to_string(getpid()) + "." + std::to_string(count++);
+    return "ocl-test." + std::to_string(now_ns()) + "." + std::to_string(count++);
 }
 
 Pair make_pair() {
