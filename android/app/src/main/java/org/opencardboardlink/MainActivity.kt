@@ -130,6 +130,7 @@ class MainActivity : Activity(), SensorEventListener {
     private val browserPointer = Pointer(BROWSER_WIDTH, BROWSER_HEIGHT)
     private var pointerShown = false
     private val beam = Beam() // the ray of a Joy-Con, which places both pointers
+    private val joyCons by lazy { JoyConRadio(applicationContext) { toast("${it.title} connected"); repaintDock() } }
     private val arms = Arms() // where the Joy-Cons are drawn
     private var aimed = false // it moved since the last frame
     private var beside = false // it points at something else than the web page
@@ -2062,6 +2063,7 @@ class MainActivity : Activity(), SensorEventListener {
             online = (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).activeNetworkInfo?.isConnected == true
         }
         checkPc()
+        joyCons.check()
         // Android's own volume buttons may have changed it.
         if (page == Page.QUICK && !volume.moving && audio.getStreamVolume(AudioManager.STREAM_MUSIC) != volumeNow) { readVolume(); drawSliders() }
         if (statusLine() != shownStatus || now() != minute) repaintDock()
@@ -3083,6 +3085,7 @@ class MainActivity : Activity(), SensorEventListener {
                             else if (line.startsWith("S ")) { toast(line.substring(2)); repaintDock() }
                             else if (line.startsWith("R ")) trigger(line.substring(2) != "0")
                             else if (line.startsWith("Z ")) turnedHand(line)
+                            else if (line.startsWith("H ")) joyCons.send(line)
                             else if (line.startsWith("G ")) grip(line.substring(2) != "0")
                             else if (line.startsWith("N ")) line.split(" ").let { adopt(it[1], it[2]) }
                             else if (line.startsWith("X ")) windows.firstOrNull { it.id == line.substring(2).toInt() }?.let { removeWindow(it) }
@@ -3197,6 +3200,7 @@ class MainActivity : Activity(), SensorEventListener {
         sliders.forEach { it.release() }
         music.stop()
         steering.stop()
+        joyCons.stop()
         if (active) unregisterReceiver(batteryChanges)
         active = false
         running = false

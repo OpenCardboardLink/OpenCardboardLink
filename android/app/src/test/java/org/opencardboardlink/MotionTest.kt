@@ -259,7 +259,8 @@ class MotionTest {
     }
 
     /** Plays a controller, with sensors that report [motion] steps for every value. */
-    private class Player(val link: JoyConLink, val flash: Map<Int, ByteArray> = emptyMap(), val refuses: Int = -1, val silent: Boolean = false) {
+    private class Player(val link: JoyConLink, val flash: Map<Int, ByteArray> = emptyMap(), val refuses: Int = -1, val silent: Boolean = false,
+                         val hears: (Boolean) -> Boolean = { true }) {
         val asked = ArrayList<Int>()
         val lines = ArrayList<String>()
         var mode = 0x3f
@@ -292,7 +293,7 @@ class MotionTest {
             assertEquals(1, command[0].toInt())
             val id = command[10].toInt()
             asked.add(id)
-            if (silent || id == refuses) return
+            if (silent || id == refuses || !hears(link.remote)) return
             val reply = ByteArray(49)
             reply[0] = 0x21
             center(reply)
@@ -313,7 +314,8 @@ class MotionTest {
         val player = Player(JoyConLink(JoyCon.LEFT, leftPad))
         player.motion = shortArrayOf(0, 0, 4096, 0, 0, 0)
         player.run(1000)
-        assertEquals(listOf(0x10, 0x10, 0x10, 0x10, 0x40, 0x03), player.asked)
+        assertEquals(listOf(0x10, 0x10, 0x10, 0x10, 0x30, 0x40, 0x03), player.asked)
+        assertTrue(player.link.ready)
         assertNull(player.link.failure)
         assertEquals(0f, aim(player.lines.last()).second, 0.01f)
         val before = aim(player.lines.last()).first
@@ -348,6 +350,56 @@ class MotionTest {
         assertNotNull(player.link.failure)
         assertTrue(player.link.end().isEmpty())
         assertNull(player.link.write(player.time + 10_000 * ms))
+    }
+
+    @Test fun triesBothWaysToReachTheController() {
+        val throughApp = Player(JoyConLink(JoyCon.LEFT, leftPad, remote = true), hears = { it })
+        throughApp.motion = shortArrayOf(0, 0, 4096, 0, 0, 0)
+        throughApp.run(1000)
+        assertTrue(throughApp.link.ready && throughApp.link.remote)
+        val raw = Player(JoyConLink(JoyCon.LEFT, leftPad, remote = true), hears = { !it })
+        raw.motion = shortArrayOf(0, 0, 4096, 0, 0, 0)
+        raw.run(7000)
+        assertTrue(raw.link.ready && !raw.link.remote)
+        val neither = Player(JoyConLink(JoyCon.LEFT, leftPad, remote = true), silent = true)
+        neither.run(8000)
+        assertEquals(11, neither.asked.size)
+        assertNotNull(neither.link.failure)
+    }
+
+    @Test fun lightsAreOptional() {
+        val player = Player(JoyConLink(JoyCon.RIGHT, leftPad), refuses = 0x30)
+        player.motion = shortArrayOf(0, 0, -4096, 0, 0, 0)
+        player.run(3000)
+        assertTrue(player.link.ready)
+    }
+
+    @Test fun commandsForTheApp() {
+        val bytes = JoyConLink.lights(JoyCon.RIGHT)
+        assertEquals(listOf(0x30, 2), bytes.drop(10).map { it.toInt() })
+        val line = JoyConCommand.line(JoyCon.RIGHT, bytes)
+        assertEquals("H RIGHT 010D0001404000014040" + "3002", line)
+        val (kind, back) = JoyConCommand.parse(line)!!
+        assertEquals(JoyCon.RIGHT, kind)
+        assertArrayEquals(bytes, back)
+        for (bad in listOf("H", "H LEFT", "H LEFT ", "H LEFT 1", "H LEFT 0G", "H LEFT -1", "H X 01", "H LEFT 01 02", "H LEFT " + "00".repeat(65)))
+            assertNull(bad, JoyConCommand.parse(bad))
+        assertFalse(JoyConLink.switchesOn(bytes))
+        assertFalse(JoyConLink.RESTORE.any { JoyConLink.switchesOn(it) })
+    }
+
+    @Test fun lightsAreSetAFewTimes() {
+        val lights = PlayerLights()
+        assertEquals(3, (1..100).count { lights.due() })
+    }
+
+    @Test fun joyConsHaveBluetoothNames() {
+        assertEquals(JoyCon.LEFT, JoyCon.named("Joy-Con (L)"))
+        assertEquals(JoyCon.RIGHT, JoyCon.named("Joy-Con (R)"))
+        assertNull(JoyCon.named(null))
+        assertNull(JoyCon.named("Headphones"))
+        val nameless = "add device 1: /dev/input/event7\n  bus: 0005\n  vendor 057e\n  product 2007\n  name: \"Bluetooth HID\"\n  KEY (0001): BTN_GAMEPAD\n"
+        assertEquals("Joy-Con_(R)", Pad.parse(nameless).single().name)
     }
 
     @Test fun worksWithoutFlashButNotWithoutSensors() {

@@ -366,11 +366,18 @@ down scroll instead. Click the stick to recenter, unless you bound that button. 
 use Minus or Plus. Put the controller down to hide the ray. It senses rotation only, so left and right drift slowly: recenter then. It needs the
 helper, and on most phones probably root. It is off while a VR app runs. Switch it off under **Settings > Controllers**.
 
+**Joy-Cons on Android 11 and older:** a Joy-Con blinks until it is told which player it is, which Android leaves out. The app
+does that itself, also without the helper: the first light stays on for a left one, the second for a right one. Android 10 and older also save
+Bluetooth power in a way that seems to lose presses. The helper therefore keeps a Joy-Con reporting all the time, also with motion
+switched off. None of this has been tried on a phone.
+
 ## Troubleshooting
 
 | Problem | Try |
 | --- | --- |
 | "No helper" above the app grid | Start the helper; on Android 6 or 7 check that root was granted |
+| Joy-Con keeps blinking in VR | Turn Bluetooth off and on and press a button on the Joy-Con. If it still blinks, Android refuses the app's commands |
+| Joy-Con has no ray | Wait for "is ready" above the bar, then swing it. If a message says that pointing is not possible, switch Joy-Con motion off and on to try again |
 | App screen stays blank | Close it with the X and open it again; read any message above the bottom bar |
 | "Old helper running" | Start the helper again, or restart the phone |
 | Taps or typing do nothing | Look for "Touch failed" or "Typing failed" above the bottom bar or keyboard |

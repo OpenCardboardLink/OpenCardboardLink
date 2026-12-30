@@ -1,5 +1,6 @@
 package org.opencardboardlink
 
+import java.util.Locale
 import kotlin.math.*
 
 /*
@@ -12,10 +13,21 @@ import kotlin.math.*
  * Controller axes are x to the end with L, R, ZL and ZR, y to the left and z out of the buttons.
  */
 
-enum class JoyCon(private val product: Int) {
-    LEFT(0x2006), RIGHT(0x2007), PRO(0x2009);
+enum class JoyCon(private val product: Int, val title: String) {
+    LEFT(0x2006, "Left Joy-Con"), RIGHT(0x2007, "Right Joy-Con"), PRO(0x2009, "Pro Controller");
 
     companion object {
+        /** The controller with these numbers of a maker and product, or null. */
+        fun of(vendor: Int, product: Int) = values().firstOrNull { vendor == 0x057e && it.product == product }
+
+        /** The controller with this Bluetooth name, or null. */
+        fun named(name: String?): JoyCon? = when (name) {
+            "Joy-Con (L)" -> LEFT
+            "Joy-Con (R)" -> RIGHT
+            "Pro Controller" -> PRO
+            else -> null
+        }
+
         /**
          * The controller that a HID device's uevent file describes, or null if it is none of ours. Only these may be
          * written to. Bluetooth only (bus 5), as they need another greeting over USB.
@@ -356,11 +368,16 @@ class ReportPace {
  * Talks to a controller through its raw HID device: reads its calibration, switches its motion sensors and full reports
  * on, and turns those into lines for the app. Until full reports arrive the kernel reads the buttons, afterwards this
  * does. Times are in nanoseconds of a monotonic clock. Not thread safe.
+ *
+ * [remote] is whether to try [JoyConRadio] first.
  */
-class JoyConLink(private val kind: JoyCon, pad: Pad) {
+class JoyConLink(private val kind: JoyCon, pad: Pad, remote: Boolean = false) {
     /** [address] is what to read from flash memory, or 0. */
     private class Step(val command: Int, val address: Int, vararg val data: Int)
 
+    // Reading comes first: a controller that does not answer is left as it is.
+    private val steps = listOf(flash(MOTION, 24), flash(MOTION_CUSTOM, 26), flash(STICKS, 18), flash(STICKS_CUSTOM, 22),
+        Step(0x30, 0, player(kind)), Step(0x40, 0, 1), Step(0x03, 0, 0x30)) // lights, motion sensors on, full reports
     private val buttons = JoyConButtons(kind, pad)
     private val ray = MotionRay(pad.name.orEmpty())
     private val pace = ReportPace()
@@ -376,6 +393,12 @@ class JoyConLink(private val kind: JoyCon, pad: Pad) {
     private var restarts = 0
     private var counter = 0
 
+    /** Whether commands go through the app and Android, and not to the raw device. */
+    var remote = remote
+        private set
+    /** Whether the controller sends full reports with motion. */
+    val ready get() = full && step == steps.size && failure == null
+
     /** Why there is no motion, or null. After that, stop and send what [end] gives. */
     var failure: String? = null
         private set
@@ -383,7 +406,7 @@ class JoyConLink(private val kind: JoyCon, pad: Pad) {
     /** What to write now, or null. Call this at least every 50 ms. */
     fun write(now: Long): ByteArray? {
         if (failure != null) return null
-        if (step == STEPS.size) {
+        if (step == steps.size) {
             if (now - movedAt < 2 * SECOND) return null
             if (restarts++ == 2) { failure = "the controller sends none"; return null }
             step = SWITCH
@@ -392,14 +415,15 @@ class JoyConLink(private val kind: JoyCon, pad: Pad) {
         }
         if (waiting) {
             if (now - sentAt < SECOND / 2) return null
-            if (tries == 3) {
-                if (!answered) { failure = "the controller does not answer"; return null }
-                if (step >= SWITCH) { failure = "the controller refused"; return null }
-                step++ // the usual calibration will do
-                tries = 0
+            // The app may still be connecting to Android's Bluetooth service.
+            if (tries >= if (remote && !answered) 8 else 3) {
+                if (!answered && remote) { remote = false; tries = 0 } // Android may have refused
+                else if (!answered) { failure = "the controller does not answer"; return null }
+                else if (step >= SWITCH) { failure = "the controller refused"; return null }
+                else { step++; tries = 0 } // the usual calibration will do
             }
         } else if (sentAt != 0L && now - sentAt < SECOND / 20) return null // it cannot take them any faster
-        val next = STEPS[step]
+        val next = steps[step]
         tries++
         sentAt = now
         waiting = true
@@ -419,17 +443,17 @@ class JoyConLink(private val kind: JoyCon, pad: Pad) {
                 full = true
                 changed = true
                 buttons.read(bytes, send)
-                if (step == STEPS.size) move(bytes, now, send)
+                if (step == steps.size) move(bytes, now, send)
             }
             0x3f -> if (full) { // it went back by itself, so the kernel reads the buttons again
                 full = false
-                if (step == STEPS.size) { step = SWITCH; tries = 0; waiting = false }
+                if (step == steps.size) { step = SWITCH; tries = 0; waiting = false }
             }
         }
     }
 
     private fun reply(bytes: ByteArray, size: Int, now: Long) {
-        val asked = STEPS.getOrNull(step) ?: return
+        val asked = steps.getOrNull(step) ?: return
         if (!waiting || u8(bytes, 13) and 0x80 == 0 || u8(bytes, 14) != asked.command) return
         if (asked.address != 0) {
             val length = asked.data[4]
@@ -485,10 +509,16 @@ class JoyConLink(private val kind: JoyCon, pad: Pad) {
         private const val STICKS_CUSTOM = 0x8010
 
         private fun flash(address: Int, size: Int) = Step(0x10, address, address and 0xff, address shr 8, 0, 0, size)
-        // Reading comes first: a controller that does not answer is left as it is.
-        private val STEPS = listOf(flash(MOTION, 24), flash(MOTION_CUSTOM, 26), flash(STICKS, 18), flash(STICKS_CUSTOM, 22),
-            Step(0x40, 0, 1), Step(0x03, 0, 0x30)) // motion sensors on, full reports
-        private const val SWITCH = 4 // the first step that changes something
+        private const val SWITCH = 5 // the first step that matters to the kernel and the battery
+
+        /** The light that stays on: the first, or the second for a right Joy-Con. */
+        private fun player(kind: JoyCon) = if (kind == JoyCon.RIGHT) 2 else 1
+
+        /** Ends the blinking with which a controller waits to be told its player's number. */
+        fun lights(kind: JoyCon) = command(0xd, 0x30, player(kind))
+
+        /** Whether a command makes the controller send full reports, which only the helper understands. */
+        fun switchesOn(command: ByteArray) = command.size > 11 && u8(command, 10) == 0x03 && u8(command, 11) == 0x30
 
         /** Simple reports, which the generic driver understands, and motion sensors off. */
         val RESTORE = listOf(command(0xe, 0x03, 0x3f), command(0xf, 0x40, 0))
@@ -502,6 +532,34 @@ class JoyConLink(private val kind: JoyCon, pad: Pad) {
             return ByteArray(head.size + data.size) { (if (it < head.size) head[it] else data[it - head.size]).toByte() }
         }
     }
+}
+
+/** A command on its way from the helper to the app, which sends it: "H <controller> <bytes>". */
+object JoyConCommand {
+    private const val LONGEST = 64 // bytes
+
+    fun hex(bytes: ByteArray) = bytes.joinToString("") { String.format(Locale.ROOT, "%02X", it) }
+
+    fun line(kind: JoyCon, bytes: ByteArray) = "H ${kind.name} ${hex(bytes)}"
+
+    fun parse(line: String): Pair<JoyCon, ByteArray>? {
+        val parts = line.split(" ")
+        val kind = JoyCon.values().firstOrNull { it.name == parts.getOrNull(1) } ?: return null
+        val text = parts.getOrNull(2) ?: return null
+        if (parts.size != 3 || text.isEmpty() || text.length % 2 != 0 || text.length > 2 * LONGEST ||
+            text.any { it !in '0'..'9' && it !in 'A'..'F' }) return null
+        return kind to ByteArray(text.length / 2) { text.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+    }
+}
+
+/** When to set the lights of a controller that has connected. Nothing tells whether it listened, so this repeats a few times. */
+class PlayerLights {
+    private var checks = 0
+
+    /** Call once a second. */
+    fun due() = checks < 10 && ++checks in TIMES
+
+    private companion object { val TIMES = setOf(1, 3, 9) }
 }
 
 /**

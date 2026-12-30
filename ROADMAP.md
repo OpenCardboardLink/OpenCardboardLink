@@ -215,6 +215,7 @@ None of the steps count as confirmed until they were tried on a phone. Android 6
 - [ ] Ads are gone on a few sites, and allowing them on one site works
 - [ ] Full-screen video opens the theatre, and Back leaves it
 - [ ] A Joy-Con points where it is aimed, and recentering it works
+- [ ] Joy-Cons stop blinking in VR, say "is ready", and every press counts
 - [ ] Two Joy-Cons: both rays and models show, tilt the right way, and a button moves the pointer to its hand
 - [ ] Several browser tabs, and they return after a restart
 - [ ] Quick: brightness, music buttons and the timer

@@ -34,7 +34,7 @@ in `linux/` ([guide](linux/README.md)). They talk through OCL Protocol ([docs/PR
 - First-run setup in VR: root check, controller question, controller layout. It runs with gaze on, and again after
   Settings > Reset settings.
 - Joy-Con motion as rotation-only laser pointers, through the helper (`Motion.kt`). Two hands with a ray each and 3D models
-  (`Hands.kt`, `JoyConModel.kt`, `HandScene.kt`), placed by an arm model and not measured.
+  (`Hands.kt`, `JoyConModel.kt`, `HandScene.kt`), placed by an arm model and not measured. Up to Android 11 the app sends the commands and sets the player lights (`JoyConRadio.kt`).
 - DualSense, Joy-Con and gamepad input, all of which can drive a pointer and move windows; 3DoF tracking with gyroscope prediction, recentering.
 - Lens correction with one strength setting (`Lens.kt`), on by default. Viewer profiles (`Viewer.kt`): Cardboard v1 and v2,
   a Cardboard app's saved file, or a viewer link.
