@@ -51,9 +51,11 @@ import java.util.Date
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.min
 import kotlin.math.tan
 
 private const val APP_DPI = 240
+private const val HOME_SCENE = "home" // in the setting of the scene
 private const val TOAST_MILLIS = 5000L
 private const val PAIRING_SAVED = 10_000L // until Android has written down a new pairing, with some room
 private const val MAX_PAIRING_FIXES = 3
@@ -360,7 +362,7 @@ class MainActivity : Activity(), SensorEventListener {
                 browserSurface = web
                 browser?.setSurface(web)
             }
-        }, mediaScene, pc.scene)
+        }, mediaScene, pc.scene, HomeScene { later { toast(it); repaintDock() } })
         pc.session.bitrate = settings.getInt("pcBitrate", 0)
         renderer.lens = lens.value
         readVolume()
@@ -699,6 +701,10 @@ class MainActivity : Activity(), SensorEventListener {
     private fun startAmbient() {
         ambient?.release()
         ambient = null
+        homeSound?.let {
+            try { ambient = custom.player(false, it); return }
+            catch (e: Exception) { toast("The sound of your home cannot be played: ${e.message}") }
+        }
         if (custom.hasAudio) {
             try { ambient = custom.player(true); return }
             catch (e: Exception) { toast("Your audio cannot be played: ${e.message}") }
@@ -709,6 +715,60 @@ class MainActivity : Activity(), SensorEventListener {
     /** The scene around the viewer, or null for a picture: the user's own, or else the bundled one. */
     private val scene get() = Scene.load(settings.getString("scene", null))
 
+    /** Whether the surroundings are the user's own home. */
+    private val homeChosen get() = settings.getString("scene", null) == HOME_SCENE && custom.hasHome
+    private var traveler: Traveler? = null // where the user is in it, if there is a model
+    private var homeSound: File? = null
+
+    /** Shows a home, or for null takes the last one away. */
+    private fun enter(home: CustomMedia.Home?) {
+        traveler = home?.traveler
+        traveler?.let { renderer.homeMatrix = it.matrix() }
+        renderer.arc = null
+        renderer.home = home?.model
+        val before = homeSound
+        homeSound = home?.sound
+        if (before != homeSound || before != null) startAmbient()
+    }
+
+    private fun useHome() {
+        settings.edit().putString("scene", HOME_SCENE).apply()
+        loadBackdrop()
+        render()
+    }
+
+    /** The way the right Joy-Con points, or null while it shows no ray. */
+    private fun rightHand() = renderer.hands.firstOrNull { !it.left && it.shown && it.end != null }
+
+    /**
+     * Whether a push of the right Joy-Con's stick moves the user in their home: up throws a teleport beam, and
+     * sideways turns. Without a ray, or on a page, window or slider, the stick does what it always does.
+     */
+    private fun travels(token: String): Boolean {
+        val traveler = traveler ?: return false
+        val (axis, sign) = Travel.push(token) ?: return false
+        if (!renderer.homeSeen || setup != null || touching || held != null) return false
+        val hand = rightHand() ?: return false
+        if (hand.active && (onWeb || hover?.kind == Tile.Kind.SLIDER && beam.on || appOpen && windowAt(cursor.direction()) != null)) return false
+        if (axis == Travel.UP) { if (sign > 0) traveler.begin() }
+        else if (!traveler.aiming) { traveler.snap(sign); moved(traveler) }
+        return true
+    }
+
+    private fun moved(traveler: Traveler) {
+        renderer.homeMatrix = traveler.matrix()
+        renderer.movedAt = SystemClock.elapsedRealtime()
+    }
+
+    /** The teleport beam follows the hand. Once per frame. */
+    private fun aimTravel() {
+        val traveler = traveler?.takeIf { it.aiming }
+        val hand = if (traveler == null || !renderer.homeSeen || hidden) null else rightHand()
+        if (hand == null) traveler?.cancel()
+        renderer.arc = if (hand == null || traveler == null) null
+            else traveler.aim(hand.tip, FloatArray(3) { -hand.matrix[8 + it] })
+    }
+
     private fun useScene(next: Scene?) {
         settings.edit().apply { if (next == null) remove("scene") else putString("scene", next.key) }.apply()
         loadBackdrop()
@@ -716,6 +776,13 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun loadBackdrop() = inBackground("The background cannot be shown", {
+        if (homeChosen) try {
+            val home = custom.openHome()
+            renderer.backdrop = home.sky ?: custom.sceneImage(Scene.DARK)
+            later { if (homeChosen) enter(home) }
+            return@inBackground false
+        } catch (e: OutOfMemoryError) { throw IOException("not enough memory for your home") }
+        later { if (!homeChosen && (renderer.home != null || homeSound != null)) enter(null) }
         val drawn = scene
         val chosen = if (drawn != null) custom.sceneImage(drawn)
             else try { custom.loadImage() } catch (e: OutOfMemoryError) { null }
@@ -794,10 +861,19 @@ class MainActivity : Activity(), SensorEventListener {
         val media = picking
         toast("Loading ${file.name}")
         go(Page.BACKGROUND)
+        if (media == Media.HOME) return inBackground("${file.name} cannot be used", { custom.importHome(file) }) { home ->
+            settings.edit().putString("scene", HOME_SCENE).apply()
+            renderer.backdrop = home.sky ?: renderer.backdrop
+            if (home.sky == null) files.execute { val dark = custom.sceneImage(Scene.DARK); if (homeChosen) renderer.backdrop = dark }
+            enter(home)
+            toast(if (home.traveler != null) "Welcome to ${home.spec.name}" else "${home.spec.name} is shown all around")
+            render()
+        }
         inBackground("${file.name} cannot be used", {
             if (media == Media.IMAGE) {
                 renderer.backdrop = custom.importImage(file)
                 settings.edit().remove("scene").apply() // only now, so a damaged image changes nothing
+                later { if (renderer.home != null || homeSound != null) enter(null) }
             } else custom.importAudio(file)
         }) {
             if (media == Media.AUDIO) startAmbient()
@@ -861,18 +937,22 @@ class MainActivity : Activity(), SensorEventListener {
     private fun background(): WindowSpec {
         val current = scene
         val choices = (listOf<Scene?>(null) + Scene.values()).mapIndexed { i, choice ->
-            Tile(68f + i * 232f, 200f, 216f, 220f, choice?.label ?: "Picture", R.drawable.ic_image, active = choice == current) {
+            Tile(46f + i * 200f, 200f, 188f, 220f, choice?.label ?: "Picture", R.drawable.ic_image, active = !homeChosen && choice == current) {
                 useScene(choice)
             }
+        } + Tile(1046f, 200f, 188f, 220f, "3D home", R.drawable.ic_home, active = homeChosen) {
+            if (custom.hasHome) useHome() else openPicker(Media.HOME)
         }
         val buttons = ArrayList<Pair<String, () -> Unit>>()
         buttons.add("Choose image" to { openPicker(Media.IMAGE) })
         buttons.add("Choose audio" to { openPicker(Media.AUDIO) })
+        buttons.add("Choose home" to { openPicker(Media.HOME) })
         if (custom.hasImage) buttons.add("Default image" to { custom.removeImage(); useScene(null) })
         if (custom.hasAudio) buttons.add("Default audio" to { custom.removeAudio(); startAmbient(); render() })
-        return WindowSpec("Background", current?.label ?: if (custom.hasImage) "Your picture" else "Default picture",
+        val wide = min(290f, 1204f / buttons.size)
+        return WindowSpec("Background", if (homeChosen) "Your home" else current?.label ?: if (custom.hasImage) "Your picture" else "Default picture",
             choices + buttons.mapIndexed { i, (label, run) ->
-                Tile((PANEL_WIDTH - buttons.size * 290f + 14f) / 2 + i * 290f, 480f, 276f, 80f, label, kind = Tile.Kind.BUTTON, run = run)
+                Tile((PANEL_WIDTH - buttons.size * wide + 14f) / 2 + i * wide, 480f, wide - 14f, 80f, label, kind = Tile.Kind.BUTTON, run = run)
             })
     }
 
@@ -880,7 +960,9 @@ class MainActivity : Activity(), SensorEventListener {
         val pages = pageCount(entries.size)
         fileTiles.clear()
         val tiles = entries.drop(filePage * TILES_PER_PAGE).take(TILES_PER_PAGE).mapIndexed { i, entry ->
-            val icon = if (entry.folder) R.drawable.ic_folder else if (picking == Media.IMAGE) R.drawable.ic_image else R.drawable.ic_music
+            val icon = if (entry.folder) R.drawable.ic_folder else when (picking) {
+                Media.IMAGE -> R.drawable.ic_image; Media.AUDIO -> R.drawable.ic_music; Media.HOME -> R.drawable.ic_home
+            }
             gridTile(i, if (folder == null) volumeName(entry.file) else entry.file.name, Tile.Kind.FILE, icon, entry.folder) {
                 if (entry.folder) openFolder(entry.file) else choose(entry.file)
             }.also { fileTiles[it] = entry.file }
@@ -1480,7 +1562,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** Returns every setting to its default and starts setup again. Open apps and downloads are kept. */
     private fun resetSettings() {
-        val changedView = scene != null || custom.hasImage
+        val changedView = scene != null || custom.hasImage || homeChosen
         prefs.edit().clear().apply()
         vrChoices.edit().clear().apply()
         library.reset()
@@ -1495,6 +1577,7 @@ class MainActivity : Activity(), SensorEventListener {
         windows.forEach { if (it.at.size != WindowSize.NORMAL) reshape(it, it.at.landscape, WindowSize.NORMAL) }
         renderer.viewer = null
         trialUntil = 0L
+        if (custom.hasHome) files.execute { custom.removeHome() }
         if (changedView) { custom.removeImage(); loadBackdrop() }
         if (custom.hasAudio) { custom.removeAudio(); startAmbient() }
         send("Z 1")
@@ -2136,6 +2219,7 @@ class MainActivity : Activity(), SensorEventListener {
         if (steering.update(seconds)) stickMoved(steering.x, steering.y)
         followBeam()
         showHands(seconds)
+        aimTravel()
         if (!onWeb) moveCursor(seconds)
         else if (browserPointer.moving) {
             browserPointer.move(seconds)
@@ -2564,6 +2648,10 @@ class MainActivity : Activity(), SensorEventListener {
     /** A button, D-pad or stick was released: its token without the value, or empty for all of them. */
     private fun letGo(name: String) {
         if (pcPlays) return pc.session.hands.release(name)
+        traveler?.let {
+            if (it.aiming && name.isEmpty()) it.cancel()
+            else if (it.aiming && Travel.released(name) && it.go()) moved(it)
+        }
         sliders.forEach { it.release() }
         winding.release()
         making?.release(name)
@@ -2926,6 +3014,7 @@ class MainActivity : Activity(), SensorEventListener {
         }
         theatre.wake()
         making?.let { return bind(it, token) }
+        if (travels(token)) return
         // A button of the other Joy-Con presses where that one points.
         if (!touching && held == null && ":1:" in token && beam.take(token.substringBefore(":1:"), SystemClock.uptimeMillis())) followBeam()
         // A stick moves a focused slider even if only other buttons are bound to Left and Right.

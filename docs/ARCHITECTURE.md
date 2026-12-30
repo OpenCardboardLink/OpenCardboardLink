@@ -58,7 +58,10 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `JoyConRadio.kt` | Commands to Joy-Cons through Android's hidden `sendData`, up to Android 11, and their player lights |
 | `JoyConPairing.kt` | Edits what Android 6 saved about paired Joy-Cons, so that it does not slow them down (sniff subrating). The app turns Bluetooth off, the helper changes `bt_config.conf` as root, the app turns Bluetooth on |
 | `Hands.kt` | Where the hands are drawn: an assumed arm (`Arms`, like `linux/joycon/src/arms.cpp`), the turn of the models and the rays |
-| `JoyConModel.kt`, `HandScene.kt` | The shape of the Joy-Con models, and drawing them with the only depth buffer in use |
+| `JoyConModel.kt`, `HandScene.kt` | The shape of the Joy-Con models, and drawing them |
+| `HomeFiles.kt`, `Gltf.kt`, `Ktx.kt`, `Json.kt` | [Custom homes](HOMES.md): unpacking and reading them. Files from outside, so all sizes are checked |
+| `HomeScene.kt`, `HomeSound.kt` | Drawing a home, loaded a little per frame, and stereo from a Quest home's surround sound |
+| `Teleport.kt` | Where the user is in a home, the teleport beam and what it hits. The scene always stays around the user's eyes, and the home is moved |
 | `Downloads.kt` | Saves browser files with Android's DownloadManager, and shows finished ones with Android's own views. Redirects of downloads with cookies are followed in the app first, as DownloadManager would send the cookies to every site on the way |
 | `DownloadInfo.kt` | Download file names and status text |
 | `Helper.kt` | Privileged process |

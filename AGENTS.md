@@ -22,6 +22,7 @@ in `linux/` ([guide](linux/README.md)). They talk through OCL Protocol ([docs/PR
 - Kotlin and OpenGL ES 2.0, with no libraries beyond the Kotlin standard library. minSdk 23, targetSdk 23, compileSdk 35.
 - Stereo VR home with a 360 environment and ambient sound, curved menus, icon bar that follows the view, app grid with search, favorites and recent apps, optional gaze selection (off by default).
 - Four built-in surroundings drawn by the app (`Scenes.kt`), chosen in Settings > Background.
+- Custom homes ([format](docs/HOMES.md)): glTF models or 360 pictures, and `scene.zip` of Quest homes, with teleport on the right Joy-Con (`HomeFiles.kt`, `Gltf.kt`, `HomeScene.kt`, `Teleport.kt`). Not run on a device.
 - User-chosen background: JPG image and MP3 sound, picked from storage inside VR.
 - Quick settings (`Quick.kt`, `Music.kt`): brightness, volume, music, timer. Window sizes and saved window layouts (`Layouts.kt`).
 - Photos and videos of the phone (`Media.kt`, `Player.kt`, `MediaScene.kt`): flat, 3D, 180, 360.
@@ -67,7 +68,7 @@ was run against the real Linux client over TCP on one computer. Nothing has been
 - targetSdk stays 23 (requested by the maintainer). Android 15+ refuses ordinary installation of such apps.
 - Gaze navigation is unimportant (maintainer's call). The existing gaze selection is not a requirement for new features.
 - Menus are drawn with Canvas into textures; Android views are used only inside the browser.
-- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Setup.kt`, `Files.kt`, `Lens.kt`, `Viewer.kt`, `Bookmarks.kt`, `Library.kt`, `Session.kt`, `Status.kt`, `AdBlock.kt`, `Theatre.kt`, `Motion.kt`, `Hands.kt`, `JoyConModel.kt`, `JoyConPairing.kt`, `Scenes.kt`, `Tabs.kt`, `Quick.kt`, `Layouts.kt`, `Media.kt`, `Projection.kt`, `Ocl.kt`, `PcTypes.kt`, `PcStream.kt`, `PcLink.kt`, `PcSession.kt`, `PcInput.kt`, `PcPage.kt`, `PcFrames.kt`,
+- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Setup.kt`, `Files.kt`, `Lens.kt`, `Viewer.kt`, `Bookmarks.kt`, `Library.kt`, `Session.kt`, `Status.kt`, `AdBlock.kt`, `Theatre.kt`, `Motion.kt`, `Hands.kt`, `JoyConModel.kt`, `JoyConPairing.kt`, `Json.kt`, `HomeFiles.kt`, `Gltf.kt`, `Ktx.kt`, `Teleport.kt`, `Scenes.kt`, `Tabs.kt`, `Quick.kt`, `Layouts.kt`, `Media.kt`, `Projection.kt`, `Ocl.kt`, `PcTypes.kt`, `PcStream.kt`, `PcLink.kt`, `PcSession.kt`, `PcInput.kt`, `PcPage.kt`, `PcFrames.kt`,
   `Workspace.kt`, `Keyboard.kt`, `Tasks.kt`, `Pointer.kt`, `Tracking.kt`, `DualSense.kt`, `Controls.kt`, `DownloadInfo.kt`, `VrApps.kt`, `Alerts.kt`) with tests.
 - Bundled assets `bg.jpg` and `bg.mp3` are CC0. `adblock.txt` is MIT (Anudeep ND). Only add assets that may be redistributed.
 

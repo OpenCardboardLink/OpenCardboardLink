@@ -135,6 +135,14 @@ Select, go up with Back or the Up button, and turn pages with the arrows or by m
 - 360 images wider than 4096 pixels are halved until they fit, to save memory.
 - The app keeps its own copy, so you can move or delete the original.
 
+### Your own 3D home
+
+**Settings > Background > Choose home** opens a 3D home, a plain glTF model or the `scene.zip` of a Meta Quest home, and the 3D home
+card returns to it later. A home can also be just a 360 picture with sound, which is easier on the phone. [How to make one](../docs/HOMES.md).
+
+With a right Joy-Con's ray showing, push its stick up to aim a teleport beam and let go to move there; push it sideways to turn. The menus come
+along. Not run on a phone yet.
+
 ## Browser
 
 Needs no helper or root. The toolbar has back, forward, reload, start page, tabs, address, scroll up/down, downloads,
@@ -365,6 +373,8 @@ guess from how the Joy-Cons are turned: moving a hand without turning it changes
 down scroll instead. Click the stick to recenter, unless you bound that button. On phones whose kernel has the Nintendo driver,
 use Minus or Plus. Put the controller down to hide the ray. It senses rotation only, so left and right drift slowly: recenter then. It needs the
 helper, and on most phones probably root. It is off while a VR app runs. Switch it off under **Settings > Controllers**.
+
+In a [3D home](#your-own-3d-home), the right Joy-Con's stick moves you while its ray shows. Use the left stick for menus.
 
 **Joy-Cons on Android 11 and older:** a Joy-Con blinks until it is told which player it is, which Android leaves out. The app
 does that itself, also without the helper: the first light stays on for a left one, the second for a right one. The helper keeps a Joy-Con
