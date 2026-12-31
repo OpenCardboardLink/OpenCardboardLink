@@ -67,7 +67,12 @@ SettingsPage::SettingsPage(std::string path, std::function<void()> saved) : path
     codec_ = choice({{"Automatic", "auto"}, {"H.264", "h264"}, {"H.265", "h265"}});
     encoder_ = choice({{"Automatic", "auto"},
                        {"NVIDIA (NVENC)", "nvenc"},
+#ifdef _WIN32
+                       {"AMD (AMF)", "amf"},
+                       {"Intel (Quick Sync)", "qsv"},
+#else
                        {"AMD or Intel (VAAPI)", "vaapi"},
+#endif
                        {"Processor, slow", "software"}});
     form->addRow("Highest bitrate", rate_row);
     form->addRow("Video format", codec_);
@@ -126,6 +131,8 @@ void SettingsPage::load() {
     select(codec_, c.codec == CodecChoice::H264 ? "h264" : c.codec == CodecChoice::H265 ? "h265" : "auto");
     select(encoder_, c.encoder == VideoBackend::Nvenc      ? "nvenc"
                      : c.encoder == VideoBackend::Vaapi    ? "vaapi"
+                     : c.encoder == VideoBackend::Amf      ? "amf"
+                     : c.encoder == VideoBackend::Qsv      ? "qsv"
                      : c.encoder == VideoBackend::Software ? "software"
                                                            : "auto");
     wifi_->setChecked(c.wifi);

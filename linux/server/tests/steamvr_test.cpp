@@ -1,12 +1,12 @@
 #include "steamvr.h"
 
+#ifndef _WIN32
 #include <sys/stat.h>
-#include <unistd.h>
+#endif
 
-#include <cstdlib>
-#include <filesystem>
 #include <fstream>
 
+#include "ocl/posix.h"
 #include "ocl/test.h"
 
 using namespace ocl::server;
@@ -16,32 +16,29 @@ namespace {
 
 /** A home directory with a pretend SteamVR whose vrpathreg writes down how it was called. */
 struct FakeSteamVr {
-    fs::path root;
-    fs::path driver;
+    const ocl::posix::TempDir home;
+    const fs::path root = home.path;
+    const std::string driver = (root / "a driver; with $odd 'name'").string();
     FakeSteamVr() {
-        char name[] = "/tmp/ocl-steamvr-XXXXXX";
-        root = mkdtemp(name);
-        driver = root / "a driver; with $odd 'name'";
         fs::create_directories(root / "openvr");
         fs::create_directories(root / "Steam VR/bin/linux64");
         fs::create_directories(driver);
-        std::ofstream(driver / "driver.vrdrivermanifest") << "{}";
-        setenv("XDG_CONFIG_HOME", root.c_str(), 1);
+        std::ofstream(fs::path(driver) / "driver.vrdrivermanifest") << "{}";
+        ocl::posix::set_config_home(root.string());
     }
-    ~FakeSteamVr() {
-        unsetenv("XDG_CONFIG_HOME");
-        fs::remove_all(root);
-    }
+    ~FakeSteamVr() { ocl::posix::set_config_home(""); }
     void write_paths(const std::string& drivers) const {
         std::ofstream(root / "openvr/openvrpaths.vrpath")
             << "{\n\t\"external_drivers\" : " << drivers << ",\n\t\"runtime\" : \n\t[\n\t\t\"/not/there\",\n\t\t\""
             << (root / "Steam VR").string() << "\"\n\t],\n\t\"version\" : 1\n}\n";
     }
+#ifndef _WIN32
     void write_tool(const std::string& script) const {
         const fs::path tool = root / "Steam VR/bin/linux64/vrpathreg";
         std::ofstream(tool) << "#!/bin/sh\n" << script;
         chmod(tool.c_str(), 0755);
     }
+#endif
 };
 
 }  // namespace
@@ -64,6 +61,7 @@ TEST(without_steamvr_it_says_so) {
     CHECK(register_driver(fake.driver, true).find("was not found where") != std::string::npos);
 }
 
+#ifndef _WIN32  // the pretend tool is a shell script
 TEST(registers_and_checks_the_result) {
     const FakeSteamVr fake;
     fake.write_paths("null");
@@ -75,9 +73,9 @@ TEST(registers_and_checks_the_result) {
     std::ifstream log(fake.root / "log");
     std::string command, directory, libraries;
     std::getline(log, command), std::getline(log, directory), std::getline(log, libraries);
-    CHECK(command == "adddriver" && directory == fake.driver.string());
+    CHECK(command == "adddriver" && directory == fake.driver);
     CHECK(libraries.starts_with((fake.root / "Steam VR/bin/linux64").string()));
-    CHECK(is_registered(find_steamvr(), fake.driver.string() + "/"));
+    CHECK(is_registered(find_steamvr(), fake.driver + "/"));
     fs::remove(fake.root / "log");
     CHECK(register_driver(fake.driver, true).empty() && !fs::exists(fake.root / "log"));  // nothing left to do
 }
@@ -89,8 +87,10 @@ TEST(reports_failures) {
     CHECK(register_driver(fake.driver, true).find("exit code 3") != std::string::npos);
     fake.write_tool("exit 0\n");  // says yes and does nothing
     CHECK(register_driver(fake.driver, true).find("did not change") != std::string::npos);
-    CHECK(register_driver(fake.root, true).find("not a SteamVR driver") != std::string::npos);
+    CHECK(register_driver(fake.root.string(), true).find("not a SteamVR driver") != std::string::npos);
     CHECK(register_driver(fake.driver, false).empty());  // was not registered
 }
+
+#endif
 
 TEST_MAIN()

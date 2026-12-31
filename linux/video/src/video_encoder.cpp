@@ -1,10 +1,13 @@
 #include "ocl/video_encoder.h"
 
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <climits>
 #include <cstring>
 #include <mutex>
@@ -58,7 +61,7 @@ bool may_log(const char* format) {
     return true;
 }
 
-[[gnu::format(printf, 3, 0)]] void on_ffmpeg_log(void*, int level, const char* format, va_list args) {
+[[gnu::format(OCL_PRINTF, 3, 0)]] void on_ffmpeg_log(void*, int level, const char* format, va_list args) {
     level &= 0xFF;  // the rest is a color
     if (level > AV_LOG_WARNING) return;
     const bool probing = first_error != nullptr;
@@ -104,7 +107,7 @@ struct Options {
 
 // ---- Encoder ----
 
-enum class Kind { Nvenc, Vaapi, X264, X265, OpenH264 };
+enum class Kind { Nvenc, Vaapi, Amf, Qsv, X264, X265, OpenH264 };
 
 struct Candidate {
     Kind kind;
@@ -115,6 +118,8 @@ struct Candidate {
 
 VideoBackend backend_of(Kind kind) {
     if (kind == Kind::Nvenc) return VideoBackend::Nvenc;
+    if (kind == Kind::Amf) return VideoBackend::Amf;
+    if (kind == Kind::Qsv) return VideoBackend::Qsv;
     return kind == Kind::Vaapi ? VideoBackend::Vaapi : VideoBackend::Software;
 }
 
@@ -191,6 +196,29 @@ void FfmpegEncoder::set_options(Options& options, const video::Level& level, boo
                 options.set("coder", "cabac");
                 options.set("sei", int64_t{0});  // nothing here needs buffering periods
             }
+            break;
+        // The next two are for Windows and were never run on such a GPU.
+        case Kind::Amf:
+            c.refs = 0;  // unset: its own names and limits
+            options.set("usage", "ultralowlatency");
+            options.set("profile", h264 ? "high" : "main");
+            options.set("quality", "balanced");
+            options.set("rc", "cbr");
+            options.set("enforce_hrd", 1);
+            options.set("filler_data", int64_t{0});
+            options.set("preanalysis", int64_t{0});
+            if (h264) options.set("coder", "cabac");
+            break;
+        case Kind::Qsv:
+            options.set("level", nullptr);  // it takes other numbers, and finds the level by itself
+            options.set("tier", nullptr);
+            options.set("preset", "faster");
+            options.set("profile", h264 ? "high" : "main");
+            options.set("async_depth", 1);
+            options.set("low_delay_brc", 1);
+            options.set("look_ahead", int64_t{0});
+            options.set("forced_idr", 1);
+            options.set("scenario", "displayremoting");
             break;
         case Kind::X264:
             options.set("profile", "high");
@@ -367,6 +395,12 @@ bool FfmpegEncoder::encode(std::span<const uint8_t> rgba, uint32_t stride, bool 
     int code = avcodec_send_frame(context_.get(), input);
     if (code < 0) return fail(error, "cannot encode", code);
     code = avcodec_receive_packet(context_.get(), packet_.get());
+    // AMF and QSV may say "not yet" while the GPU still works on the picture.
+    const uint64_t give_up = now_ns() + 100'000'000;
+    while (code == AVERROR(EAGAIN) && (kind_ == Kind::Amf || kind_ == Kind::Qsv) && now_ns() < give_up) {
+        std::this_thread::sleep_for(std::chrono::microseconds(500));
+        code = avcodec_receive_packet(context_.get(), packet_.get());
+    }
     if (code == AVERROR(EAGAIN)) {
         error = "the encoder holds frames back";
         return false;
@@ -414,6 +448,7 @@ std::string check(const VideoSettings& s) {
     return {};
 }
 
+#ifndef _WIN32
 void add_vaapi(const VideoSettings& settings, const char* name, std::vector<Candidate>& out, std::string& problems) {
     std::vector<std::string> nodes;
     if (!settings.vaapi_device.empty()) {
@@ -435,6 +470,7 @@ void add_vaapi(const VideoSettings& settings, const char* name, std::vector<Cand
         out.push_back({Kind::Vaapi, name, node, true});  // all that newer Intel GPUs have
     }
 }
+#endif
 
 std::unique_ptr<VideoEncoder> try_candidate(const VideoSettings& settings, const Candidate& candidate,
                                             std::string& problem) {
@@ -464,7 +500,12 @@ std::unique_ptr<VideoEncoder> make_video_encoder(const VideoSettings& settings, 
     std::vector<Candidate> candidates;
     std::string problems;
     if (wanted(VideoBackend::Nvenc)) candidates.push_back({Kind::Nvenc, h264 ? "h264_nvenc" : "hevc_nvenc"});
+#ifdef _WIN32
+    if (wanted(VideoBackend::Amf)) candidates.push_back({Kind::Amf, h264 ? "h264_amf" : "hevc_amf"});
+    if (wanted(VideoBackend::Qsv)) candidates.push_back({Kind::Qsv, h264 ? "h264_qsv" : "hevc_qsv"});
+#else
     if (wanted(VideoBackend::Vaapi)) add_vaapi(settings, h264 ? "h264_vaapi" : "hevc_vaapi", candidates, problems);
+#endif
     if (wanted(VideoBackend::Software)) {
         if (h264) {
             candidates.push_back({Kind::X264, "libx264"});

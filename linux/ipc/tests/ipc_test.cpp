@@ -1,11 +1,14 @@
 #include "ocl/ipc.h"
 
-#include <sys/socket.h>
-#include <sys/un.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <unistd.h>
+#endif
 
 #include <thread>
 
+#include "ocl/clock.h"
 #include "ocl/test.h"
 
 using namespace ocl;
@@ -22,7 +25,7 @@ struct Pair {
 
 std::string test_name() {
     static int count = 0;
-    return "ocl-test." + std::to_string(getpid()) + "." + std::to_string(count++);
+    return "ocl-test." + std::to_string(now_ns()) + "." + std::to_string(count++);
 }
 
 Pair make_pair() {
@@ -41,6 +44,9 @@ Pair make_pair() {
 TEST(no_client_means_no_connection) { CHECK(!connect(test_name())); }
 
 TEST(only_one_client) {
+#ifdef _WIN32  // Wine 9 lets several programs create the first instance of a pipe
+    if (GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version")) return;
+#endif
     std::string error;
     const std::string name = test_name();
     const auto first = Listener::open(error, name);
@@ -81,7 +87,15 @@ TEST(images_are_shared) {
 
 TEST(wrong_image_layouts_are_refused) {
     const auto memory = FrameMemory::create(640, 360);
-    auto copy = [&] { return Fd(dup(memory->fd())); };
+    auto copy = [&] {
+#ifdef _WIN32
+        HANDLE handle = nullptr;
+        DuplicateHandle(GetCurrentProcess(), memory->fd(), GetCurrentProcess(), &handle, 0, FALSE, DUPLICATE_SAME_ACCESS);
+        return Fd(handle);
+#else
+        return Fd(dup(memory->fd()));
+#endif
+    };
     FrameBuffers layout = memory->layout();
     CHECK(FrameMemory::map(layout, copy()) != nullptr);
     layout.slot_bytes *= 2;

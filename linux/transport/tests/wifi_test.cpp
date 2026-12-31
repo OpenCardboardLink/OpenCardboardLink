@@ -1,15 +1,12 @@
 /** A phone made of OpenSSL's client against the real host, on this computer only. */
 #include "ocl/wifi.h"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
-#include <signal.h>
-#include <sys/socket.h>
+#ifndef _WIN32
 #include <sys/stat.h>
-#include <unistd.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -19,6 +16,7 @@
 #include <thread>
 #include <vector>
 
+#include "ocl/posix.h"
 #include "ocl/test.h"
 
 using namespace ocl;
@@ -37,23 +35,18 @@ sockaddr_in local(uint16_t port) {
 }
 
 uint16_t free_port() {
-    const int fd = socket(AF_INET, SOCK_STREAM, 0);
+    const int fd = static_cast<int>(socket(AF_INET, SOCK_STREAM, 0));
     auto address = local(0);
     socklen_t size = sizeof address;
     CHECK(bind(fd, reinterpret_cast<sockaddr*>(&address), size) == 0);
     CHECK(getsockname(fd, reinterpret_cast<sockaddr*>(&address), &size) == 0);
-    ::close(fd);
+    posix::close_socket(fd);
     return ntohs(address.sin_port);
 }
 
 struct Home {
-    std::string path;
-    Home() {
-        char name[] = "/tmp/ocl-wifi-test-XXXXXX";
-        CHECK(mkdtemp(name) != nullptr);
-        path = std::string(name) + "/wifi";
-    }
-    ~Home() { std::filesystem::remove_all(std::filesystem::path(path).parent_path()); }
+    const posix::TempDir home;
+    const std::string path = (home.path / "wifi").string();
 };
 
 struct Client {
@@ -66,7 +59,7 @@ struct Client {
         SSL_CTX_set_min_proto_version(context, version);
         SSL_CTX_set_max_proto_version(context, version);
         SSL_CTX_set_cipher_list(context, "ALL:@SECLEVEL=0");
-        fd = socket(AF_INET, SOCK_STREAM, 0);
+        fd = static_cast<int>(socket(AF_INET, SOCK_STREAM, 0));
         if (receive_queue) setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &receive_queue, sizeof receive_queue);
         const timeval limit{10, 0};
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
@@ -87,7 +80,7 @@ struct Client {
     ~Client() {
         SSL_free(ssl);
         SSL_CTX_free(context);
-        ::close(fd);
+        posix::close_socket(fd);
     }
     bool send(const Message& message) {
         TransferWriter writer;
@@ -124,10 +117,10 @@ struct Paired {
 };
 
 bool can_connect(uint16_t port) {
-    const int fd = socket(AF_INET, SOCK_STREAM, 0);
+    const int fd = static_cast<int>(socket(AF_INET, SOCK_STREAM, 0));
     const auto address = local(port);
     const bool result = connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof address) == 0;
-    ::close(fd);
+    posix::close_socket(fd);
     return result;
 }
 
@@ -200,9 +193,11 @@ TEST(the_port_is_open_only_while_a_phone_is_paired) {
         CHECK(phone.ssl && phone.fingerprint == offer.certificate && phone.send(WifiLogin{offer.key}));
         CHECK(wait_for_phone(*host) != nullptr);
     }
+#ifndef _WIN32  // there the access rights are the directory's
     struct stat info{};
     CHECK(stat((home.path + "/identity.pem").c_str(), &info) == 0 && (info.st_mode & 0777) == 0600);
     CHECK(stat((home.path + "/phones").c_str(), &info) == 0 && (info.st_mode & 0777) == 0600);
+#endif
     CHECK(forget_phones(home.path) && paired_phones(home.path) == 0);
     std::this_thread::sleep_for(1300ms);
     CHECK(!can_connect(port));
@@ -210,14 +205,14 @@ TEST(the_port_is_open_only_while_a_phone_is_paired) {
 
 TEST(it_is_found_by_broadcast) {
     Paired p;
-    const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    const int fd = static_cast<int>(socket(AF_INET, SOCK_DGRAM, 0));
     const timeval limit{0, 300'000};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
     const auto address = local(p.port);
     const auto ask = [&](std::vector<uint8_t> query) {
-        sendto(fd, query.data(), query.size(), 0, reinterpret_cast<const sockaddr*>(&address), sizeof address);
+        sendto(fd, reinterpret_cast<const char*>(query.data()), static_cast<int>(query.size()), 0, reinterpret_cast<const sockaddr*>(&address), sizeof address);
         std::vector<uint8_t> answer(100);
-        const ssize_t n = recv(fd, answer.data(), answer.size(), 0);
+        const auto n = recv(fd, answer.data(), answer.size(), 0);
         answer.resize(n > 0 ? static_cast<size_t>(n) : 0);
         return answer;
     };
@@ -232,7 +227,7 @@ TEST(it_is_found_by_broadcast) {
     CHECK(ask(other).empty());  // looks for another PC
     query.push_back(0);
     CHECK(ask(query).empty());
-    ::close(fd);
+    posix::close_socket(fd);
 }
 
 TEST(both_directions_at_once) {
@@ -300,14 +295,14 @@ TEST(a_slow_phone_is_noticed_and_closing_wakes_both) {
 
 TEST(ends_at_once_while_somebody_only_connects) {
     auto p = std::make_unique<Paired>();
-    const int fd = socket(AF_INET, SOCK_STREAM, 0);
+    const int fd = static_cast<int>(socket(AF_INET, SOCK_STREAM, 0));
     const auto address = local(p->port);
     CHECK(connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof address) == 0);
     std::this_thread::sleep_for(50ms);
     const auto start = std::chrono::steady_clock::now();
     p.reset();
     CHECK(std::chrono::steady_clock::now() - start < 1s);
-    ::close(fd);
+    posix::close_socket(fd);
 }
 
 int main() {

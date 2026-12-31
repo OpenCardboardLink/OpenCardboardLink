@@ -13,6 +13,7 @@
 
 #include "arms.h"
 #include "fake_joycon.h"
+#include "fd_bus.h"
 #include "ocl/clock.h"
 #include "ocl/test.h"
 
@@ -23,11 +24,11 @@ using namespace std::chrono_literals;
 namespace {
 
 /** Both Joy-Cons, played by a thread at the other end of a socket. */
-class FakeBus : public Bus {
+class FakeBus : public FdBus {
 public:
     explicit FakeBus(std::shared_ptr<struct World> world) : world_(std::move(world)) {}
     std::vector<FoundJoyCon> scan() override;
-    int open(const std::string& path) override;
+    int open_fd(const std::string& path) override;
 
 private:
     std::shared_ptr<struct World> world_;
@@ -101,7 +102,7 @@ std::vector<FoundJoyCon> FakeBus::scan() {
     return found;
 }
 
-int FakeBus::open(const std::string& path) {
+int FakeBus::open_fd(const std::string& path) {
     const std::lock_guard lock(world_->mutex);
     if (world_->open_error != 0) return -world_->open_error;
     int pair[2];

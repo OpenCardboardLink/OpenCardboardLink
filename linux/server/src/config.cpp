@@ -8,6 +8,14 @@
 #include <optional>
 #include <set>
 
+#ifdef _WIN32
+#define OCL_HARDWARE_ENCODERS "nvenc, amf, qsv"
+#define OCL_CONFIG_PATH "%LOCALAPPDATA%\\opencardboardlink\\client.conf"
+#else
+#define OCL_HARDWARE_ENCODERS "nvenc, vaapi"
+#define OCL_CONFIG_PATH "~/.config/opencardboardlink/client.conf"
+#endif
+
 namespace ocl::server {
 namespace {
 
@@ -61,9 +69,14 @@ std::string set_option(Config& config, std::string_view key, std::string_view va
     } else if (key == "encoder") {
         if (value == "auto") config.encoder = VideoBackend::Auto;
         else if (value == "nvenc") config.encoder = VideoBackend::Nvenc;
+#ifdef _WIN32
+        else if (value == "amf") config.encoder = VideoBackend::Amf;
+        else if (value == "qsv") config.encoder = VideoBackend::Qsv;
+#else
         else if (value == "vaapi") config.encoder = VideoBackend::Vaapi;
+#endif
         else if (value == "software") config.encoder = VideoBackend::Software;
-        else return "must be auto, nvenc, vaapi or software";
+        else return "must be auto, " OCL_HARDWARE_ENCODERS " or software";
     } else if (key == "vaapi_device") {
         if (!value.empty() && value[0] != '/') return "must be a path such as /dev/dri/renderD128";
         config.vaapi_device = value;
@@ -159,12 +172,6 @@ std::string change_config(std::string_view text, std::string_view key, std::stri
 std::string config_path() {
     const std::string home = config_home();
     return home.empty() ? home : home + "/opencardboardlink/client.conf";
-}
-
-std::string config_home() {
-    if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && xdg[0] == '/') return xdg;
-    if (const char* home = std::getenv("HOME"); home && home[0] == '/') return std::string(home) + "/.config";
-    return {};
 }
 
 std::string wifi_directory() {
@@ -286,10 +293,10 @@ Options for run:
   --port N           connect to 127.0.0.1:N (ocl-phone-sim, adb forward) instead of USB
   --bitrate MBIT     highest video bitrate in Mbit/s, or auto
   --codec NAME       auto, h264 or h265
-  --encoder NAME     auto, nvenc, vaapi or software
+  --encoder NAME     auto, )" OCL_HARDWARE_ENCODERS R"( or software
   --no-wifi          only use the cable
   --no-joycons       leave the Joy-Cons alone
-  --config PATH      instead of ~/.config/opencardboardlink/client.conf
+  --config PATH      instead of )" OCL_CONFIG_PATH R"(
   --verbose          print measurements every 5 seconds
 )";
 }

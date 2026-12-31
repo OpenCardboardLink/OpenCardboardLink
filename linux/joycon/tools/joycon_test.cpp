@@ -48,10 +48,8 @@ int main(int argc, char** argv) {
                     "Pulling a trigger vibrates that Joy-Con. Ctrl+C ends.\n", argv[0]);
         return std::strcmp(argv[1], "--help") == 0 ? 0 : 2;
     }
-    struct sigaction action {};
-    action.sa_handler = [](int) { interrupted = 1; };
-    sigaction(SIGINT, &action, nullptr);
-    sigaction(SIGTERM, &action, nullptr);
+    signal(SIGINT, [](int) { interrupted = 1; });
+    signal(SIGTERM, [](int) { interrupted = 1; });
 
     const auto joycons = ocl::make_joycons(ocl::JoyConSettings{});
     joycons->set_head({{}, {0, 1.6f, 0}});

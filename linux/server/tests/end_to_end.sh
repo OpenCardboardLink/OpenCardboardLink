@@ -8,7 +8,9 @@ home=$(mktemp -d) || exit 1
 config=$home/client.conf
 export XDG_CONFIG_HOME="$home"  # pairing must not touch the user's own files
 client_pid=
-trap '[ -n "$client_pid" ] && kill "$client_pid" 2>/dev/null; rm -rf "$home"' EXIT
+end=-INT
+[ -z "$MSYSTEM" ] || end=-KILL  # a program of Windows need not notice the other
+trap '[ -n "$client_pid" ] && kill "$end" "$client_pid" 2>/dev/null; rm -rf "$home"' EXIT
 
 port=$((20000 + $$ % 20000))
 for attempt in 1 2 3 4 5; do
@@ -17,7 +19,7 @@ for attempt in 1 2 3 4 5; do
     client_pid=$!
     "$simulator" --port "$port" "$@"
     result=$?
-    kill -INT "$client_pid"
+    kill "$end" "$client_pid"
     wait "$client_pid"
     client_result=$?
     client_pid=
@@ -25,7 +27,7 @@ for attempt in 1 2 3 4 5; do
     port=$((port + 101))
 done
 [ "$result" -eq 0 ] || exit "$result"
-if [ "$client_result" -ne 0 ]; then
+if [ "$client_result" -ne 0 ] && [ -z "$MSYSTEM" ]; then
     echo "The client ended with $client_result" >&2
     exit 1
 fi

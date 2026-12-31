@@ -200,6 +200,7 @@ Each folder is a library or program with its own tests. They only meet in the he
 
 | Folder | What it is |
 | --- | --- |
+| `cmake/` | What this build shares with the [Windows client](../windows/README.md), which uses most of these folders too |
 | `protocol/` | [OCL Protocol](../docs/PROTOCOL.md), the language between PC and phone |
 | `transport/` | USB (Android Open Accessory), Wi-Fi with its pairing, and TCP to this PC for tests |
 | `joycon/` | [Joy-Cons](joycon/README.md): motion, buttons, simulated position |

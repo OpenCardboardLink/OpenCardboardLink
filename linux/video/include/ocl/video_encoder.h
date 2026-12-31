@@ -9,7 +9,8 @@
 namespace ocl {
 
 enum class VideoCodec : uint8_t { H264 = 1, H265 = 2 };  // same numbers as in the OCL Protocol
-enum class VideoBackend { Auto, Nvenc, Vaapi, Software };
+/** Vaapi is for Linux, Amf (AMD) and Qsv (Intel) are for Windows. */
+enum class VideoBackend { Auto, Nvenc, Vaapi, Amf, Qsv, Software };
 
 struct VideoSettings {
     uint32_t width = 0;   // both eyes side by side; even
@@ -47,7 +48,7 @@ public:
     virtual const char* name() const = 0;
 };
 
-/** Auto tries NVENC, VAAPI, then software. Each is tested with one frame before it is chosen. Null and `error` if none. */
+/** Auto tries NVENC, then VAAPI or on Windows AMF and QSV, then software. Each is tested with one frame before it is chosen. Null and `error` if none. */
 std::unique_ptr<VideoEncoder> make_video_encoder(const VideoSettings& settings, std::string& error);
 
 }  // namespace ocl

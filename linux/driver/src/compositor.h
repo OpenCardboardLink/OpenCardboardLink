@@ -7,11 +7,10 @@
 #include <span>
 #include <vector>
 
+#include "layer.h"
 #include "vulkan.h"
 
 namespace ocl::driver {
-
-inline constexpr size_t kMaxLayers = 16;
 
 /** One eye of one layer. */
 struct LayerEye {
@@ -19,18 +18,6 @@ struct LayerEye {
     vr::VRTextureBounds_t bounds{};
 };
 using Layer = std::array<LayerEye, 2>;
-
-/** Finite, inside the texture and not empty. Swapped ends are fine and mirror the image. */
-bool valid(const vr::VRTextureBounds_t& bounds);
-
-/** What the shaders need to know about one eye of one layer. Same layout as `Push` there. */
-struct LayerPush {
-    float bounds[4];
-    float inner[4];
-    float spread[2];
-    float opaque;
-};
-LayerPush layer_push(const LayerEye& eye, uint32_t out_width, uint32_t out_height, bool opaque);
 
 /** Draws layers over each other into one image with both eyes side by side, and brings it to the CPU. One thread. */
 class Compositor {

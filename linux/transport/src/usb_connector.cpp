@@ -33,9 +33,19 @@ constexpr auto kTryFor = 900ms, kPause = 50ms;
 constexpr auto kSwitchTime = 5s;  // from the start request until the phone is back on the bus
 constexpr int kMaxTries = 3;
 
+#ifdef _WIN32
+constexpr const char* kDenied =
+    "Windows has no fitting driver for the phone. Give it the WinUSB driver with Zadig, see windows/README.md";
+/** libusb finds the device, but only opens those that have the WinUSB driver. */
+bool is_denied(int error) {
+    return error == LIBUSB_ERROR_ACCESS || error == LIBUSB_ERROR_NOT_SUPPORTED || error == LIBUSB_ERROR_NOT_FOUND;
+}
+#else
+bool is_denied(int error) { return error == LIBUSB_ERROR_ACCESS; }
 constexpr const char* kDenied =
     "Cannot open the phone: permission denied. Install the udev rules, see linux/README.md, "
     "then plug the phone in again";
+#endif
 constexpr const char* kBusy = "Another program is using the phone's USB connection. Close it";
 constexpr const char* kNoAccessory = "This phone does not support USB accessories, so it cannot be used over USB";
 constexpr const char* kNoSwitch = "The phone is in accessory mode, but offers no connection. Unplug it and plug it in again";
@@ -238,7 +248,7 @@ private:
         }
         soon = true;
         const auto failed = [&](int error) {
-            if (error == LIBUSB_ERROR_ACCESS) {
+            if (is_denied(error)) {
                 problem = kDenied;
             } else if (error == LIBUSB_ERROR_BUSY) {
                 problem = kBusy;
@@ -285,11 +295,11 @@ private:
         const bool surely = is_surely_android(found.info);
         libusb_device_handle* raw = nullptr;
         if (const int result = libusb_open(found.handle.get(), &raw); result != 0) {
-            if (result == LIBUSB_ERROR_ACCESS && surely) {
+            if (is_denied(result) && surely) {
                 problem = kDenied;
                 soon = true;
-            } else if (result == LIBUSB_ERROR_ACCESS) {
-                if (!k.denied_logged) {
+            } else if (is_denied(result)) {
+                if (!k.denied_logged && result == LIBUSB_ERROR_ACCESS) {
                     log("usb: no permission to ask device %04x:%04x whether it is a phone", found.info.vendor,
                         found.info.product);
                 }

@@ -10,6 +10,7 @@
 #include <memory>
 
 #include "ocl/wifi.h"
+#include "pc.h"
 #include "steamvr.h"
 #include "window.h"
 
@@ -140,13 +141,15 @@ void SetupPage::install_rules() {
 }
 
 void SetupPage::make_report() {
-    const QString script = QStringLiteral(OCL_SOURCE_DIR "/report.sh");
-    if (!QFile::exists(script)) return say("report.sh was not found. It is in the linux folder of the source.");
+    const auto command = server::report_command();
+    if (command.empty()) return say("The script for the report was not found. It is in the folder of the source.");
+    QStringList arguments;
+    for (size_t i = 1; i < command.size(); ++i) arguments << QString::fromStdString(command[i]);
     const QString path = QFileDialog::getSaveFileName(
         this, "Save a report", QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + "/report.txt");
     if (path.isEmpty()) return;
     say("Collecting…");
-    run("/bin/sh", {script}, [this, path](int code, const QByteArray& output) {
+    run(QString::fromStdString(command[0]), arguments, [this, path](int code, const QByteArray& output) {
         if (code != 0 || output.isEmpty()) return say("The report failed.");
         QFile file(path);
         if (!file.open(QIODevice::WriteOnly) || file.write(output) != output.size())

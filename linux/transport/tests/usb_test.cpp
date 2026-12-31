@@ -214,8 +214,12 @@ TEST(permission_denied) {
     p->open_error = LIBUSB_ERROR_ACCESS;
     fake::plug_in(p);
     CHECK(elapsed([&] { CHECK(!b.connect()); }) < 1200ms);
+#ifdef _WIN32
+    CHECK(b.problem_has("Zadig"));
+#else
     CHECK(b.problem_has("permission denied"));
     CHECK(b.problem_has("linux/README.md"));
+#endif
     // It works as soon as access is there, without plugging in again.
     fake::locked([&] { p->open_error = 0; });
     CHECK(b.connect() != nullptr);

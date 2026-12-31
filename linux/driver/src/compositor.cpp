@@ -1,7 +1,6 @@
 #include "compositor.h"
 
 #include <algorithm>
-#include <cmath>
 #include <cstring>
 
 #include "layer_frag.h"
@@ -16,31 +15,6 @@ constexpr VkImageSubresourceRange kWhole{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 constexpr uint64_t kGpuTimeoutNs = 2'000'000'000;
 
 }  // namespace
-
-bool valid(const vr::VRTextureBounds_t& b) {
-    for (const float v : {b.uMin, b.vMin, b.uMax, b.vMax}) {
-        if (!(v >= 0 && v <= 1)) return false;  // NaN too
-    }
-    return b.uMin != b.uMax && b.vMin != b.vMax;
-}
-
-LayerPush layer_push(const LayerEye& eye, uint32_t out_width, uint32_t out_height, bool opaque) {
-    const auto& b = eye.bounds;
-    LayerPush push{{b.uMin, b.vMin, b.uMax, b.vMax}, {}, {}, opaque ? 1.0f : 0.0f};
-    const float size[2] = {static_cast<float>(eye.image->width), static_cast<float>(eye.image->height)};
-    const float out[2] = {static_cast<float>(out_width), static_cast<float>(out_height)};
-    for (int i = 0; i < 2; ++i) {
-        const float low = std::min(push.bounds[i], push.bounds[i + 2]),
-                    high = std::max(push.bounds[i], push.bounds[i + 2]);
-        // Half a texel inside, so that the other eye does not bleed in when both share a texture.
-        const float half = std::min(0.5f / size[i], (high - low) / 2);
-        push.inner[i] = low + half;
-        push.inner[i + 2] = high - half;
-        const float texels = (high - low) * size[i] / out[i];  // per pixel
-        push.spread[i] = std::max(texels / 2 - 1, 0.0f) / size[i];
-    }
-    return push;
-}
 
 std::unique_ptr<Compositor> Compositor::create(const Gpu& gpu) {
     std::unique_ptr<Compositor> c(new Compositor(gpu));
@@ -338,7 +312,7 @@ void Compositor::record(std::span<const Layer> layers) {
             const VkRect2D area{{static_cast<int32_t>(eye * eye_width), 0}, {eye_width, height_}};
             const VkViewport viewport{static_cast<float>(area.offset.x), 0, static_cast<float>(eye_width),
                                       static_cast<float>(height_),       0, 1};
-            const LayerPush push = layer_push(source, eye_width, height_, i == 0);
+            const LayerPush push = layer_push(source.bounds, source.image->width, source.image->height, eye_width, height_, i == 0);
             gpu_.CmdSetViewport(command_, 0, 1, &viewport);
             gpu_.CmdSetScissor(command_, 0, 1, &area);
             gpu_.CmdBindDescriptorSets(command_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set, 0, nullptr);

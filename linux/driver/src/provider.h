@@ -10,7 +10,7 @@
 #include <optional>
 
 #include "controller.h"
-#include "direct_mode.h"
+#include "frames.h"
 #include "frame_sink.h"
 #include "hmd.h"
 #include "link.h"

@@ -178,7 +178,7 @@ std::unique_ptr<VideoEncoder> VideoPipeline::choose_encoder(VideoSettings settin
     };
     // H.265 saves bits, but only hardware is fast enough for it.
     if ((codecs & protocol::kCodecH265) != 0 && config_.codec != CodecChoice::H264) {
-        for (const VideoBackend backend : {VideoBackend::Nvenc, VideoBackend::Vaapi}) {
+        for (const VideoBackend backend : {VideoBackend::Nvenc, VideoBackend::Vaapi, VideoBackend::Amf, VideoBackend::Qsv}) {
             if (config_.encoder != VideoBackend::Auto && config_.encoder != backend) continue;
             if (auto encoder = make(VideoCodec::H265, backend)) return encoder;
         }

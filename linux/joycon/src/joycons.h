@@ -2,7 +2,7 @@
 
 #include <memory>
 
-#include "hidraw.h"
+#include "bus.h"
 #include "ocl/joycon.h"
 
 namespace ocl::joycon {

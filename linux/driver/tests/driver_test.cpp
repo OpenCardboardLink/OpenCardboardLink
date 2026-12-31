@@ -1,6 +1,4 @@
 // Loads the built driver library into a fake vrserver and plays the PC client.
-#include <unistd.h>
-
 #include <fstream>
 #include <sstream>
 #include <thread>
@@ -15,7 +13,7 @@ using namespace ocl::test;
 
 namespace {
 
-const std::string kName = "ocl.driver_test." + std::to_string(getpid());
+const std::string kName = "ocl.driver_test." + std::to_string(now_ns());
 
 ipc::HmdConfig a_config() {
     ipc::HmdConfig c;
@@ -101,7 +99,9 @@ TEST(phone_present_from_the_start) {
     CHECK_NEAR(server.number(phone, vr::Prop_DisplayFrequency_Float), 60, 1e-6);
     CHECK_NEAR(server.number(phone, vr::Prop_UserIpdMeters_Float), 0.064, 1e-6);
     CHECK(!server.flag(phone, vr::Prop_IsOnDesktop_Bool));
+#ifndef _WIN32
     CHECK(server.setting_was_set("enableLinuxVulkanAsync=false"));
+#endif
     CHECK(server.render_width == 640 && server.render_height == 720);
     CHECK_NEAR(server.eyes[0].m[0][3], -0.032, 1e-6);
     CHECK_NEAR(server.eyes[1].m[0][3], 0.032, 1e-6);
@@ -317,12 +317,14 @@ TEST(no_shared_textures) {
     serving.join();
     auto* frames = static_cast<vr::IVRDriverDirectModeComponent*>(
         server.at(0).driver->GetComponent(vr::IVRDriverDirectModeComponent_Version));
-    vr::IVRDriverDirectModeComponent::SwapTextureSetDesc_t desc{64, 64, VK_FORMAT_R8G8B8A8_SRGB, 1};
+    vr::IVRDriverDirectModeComponent::SwapTextureSetDesc_t desc{64, 64, 29, 1};
     vr::IVRDriverDirectModeComponent::SwapTextureSet_t set{};
     set.rSharedTextureHandles[0] = 5;
     frames->CreateSwapTextureSet(1, &desc, &set);
+#ifndef _WIN32  // there the driver makes the textures by itself
     CHECK(set.rSharedTextureHandles[0] == 0);
     CHECK(server.logged("version 2.5"));
+#endif
     vr::IVRDriverDirectModeComponent::SubmitLayerPerEye_t eyes[2]{};
     frames->SubmitLayer(eyes);
     frames->Present(0);

@@ -1,11 +1,10 @@
-#include <signal.h>
-
 #include <atomic>
 #include <cstdio>
 
 #include "client.h"
 #include "ocl/log.h"
 #include "ocl/wifi.h"
+#include "pc.h"
 #include "steamvr.h"
 
 using namespace ocl;
@@ -15,8 +14,6 @@ namespace {
 
 std::atomic<bool> g_stop{false};
 static_assert(std::atomic<bool>::is_always_lock_free);  // so that the signal handler may set it
-
-void on_signal(int) { g_stop = true; }
 
 /** Changes nothing on the PC or the phone. */
 int status_check(const Config& config) {
@@ -48,13 +45,7 @@ int change_driver(const Options& options, bool add) {
 }
 
 int run(const Options& options) {
-    struct sigaction action = {};
-    action.sa_handler = on_signal;
-    action.sa_flags = static_cast<int>(SA_RESETHAND);  // a second Ctrl+C ends the program at once
-    sigemptyset(&action.sa_mask);
-    sigaction(SIGINT, &action, nullptr);
-    sigaction(SIGTERM, &action, nullptr);
-    signal(SIGPIPE, SIG_IGN);
+    prepare_program([] { g_stop = true; });
 
     std::string error;
     auto server = make_server(options, error);

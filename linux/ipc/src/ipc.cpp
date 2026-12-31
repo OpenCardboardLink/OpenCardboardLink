@@ -9,20 +9,12 @@
 
 #include <cerrno>
 #include <cstring>
-#include <type_traits>
 
+#include "message.h"
 #include "ocl/clock.h"
 
 namespace ocl::ipc {
 namespace {
-
-constexpr uint32_t kMagic = 0x49434C4F;
-
-/** First datagram in each direction. */
-struct Greeting {
-    uint32_t magic = kMagic;
-    uint32_t version = kVersion;
-};
 
 socklen_t make_address(const std::string& name, sockaddr_un& address) {
     address = {};
@@ -67,32 +59,6 @@ bool greet(int socket, std::chrono::milliseconds timeout) {
            theirs.version == kVersion;
 }
 
-uint64_t page_align(uint64_t size) { return (size + 4095) & ~uint64_t{4095}; }
-
-/** Reads the message with that index out of the datagram. */
-template <class Variant, size_t I = 0>
-bool unpack(uint32_t index, const uint8_t* data, size_t size, Variant& out) {
-    if constexpr (I == std::variant_size_v<Variant>) {
-        return false;
-    } else {
-        if (index != I) return unpack<Variant, I + 1>(index, data, size, out);
-        using T = std::variant_alternative_t<I, Variant>;
-        static_assert(std::is_trivially_copyable_v<T>);
-        if (size != sizeof(T)) return false;
-        T message;
-        std::memcpy(static_cast<void*>(&message), data, sizeof message);
-        out = message;
-        return true;
-    }
-}
-
-template <class Variant>
-struct LargestOf;
-template <class... T>
-struct LargestOf<std::variant<T...>> {
-    static constexpr size_t value = std::max({sizeof(T)...});
-};
-
 }  // namespace
 
 Fd& Fd::operator=(Fd&& other) noexcept {
@@ -109,7 +75,7 @@ Fd::~Fd() {
 
 std::unique_ptr<FrameMemory> FrameMemory::create(uint32_t width, uint32_t height) {
     if (width == 0 || height == 0 || width > kMaxFrameSide || height > kMaxFrameSide) return nullptr;
-    FrameBuffers layout{width, height, width * 4, page_align(uint64_t{width} * 4 * height)};
+    const FrameBuffers layout = layout_for(width, height);
     Fd fd(memfd_create("ocl-frames", MFD_CLOEXEC | MFD_ALLOW_SEALING));
     const uint64_t total = layout.slot_bytes * kFrameSlots;
     if (!fd || ftruncate(fd.get(), static_cast<off_t>(total)) != 0) return nullptr;
@@ -121,11 +87,7 @@ std::unique_ptr<FrameMemory> FrameMemory::create(uint32_t width, uint32_t height
 }
 
 std::unique_ptr<FrameMemory> FrameMemory::map(const FrameBuffers& layout, Fd fd) {
-    if (!fd || layout.width == 0 || layout.height == 0 || layout.width > kMaxFrameSide ||
-        layout.height > kMaxFrameSide || layout.stride < layout.width * 4 || layout.stride > kMaxFrameSide * 8 ||
-        layout.slot_bytes < uint64_t{layout.stride} * layout.height || layout.slot_bytes > (uint64_t{1} << 30)) {
-        return nullptr;
-    }
+    if (!fd || !sane(layout)) return nullptr;
     const uint64_t total = layout.slot_bytes * kFrameSlots;
     const int seals = fcntl(fd.get(), F_GET_SEALS);
     const off_t size = lseek(fd.get(), 0, SEEK_END);
@@ -138,7 +100,13 @@ std::unique_ptr<FrameMemory> FrameMemory::map(const FrameBuffers& layout, Fd fd)
 FrameMemory::~FrameMemory() { munmap(base_, layout_.slot_bytes * kFrameSlots); }
 
 template <class Out, class In>
-bool Channel<Out, In>::send(const Out& message, int fd) {
+Channel<Out, In>::Channel(Fd socket) : socket_(std::move(socket)) {}
+
+template <class Out, class In>
+Channel<Out, In>::~Channel() = default;
+
+template <class Out, class In>
+bool Channel<Out, In>::send(const Out& message, NativeFd fd) {
     if (closed_) return false;
     uint32_t index = static_cast<uint32_t>(message.index());
     return std::visit(

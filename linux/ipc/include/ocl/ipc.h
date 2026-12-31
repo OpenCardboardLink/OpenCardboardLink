@@ -17,7 +17,7 @@
  * Connection between the PC client (opencardboardlink) and the SteamVR driver, which SteamVR loads into its own process.
  *
  * It is an abstract Unix socket, because SteamVR runs in a container that shares neither /tmp nor $XDG_RUNTIME_DIR
- * for certain. Both ends accept only peers with the same user ID. It is not the OCL Protocol, and both ends come from the
+ * for certain. Both ends accept only peers with the same user ID. On Windows it is a named pipe. It is not the OCL Protocol, and both ends come from the
  * same build: another version is refused.
  */
 namespace ocl::ipc {
@@ -53,7 +53,7 @@ struct FrameDone {
 
 // Driver to PC client.
 
-/** Comes with a memfd holding kFrameSlots images of `slot_bytes` each, one after another. Replaces an earlier one. */
+/** Comes with a memfd (on Windows the handle of a file mapping) holding kFrameSlots images of `slot_bytes` each, one after another. Replaces an earlier one. */
 struct FrameBuffers {
     uint32_t width = 0, height = 0;  // both eyes side by side
     uint32_t stride = 0;             // bytes per row, R8G8B8A8 sRGB
@@ -70,24 +70,32 @@ struct FrameReady {
 using ToDriver = std::variant<HmdConfig, Tracking, FrameDone>;
 using ToServer = std::variant<FrameBuffers, FrameReady, Haptic>;
 
+#ifdef _WIN32
+using NativeFd = void*;  // a HANDLE; INVALID_HANDLE_VALUE is never kept
+inline constexpr NativeFd kNoFd = nullptr;
+#else
+using NativeFd = int;
+inline constexpr NativeFd kNoFd = -1;
+#endif
+
 /** Owns a file descriptor. */
 class Fd {
 public:
     Fd() = default;
-    explicit Fd(int fd) : fd_(fd) {}
+    explicit Fd(NativeFd fd) : fd_(fd) {}
     Fd(Fd&& other) noexcept : fd_(other.release()) {}
     Fd& operator=(Fd&& other) noexcept;
     ~Fd();
-    int get() const { return fd_; }
-    int release() {
-        const int fd = fd_;
-        fd_ = -1;
+    NativeFd get() const { return fd_; }
+    NativeFd release() {
+        const NativeFd fd = fd_;
+        fd_ = kNoFd;
         return fd;
     }
-    explicit operator bool() const { return fd_ >= 0; }
+    explicit operator bool() const { return fd_ != kNoFd; }
 
 private:
-    int fd_ = -1;
+    NativeFd fd_ = kNoFd;
 };
 
 /** kFrameSlots images in shared memory, mapped until destroyed. */
@@ -102,7 +110,7 @@ public:
     FrameMemory& operator=(const FrameMemory&) = delete;
 
     const FrameBuffers& layout() const { return layout_; }
-    int fd() const { return fd_.get(); }
+    NativeFd fd() const { return fd_.get(); }
     /** slot < kFrameSlots */
     std::span<uint8_t> slot(uint32_t slot) const {
         return {base_ + slot * layout_.slot_bytes, static_cast<size_t>(layout_.slot_bytes)};
@@ -121,10 +129,11 @@ enum class Status { Ok, Timeout, Closed };
 template <class Out, class In>
 class Channel {
 public:
-    explicit Channel(Fd socket) : socket_(std::move(socket)) {}
+    explicit Channel(Fd socket);
+    ~Channel();
 
     /** Never blocks: a full socket drops the message and returns false. `fd` is only for FrameBuffers. */
-    bool send(const Out& message, int fd = -1);
+    bool send(const Out& message, NativeFd fd = kNoFd);
 
     /** `fd` receives the descriptor sent with FrameBuffers. */
     Status receive(In& message, Fd& fd, std::chrono::milliseconds timeout);
@@ -133,7 +142,12 @@ public:
     void close();
 
 private:
+#ifdef _WIN32
+    struct Pipe;
+    const std::unique_ptr<Pipe> pipe_;
+#else
     Fd socket_;
+#endif
     std::atomic<bool> closed_{false};
 };
 
@@ -157,6 +171,9 @@ public:
 private:
     explicit Listener(Fd socket) : socket_(std::move(socket)) {}
     Fd socket_;
+#ifdef _WIN32
+    std::string name_;
+#endif
 };
 
 }  // namespace ocl::ipc

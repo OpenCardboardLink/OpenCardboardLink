@@ -290,8 +290,18 @@ void for_each_nal(std::span<const uint8_t> annex_b, const std::function<void(std
     const uint8_t* const end = annex_b.data() + annex_b.size();
     const auto find = [end](const uint8_t* from) {
         const size_t left = static_cast<size_t>(end - from);
+#ifdef _WIN32
+        // Looks for the 1, which is rarer than zeros.
+        for (const uint8_t* at = from + 2; left > 2 && at < end; ++at) {
+            at = static_cast<const uint8_t*>(std::memchr(at, 1, static_cast<size_t>(end - at)));
+            if (!at) return end;
+            if (at[-1] == 0 && at[-2] == 0) return at - 2;
+        }
+        return end;
+#else
         const void* at = left ? memmem(from, left, kPrefix, sizeof kPrefix) : nullptr;
         return at ? static_cast<const uint8_t*>(at) : end;
+#endif
     };
     const uint8_t* at = find(annex_b.data());
     while (at != end) {

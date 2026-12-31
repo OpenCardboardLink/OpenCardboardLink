@@ -5,7 +5,7 @@
 #include <atomic>
 #include <mutex>
 
-#include "direct_mode.h"
+#include "frames.h"
 #include "ocl/hand.h"
 #include "ocl/ipc.h"
 #include "vsync.h"

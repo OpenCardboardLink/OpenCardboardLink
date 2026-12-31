@@ -1,13 +1,17 @@
-// Sends textures through the built driver library and looks at the pixels the PC client gets. Needs a Vulkan device; a
-// software one such as Mesa's lavapipe will do.
-#include <unistd.h>
-
+// Sends textures through the built driver library and looks at the pixels the PC client gets. Needs a GPU, but a software
+// one such as Mesa's lavapipe or Windows' WARP will do.
+#include <cmath>
 #include <cstring>
 #include <thread>
 
 #include "fake_vrserver.h"
 #include "ocl/clock.h"
 #include "ocl/test.h"
+#ifdef _WIN32
+#include "d3d11_resources.h"
+#else
+#include "vulkan_resources.h"
+#endif
 
 using namespace ocl;
 using namespace ocl::test;
@@ -16,7 +20,7 @@ using DirectModeApi = vr::IVRDriverDirectModeComponent;
 namespace {
 
 constexpr uint32_t kWidth = 64, kHeight = 48;  // of an eye
-const std::string kName = "ocl.driver_frames_test." + std::to_string(getpid());
+const std::string kName = "ocl.driver_frames_test." + std::to_string(now_ns());
 
 using Color = std::array<uint8_t, 4>;
 
@@ -35,7 +39,7 @@ struct Session {
     DirectModeApi* frames = nullptr;
 
     Session() {
-        server.resources = resources.get();
+        server.resources = resources->manager();
         std::string error;
         listener = ipc::Listener::open(error, kName);
         std::thread serving([&] { connect(kWidth, kHeight); });
@@ -93,7 +97,7 @@ struct Session {
     }
 
     void present() {
-        frames->Present(0);
+        frames->Present(resources->sync());
         frames->PostPresent(nullptr);
     }
 
@@ -131,8 +135,8 @@ void check_color(const char* what, uint32_t x, uint32_t y, Color got, std::array
 TEST(two_layers_with_bounds_and_flips) {
     Session s;
     // The scene: one texture per eye, the right one upside down like OpenGL's.
-    const auto left = s.create(kWidth, kHeight, VK_FORMAT_R8G8B8A8_SRGB);
-    const auto right = s.create(kWidth, kHeight, VK_FORMAT_R8G8B8A8_SRGB);
+    const auto left = s.create(kWidth, kHeight, FakeResources::kRgba);
+    const auto right = s.create(kWidth, kHeight, FakeResources::kRgba);
     const auto scene = [](uint32_t x, uint32_t y, uint8_t eye) {
         return Color{static_cast<uint8_t>(x * 4), static_cast<uint8_t>(y * 5), static_cast<uint8_t>(eye * 200 + 20), 0};
     };
@@ -140,7 +144,7 @@ TEST(two_layers_with_bounds_and_flips) {
     s.resources->paint(right.rSharedTextureHandles[1],
                        [&](uint32_t x, uint32_t y) { return scene(x, kHeight - 1 - y, 1); });
     // The overlay: both eyes in one texture, blue and red swapped. Its upper half is clear, the lower one half covered.
-    const auto overlay = s.create(kWidth * 2, kHeight, VK_FORMAT_B8G8R8A8_UNORM);
+    const auto overlay = s.create(kWidth * 2, kHeight, FakeResources::kBgraUnmarked);
     s.resources->paint(overlay.rSharedTextureHandles[2], [&](uint32_t x, uint32_t y) {
         if (y < kHeight / 2) return Color{0, 0, 0, 0};
         return x < kWidth ? Color{0, 0, 100, 128} : Color{100, 0, 0, 128};
@@ -177,7 +181,7 @@ TEST(two_layers_with_bounds_and_flips) {
 TEST(part_of_a_texture_is_stretched_without_bleeding) {
     Session s;
     // Red and green halves next to each other; each eye must see only its own colour, up to the edge.
-    const auto set = s.create(32, 16, VK_FORMAT_R8G8B8A8_SRGB);
+    const auto set = s.create(32, 16, FakeResources::kRgba);
     s.resources->paint(set.rSharedTextureHandles[0],
                        [](uint32_t x, uint32_t) { return x < 16 ? Color{255, 0, 0, 255} : Color{0, 255, 0, 255}; });
     s.submit(set.rSharedTextureHandles[0], {0, 0, 0.5f, 1}, set.rSharedTextureHandles[0], {0.5f, 0, 1, 1});
@@ -193,7 +197,7 @@ TEST(part_of_a_texture_is_stretched_without_bleeding) {
 
 TEST(frames_are_dropped_while_the_client_is_busy) {
     Session s;
-    const auto set = s.create(kWidth, kHeight, VK_FORMAT_R8G8B8A8_SRGB);
+    const auto set = s.create(kWidth, kHeight, FakeResources::kRgba);
     s.resources->paint(set.rSharedTextureHandles[0], [](uint32_t, uint32_t) { return Color{1, 2, 3, 255}; });
     const uint64_t texture = set.rSharedTextureHandles[0];
     std::vector<ipc::FrameReady> got;
@@ -219,9 +223,9 @@ TEST(frames_are_dropped_while_the_client_is_busy) {
 
 TEST(destroyed_textures_are_skipped) {
     Session s;
-    const auto scene = s.create(kWidth, kHeight, VK_FORMAT_R8G8B8A8_SRGB, 1);
-    const auto overlay = s.create(kWidth, kHeight, VK_FORMAT_R8G8B8A8_SRGB, 2);
-    const auto depth = s.create(kWidth, kHeight, VK_FORMAT_D32_SFLOAT, 1);
+    const auto scene = s.create(kWidth, kHeight, FakeResources::kRgba, 1);
+    const auto overlay = s.create(kWidth, kHeight, FakeResources::kRgba, 2);
+    const auto depth = s.create(kWidth, kHeight, FakeResources::kDepth, 1);
     s.resources->paint(scene.rSharedTextureHandles[0], [](uint32_t, uint32_t) { return Color{50, 60, 70, 255}; });
     const auto submit = [&](uint64_t a, uint64_t b) {
         s.submit(a, kFull, a, kFull);
@@ -245,7 +249,7 @@ TEST(destroyed_textures_are_skipped) {
 
 TEST(menus_are_shown_without_a_game) {
     Session s;
-    const auto menu = s.create(kWidth, kHeight, VK_FORMAT_R8G8B8A8_SRGB);
+    const auto menu = s.create(kWidth, kHeight, FakeResources::kRgba);
     s.resources->paint(menu.rSharedTextureHandles[0], [](uint32_t, uint32_t) { return Color{50, 60, 70, 255}; });
     const uint64_t texture = menu.rSharedTextureHandles[0];
     s.submit(0, {0, 0, 0, 0}, 0, {0, 0, 0, 0});
@@ -261,7 +265,7 @@ TEST(menus_are_shown_without_a_game) {
 
 TEST(the_log_tells_why_the_picture_stops) {
     Session s;
-    const auto set = s.create(kWidth, kHeight, VK_FORMAT_R8G8B8A8_SRGB);
+    const auto set = s.create(kWidth, kHeight, FakeResources::kRgba);
     for (const uint64_t texture : set.rSharedTextureHandles)
         s.resources->paint(texture, [](uint32_t, uint32_t) { return Color{1, 2, 3, 255}; });
     // SteamVR presents 60 times a second until the driver's log says this.
@@ -285,22 +289,23 @@ TEST(the_log_tells_why_the_picture_stops) {
 
 TEST(textures_of_others_are_skipped_and_left_alone) {
     Session s;
-    vr::SharedTextureHandle_t other = 0;
-    CHECK(s.resources->NewSharedVulkanImage(VK_FORMAT_R8G8B8A8_SRGB, kWidth, kHeight, true, false, false, false, true, 1,
-                                            1, 0, driver::kSharedImageUsage, &other));
+    const vr::SharedTextureHandle_t other = s.resources->make_foreign(kWidth, kHeight);
+    CHECK(other != 0);
     s.submit(other, kFull, other, kFull);
     s.present();
     ipc::FrameReady frame;
     CHECK(!s.next(frame, 100));
+#ifndef _WIN32
     CHECK(s.resources->alive() == 1);  // looking at it took nothing away
-    s.resources->UnrefResource(other);
+#endif
+    s.resources->release_foreign(other);
     CHECK(s.resources->alive() == 0);  // and kept nothing
 }
 
 TEST(indices_rotate) {
     Session s;
-    const auto a = s.create(kWidth, kHeight, VK_FORMAT_R8G8B8A8_SRGB);
-    const auto b = s.create(kWidth, kHeight, VK_FORMAT_R8G8B8A8_SRGB);
+    const auto a = s.create(kWidth, kHeight, FakeResources::kRgba);
+    const auto b = s.create(kWidth, kHeight, FakeResources::kRgba);
     vr::SharedTextureHandle_t handles[2] = {a.rSharedTextureHandles[0], b.rSharedTextureHandles[0]};
     for (uint32_t i = 0; i < 6; ++i) {
         uint32_t indices[2] = {9, 9};
@@ -315,7 +320,7 @@ TEST(indices_rotate) {
 
 TEST(a_new_client_gets_frames_in_its_size) {
     Session s;
-    const auto set = s.create(kWidth, kHeight, VK_FORMAT_R8G8B8A8_SRGB);
+    const auto set = s.create(kWidth, kHeight, FakeResources::kRgba);
     s.resources->paint(set.rSharedTextureHandles[0], [](uint32_t, uint32_t) { return Color{10, 200, 30, 255}; });
     const uint64_t texture = set.rSharedTextureHandles[0];
     // SteamVR goes on presenting the whole time, as fast as it is allowed to.
@@ -345,7 +350,7 @@ TEST(a_new_client_gets_frames_in_its_size) {
 
 int main() {
     if (!FakeResources::create()) {
-        std::printf("skipped: no Vulkan device\n");
+        std::printf("skipped: no GPU to test with\n");
         return 77;
     }
     return run_all();

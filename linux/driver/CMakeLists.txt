@@ -20,8 +20,8 @@ endforeach()
 
 # Everything but the entry point, so that the tests can use the parts too.
 add_library(ocl_driver_core STATIC
-  src/compositor.cpp src/controller.cpp src/convert.cpp src/direct_mode.cpp src/frame_sink.cpp src/hmd.cpp src/link.cpp
-  src/provider.cpp src/vsync.cpp src/vulkan.cpp ${OCL_SHADER_HEADERS})
+  src/compositor.cpp src/controller.cpp src/convert.cpp src/direct_mode.cpp src/frame_sink.cpp src/hmd.cpp src/layer.cpp
+  src/link.cpp src/presents.cpp src/provider.cpp src/vsync.cpp src/vulkan.cpp ${OCL_SHADER_HEADERS})
 target_include_directories(ocl_driver_core PUBLIC src PRIVATE ${OCL_SHADER_DIR})
 target_include_directories(ocl_driver_core SYSTEM PUBLIC third_party/openvr ${VULKAN_INCLUDE_DIR})
 target_link_libraries(ocl_driver_core PUBLIC ocl_ipc Threads::Threads ${CMAKE_DL_LIBS})
@@ -64,7 +64,7 @@ install(DIRECTORY resources/input resources/settings
 if(BUILD_TESTING)
   ocl_test(driver_convert_test SOURCES tests/convert_test.cpp LIBS ocl_driver_core)
   foreach(test driver_test driver_frames_test)
-    ocl_test(${test} SOURCES tests/${test}.cpp tests/fake_vrserver.cpp LIBS ocl_driver_core)
+    ocl_test(${test} SOURCES tests/${test}.cpp tests/fake_vrserver.cpp tests/vulkan_resources.cpp LIBS ocl_driver_core)
     target_compile_definitions(${test} PRIVATE DRIVER_DIR="${OCL_DRIVER_DIR}")
     add_dependencies(${test} ocl_driver)
     set_tests_properties(${test} PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)

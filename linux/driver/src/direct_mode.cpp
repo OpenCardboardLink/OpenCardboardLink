@@ -21,11 +21,7 @@ namespace ocl::driver {
 namespace {
 
 constexpr uint64_t kWriterTimeoutNs = 500'000'000;  // a slow game's picture is better than none
-constexpr uint64_t kFlowWindowNs = 2'000'000'000;
-constexpr uint32_t kFewPictures = 20;  // in such a window
-constexpr uint32_t kLoggedFlows = 60;
 constexpr uint32_t kLoggedSets = 40;
-constexpr size_t kExplainedTextures = 12;
 
 bool is_depth(VkFormat format) { return format >= VK_FORMAT_D16_UNORM && format <= VK_FORMAT_D32_SFLOAT_S8_UINT; }
 
@@ -91,9 +87,9 @@ bool DirectMode::Frame::uses(const Set* set, uint32_t slot) const {
 
 DirectMode::DirectMode(FrameSink& sink, const Vsync& vsync, std::string gpu, uint32_t unsynced_delay_ms)
     : sink_(sink),
-      vsync_(vsync),
       gpu_name_(std::move(gpu)),
-      unsynced_delay_ns_(uint64_t{unsynced_delay_ms} * 1'000'000) {
+      unsynced_delay_ns_(uint64_t{unsynced_delay_ms} * 1'000'000),
+      presents_(vsync) {
     thread_ = std::thread([this] { run(); });
 }
 
@@ -105,10 +101,6 @@ DirectMode::~DirectMode() {
     }
     work_.notify_all();
     thread_.join();
-    if (sent_ + dropped_ > 0) {
-        log("%llu frames sent, %llu dropped", static_cast<unsigned long long>(sent_),
-            static_cast<unsigned long long>(dropped_));
-    }
     for (const auto& set : sets_) release(*set);
     compositor_.reset();
     if (stuck_) {
@@ -276,13 +268,8 @@ void DirectMode::SubmitLayer(const SubmitLayerPerEye_t (&eyes)[2]) {
 
 void DirectMode::Present(vr::SharedTextureHandle_t) {
     const uint64_t now = now_ns();
-    const uint64_t vsync = vsync_.count();
     std::lock_guard lock(mutex_);
-    const uint64_t passed = vsync - last_present_vsync_;
-    missed_vsyncs_ =
-        last_present_vsync_ != 0 && passed > 1 ? static_cast<uint32_t>(std::min<uint64_t>(passed - 1, 1000)) : 0;
-    last_present_vsync_ = vsync;
-    ++flow_.presents;
+    presents_.begin();
 
     Frame frame;
     frame.present_ns = now;
@@ -308,13 +295,11 @@ void DirectMode::Present(vr::SharedTextureHandle_t) {
     }
     submitted_.clear();
     if (frame.layers.empty()) {
-        ++flow_.empty;
+        presents_.shows_nothing();
         return;
     }
     const Eye& first = frame.layers[0][0];
-    const auto shown = first.set->slots[first.slot].handle;
-    if (shown != last_shown_) ++flow_.fresh;
-    last_shown_ = shown;
+    presents_.shows(first.set->slots[first.slot].handle);
     if (disabled_ || stopping_) return;
     for (const auto& eyes : frame.layers) {
         for (int eye = 0; eye < 2; ++eye) {
@@ -338,15 +323,10 @@ void DirectMode::Present(vr::SharedTextureHandle_t) {
 }
 
 void DirectMode::explain(vr::SharedTextureHandle_t handle, const Eye& eye) {
-    if (explained_.size() >= kExplainedTextures || std::ranges::find(explained_, handle) != explained_.end()) return;
-    explained_.push_back(handle);
-    if (!handle) return log("SteamVR has shown a layer without a texture");
     const char* why = !eye.set                              ? "it was not made by this driver, or is gone already"
                       : !eye.set->slots[eye.slot].image.view ? "this driver could not read it"
                                                              : "its bounds make no sense";
-    log("Cannot show texture 0x%llx: %s (bounds %g %g %g %g)", static_cast<unsigned long long>(handle), why,
-        static_cast<double>(eye.bounds.uMin), static_cast<double>(eye.bounds.vMin),
-        static_cast<double>(eye.bounds.uMax), static_cast<double>(eye.bounds.vMax));
+    if (!presents_.explain(handle, eye.bounds, why) || !handle) return;
     auto* manager = vr::VRIPCResourceManager();
     if (eye.set || !manager) return;
     // On Linux, games are known to show images of their own (openvr issue 1884). Tells whether that is the case here.
@@ -362,29 +342,21 @@ void DirectMode::explain(vr::SharedTextureHandle_t handle, const Eye& eye) {
 }
 
 void DirectMode::PostPresent(const Throttling_t*) {
-    // SteamVR takes its rhythm from the vsync events. Holding it here until the next one would make it miss its own
-    // deadlines, so this only slows down presents that come much faster than the display.
-    sleep_until(last_post_present_ns_ + vsync_.interval_ns() / 2);
-    last_post_present_ns_ = now_ns();
+    presents_.pace();
 }
 
 void DirectMode::GetFrameTiming(vr::DriverDirectMode_FrameTiming* timing) {
     std::lock_guard lock(mutex_);
-    if (timing->m_nSize >= sizeof *timing) {
-        timing->m_nNumFramePresents = 1;
-        timing->m_nNumMisPresented = 0;
-        timing->m_nNumDroppedFrames = missed_vsyncs_;
-    }
-    timing->m_nReprojectionFlags = 0;  // a request came in here, and the header wants it cleared in any case
+    presents_.timing(timing);
 }
 
 void DirectMode::run() {
     std::unique_lock lock(mutex_);
     for (;;) {
         const uint64_t now = now_ns();
-        const uint64_t window_end = flow_.start_ns + kFlowWindowNs;
+        const uint64_t window_end = presents_.window_end();
         if (now >= window_end) {
-            report_flow();
+            presents_.report(sink_.wanted());
             continue;
         }
         const auto changed = [this] { return stopping_ || pending_; };
@@ -402,29 +374,8 @@ void DirectMode::run() {
 }
 
 void DirectMode::dropped(const char* why) {
-    if (dropped_++ == 0) log("First dropped frame: %s", why);
     std::lock_guard lock(mutex_);
-    ++flow_.dropped;
-    flow_.why = why;
-}
-
-void DirectMode::report_flow() {
-    const Flow flow = std::exchange(flow_, Flow{});
-    flow_.start_ns = now_ns();
-    if (!sink_.wanted() || sent_ == 0 || flow.start_ns == 0) return;  // nobody looks, or it has not begun
-    const char* state = !flow.presents                ? "Picture stopped: SteamVR shows nothing"
-                        : flow.empty == flow.presents ? "Picture stopped: SteamVR names no texture to show"
-                        : !flow.sent && flow.why      ? flow.why
-                        : !flow.sent                  ? "Picture stopped"
-                        : !flow.fresh              ? "Picture stands still: SteamVR shows the same one again and again"
-                        : flow.sent < kFewPictures ? "Few pictures"
-                                                   : "Pictures flow";
-    if (state == flow_state_ || flows_logged_ >= kLoggedFlows) return;
-    flow_state_ = state;
-    ++flows_logged_;
-    log("%s (in %.1f s: shown %u times, %u without a texture, %u new; %u sent, %u dropped, slowest wait %.0f ms)",
-        state, static_cast<double>(flow_.start_ns - flow.start_ns) / 1e9, flow.presents, flow.empty, flow.fresh,
-        flow.sent, flow.dropped, static_cast<double>(flow.slowest_wait_ns) / 1e6);
+    presents_.dropped(why);
 }
 
 void DirectMode::process(const Frame& frame, const Gpu& gpu) {
@@ -435,7 +386,7 @@ void DirectMode::process(const Frame& frame, const Gpu& gpu) {
     const bool written = wait_until_written(frame);
     {
         std::lock_guard lock(mutex_);
-        flow_.slowest_wait_ns = std::max(flow_.slowest_wait_ns, now_ns() - waiting_since);
+        presents_.waited(now_ns() - waiting_since);
     }
     if (!written) {
         sink_.cancel(*lease);
@@ -466,13 +417,15 @@ void DirectMode::process(const Frame& frame, const Gpu& gpu) {
         return dropped("drawing failed");
     }
     ipc::FrameReady ready;
-    ready.frame_id = sent_ + 1;
+    {
+        std::lock_guard lock(mutex_);
+        ready.frame_id = presents_.next_id();
+    }
     ready.present_time_ns = frame.present_ns;
     ready.head_orientation = frame.head;
     if (!sink_.publish(*lease, ready)) return dropped("the PC client went away or does not read");
-    if (sent_++ == 0) log("First frame sent");
     std::lock_guard lock(mutex_);
-    ++flow_.sent;
+    presents_.sent();
 }
 
 bool DirectMode::wait_until_written(const Frame& frame) const {

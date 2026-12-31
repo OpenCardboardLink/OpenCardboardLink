@@ -6,15 +6,8 @@
  * With --wifi, a second connection carries the same bytes through TLS, on a thread of its own.
  * A decoder thread takes whole frames from a short queue and answers each one with VIDEO_STATS.
  */
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
-#include <poll.h>
-#include <signal.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -32,8 +25,8 @@
 #include <vector>
 
 #include "ocl/clock.h"
-#include "ocl/ipc.h"
 #include "ocl/log.h"
+#include "ocl/posix.h"
 #include "ocl/protocol.h"
 
 #ifdef OCL_SIM_DECODES
@@ -185,7 +178,7 @@ private:
         for (const Message& m : messages) writer_.add(m, phone_now());
         auto rest = writer_.finish(phone_now());
         while (!rest.empty()) {
-            const ssize_t n = ::send(socket_, rest.data(), rest.size(), MSG_NOSIGNAL);
+            const auto n = ::send(socket_, rest.data(), rest.size(), MSG_NOSIGNAL);
             if (n <= 0) break;  // the reader notices that the connection is gone
             rest = rest.subspan(static_cast<size_t>(n));
         }
@@ -238,7 +231,7 @@ private:
                     std::this_thread::sleep_for(std::chrono::nanoseconds(static_cast<int64_t>(allowed_at - at)));
                 else if (at - allowed_at > 5e6) total = static_cast<uint64_t>(at * settings_.bandwidth * 1e6 / 1e9);
             }
-            pollfd p{socket_, POLLIN, 0};
+            pollfd p = posix::readable(socket_);
             if (poll(&p, 1, 100) <= 0) {
                 if (greeted_ && now_ns() - heard_at > 3'000'000'000ULL) {
                     problem("the PC was silent for 3 seconds");
@@ -246,7 +239,7 @@ private:
                 }
                 continue;
             }
-            const ssize_t n = recv(socket_, buffer.data(), buffer.size(), 0);
+            const auto n = recv(socket_, buffer.data(), buffer.size(), 0);
             if (n <= 0) {
                 problem("the PC closed the connection without DISCONNECT");
                 pc_left_ = true;
@@ -480,8 +473,22 @@ private:
     uint64_t decode_ns_ = 0;
 };
 
+class Socket {
+public:
+    explicit Socket(int fd) : fd_(fd) {}
+    ~Socket() {
+        if (fd_ >= 0) posix::close_socket(fd_);
+    }
+    Socket(const Socket&) = delete;
+    Socket& operator=(const Socket&) = delete;
+    int get() const { return fd_; }
+
+private:
+    const int fd_;
+};
+
 int connect_to(uint16_t port) {
-    const int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    const int fd = static_cast<int>(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
     const int on = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
     sockaddr_in address{};
@@ -489,7 +496,7 @@ int connect_to(uint16_t port) {
     address.sin_port = htons(port);
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     if (connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof address) == 0) return fd;
-    close(fd);
+    posix::close_socket(fd);
     return -1;
 }
 
@@ -499,7 +506,7 @@ std::optional<WifiOffer> pair_over(int socket) {
     const auto send_all = [&](std::initializer_list<Message> messages) {
         for (const Message& m : messages) writer.add(m, phone_now());
         const auto bytes = writer.finish(phone_now());
-        const bool sent = ::send(socket, bytes.data(), bytes.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(bytes.size());
+        const bool sent = send(socket, bytes.data(), bytes.size(), MSG_NOSIGNAL) == static_cast<int>(bytes.size());
         writer.clear();
         return sent;
     };
@@ -507,9 +514,9 @@ std::optional<WifiOffer> pair_over(int socket) {
     std::vector<uint8_t> buffer(16384);
     bool greeted = false;
     for (const uint64_t end = now_ns() + 10'000'000'000ULL; now_ns() < end && !g_stop;) {
-        pollfd p{socket, POLLIN, 0};
+        pollfd p = posix::readable(socket);
         if (poll(&p, 1, 100) <= 0) continue;
-        const ssize_t n = recv(socket, buffer.data(), buffer.size(), 0);
+        const auto n = recv(socket, buffer.data(), buffer.size(), 0);
         if (n <= 0) return std::nullopt;
         reader.append(std::span(buffer).first(static_cast<size_t>(n)));
         while (const auto item = reader.next()) {
@@ -547,7 +554,7 @@ public:
         const auto login = writer.finish(phone_now());
         if (SSL_write(ssl_, login.data(), static_cast<int>(login.size())) <= 0) return;
         int pair[2];
-        if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) != 0) return;
+        if (!posix::socket_pair(pair)) return;
         near_ = pair[0], far_ = pair[1];
         thread_ = std::thread([this] { carry(); });
     }
@@ -557,7 +564,7 @@ public:
         SSL_free(ssl_);
         SSL_CTX_free(context_);
         for (const int fd : {fd_, near_, far_})
-            if (fd >= 0) close(fd);
+            if (fd >= 0) posix::close_socket(fd);
     }
     Radio(const Radio&) = delete;
     Radio& operator=(const Radio&) = delete;
@@ -569,7 +576,7 @@ private:
     void carry() {
         std::vector<uint8_t> buffer(16384);
         for (;;) {
-            pollfd p[] = {{fd_, POLLIN, 0}, {far_, POLLIN, 0}};
+            pollfd p[] = {posix::readable(fd_), posix::readable(far_)};
             if (SSL_pending(ssl_) == 0 && poll(p, 2, 1000) < 0) break;
             if (SSL_pending(ssl_) > 0 || p[0].revents) {
                 const int n = SSL_read(ssl_, buffer.data(), static_cast<int>(buffer.size()));
@@ -577,7 +584,7 @@ private:
                 if (send(far_, buffer.data(), static_cast<size_t>(n), MSG_NOSIGNAL) != n) break;
             }
             if (p[1].revents) {
-                const ssize_t n = recv(far_, buffer.data(), buffer.size(), MSG_DONTWAIT);
+                const auto n = recv(far_, buffer.data(), buffer.size(), 0);
                 if (n == 0) break;
                 if (n > 0 && SSL_write(ssl_, buffer.data(), static_cast<int>(n)) <= 0) break;
             }
@@ -668,16 +675,18 @@ int main(int argc, char** argv) {
     signal(SIGTERM, [](int) { g_stop = true; });
     signal(SIGPIPE, SIG_IGN);
 
-    const ipc::Fd listener(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
+    const Socket listener(static_cast<int>(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)));
     const int on = 1, queue = 64 * 1024;
+#ifndef _WIN32  // there it would let two programs share the port
     setsockopt(listener.get(), SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+#endif
     // A long queue would hide a slow connection from the PC. Accepted sockets inherit this.
     if (settings.bandwidth > 0) setsockopt(listener.get(), SOL_SOCKET, SO_RCVBUF, &queue, sizeof queue);
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_port = htons(settings.port);
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (!listener || bind(listener.get(), reinterpret_cast<sockaddr*>(&address), sizeof address) != 0 ||
+    if (listener.get() < 0 || bind(listener.get(), reinterpret_cast<sockaddr*>(&address), sizeof address) != 0 ||
         listen(listener.get(), 1) != 0) {
         log("Cannot listen on 127.0.0.1:%u: %s", settings.port, std::strerror(errno));
         return 3;
@@ -685,7 +694,7 @@ int main(int argc, char** argv) {
     log("Waiting on 127.0.0.1:%u", settings.port);
     const uint64_t give_up = settings.seconds > 0 ? now_ns() + 30'000'000'000ULL : UINT64_MAX;
     while (!g_stop) {
-        pollfd p{listener.get(), POLLIN, 0};
+        pollfd p = posix::readable(listener.get());
         if (poll(&p, 1, 200) > 0) break;
         if (now_ns() > give_up) {
             log("PROBLEM: no PC client came within 30 seconds");
@@ -693,8 +702,8 @@ int main(int argc, char** argv) {
         }
     }
     if (g_stop) return 1;
-    const ipc::Fd connection(accept4(listener.get(), nullptr, nullptr, SOCK_CLOEXEC));
-    if (!connection) return 1;
+    const Socket connection(static_cast<int>(accept(listener.get(), nullptr, nullptr)));
+    if (connection.get() < 0) return 1;
     setsockopt(connection.get(), IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
     if (!settings.wifi) return Phone(settings, connection.get()).run();
 
