@@ -449,30 +449,125 @@ class MotionTest {
     @Test fun paceFollowsBursts() {
         val pace = ReportPace()
         var now = 5_000 * ms
-        var sum = 0.0
-        assertEquals(0.0, pace.next(now), 0.0)
+        pace.next(0, now)
         for (i in 1..1000) { // 11 ms on average, but two at a time
             if (i % 2 == 0) now += 22 * ms
-            val part = pace.next(now)
-            assertTrue(part in 0.0..0.03)
-            if (i > 500) { assertEquals(0.011, part, 0.002); sum += part }
+            pace.next(i * 3 and 0xff, now)
+            assertEquals(0.0, pace.lost, 0.0)
+            assertEquals(if (i >= 300) 0.011 else 0.015, pace.covered, 0.0002)
         }
-        assertEquals(5.5, sum, 0.05)
-        assertEquals(0.0, pace.next(now + 2000 * ms), 0.0)
-        assertTrue(pace.next(now + 2011 * ms) > 0)
+        pace.next(7, now + 2000 * ms) // after a long pause nothing is known about it
+        assertEquals(0.0, pace.lost, 0.0)
     }
 
-    @Test fun lostReportsStillCount() {
+    @Test fun lostReportsAreCounted() {
+        for (each in listOf(1, 3, 8)) {
+            val pace = ReportPace()
+            var count = 0
+            var now = 5_000 * ms
+            fun send(reports: Int) { count += reports * each; now += reports * 15 * ms; pace.next(count and 0xff, now) }
+            repeat(20) { send(1) }
+            send(5)
+            assertEquals(0.06, pace.lost, 1e-6)
+            send(1)
+            assertEquals(0.0, pace.lost, 0.0)
+        }
+        // A counter that stands still is no reason to make up motion.
         val pace = ReportPace()
-        var now = 5_000 * ms
-        var sum = 0.0
-        for (i in 0..30) { sum += pace.next(now); now += 330 * ms }
-        assertEquals(9.9, sum, 0.4) // all but the first gap
-        assertEquals(0.0, pace.next(now + 1000 * ms), 0.0)
+        for (i in 1..50) { pace.next(9, i * 40L * ms); assertEquals(0.0, pace.lost, 0.0) }
+    }
+
+    @Test fun longGapsAreNotMadeUp() {
+        val ray = MotionRay("n")
+        ray.run(0.5, listOf(0.0, 0.0, 0.0))
+        val before = aim(ray.run(0.5, listOf(0.0, 0.0, 2.0))!!).first
+        ray.bridge(0.0, 0.0, 2.0, 0.5)
+        val after = aim(ray.run(0.1, listOf(0.0, 0.0, 2.0))!!).first
+        assertTrue("${after - before}", after - before in -0.5f..-0.4f) // not 1.2
+    }
+
+    @Test fun learnsTheErrorInAHand() {
+        val ray = MotionRay("n")
+        val tremor = java.util.Random(1)
+        fun hold(seconds: Int): Float {
+            var last = 0f
+            repeat(seconds * 200) {
+                fun shake() = tremor.nextGaussian() * 0.02
+                ray.sample(shake(), shake(), 0.05 + shake(), 0.0, 0.0, 1.0, 0.005)
+                ray.line()?.let { last = aim(it).first }
+            }
+            return last
+        }
+        val before = hold(25)
+        assertEquals(before, hold(10), 0.05f) // it would have been half a radian
+    }
+
+    @Test fun findsALargeErrorOnATable() {
+        val ray = MotionRay("n")
+        ray.run(8.0, listOf(0.0, 0.0, 0.2))
+        assertNull(ray.run(20.0, listOf(0.0, 0.0, 0.2)))
+        assertNotNull(ray.run(3.0, listOf(0.0, 0.0, 0.4))) // but later that is movement
     }
 
     private fun Beam.swing(name: String, from: Float, to: Float, start: Long, look: Float = 0f) {
         for (i in 0..10) ray("Z $name ${from + (to - from) * i / 10} 0.0", look, start + i * 20)
+    }
+
+    /**
+     * Sends reports of quick turns to the side and back over a poor connection, and returns how far off the ray is afterwards, in degrees.
+     * [arrives] tells for the number of a report how many milliseconds late it is, or null if it is lost.
+     */
+    private fun driftAfterSwings(arrives: (Int) -> Int?): Double {
+        val swings = 20
+        val player = Player(JoyConLink(JoyCon.LEFT, leftPad))
+        player.motion = shortArrayOf(0, 0, 4096, 0, 0, 0)
+        player.run(1000)
+        val scale = Math.toRadians(936.0 / 13371)
+        // Out within 0.15 seconds, a short stop, back a little slower, and a pause.
+        fun speed(time: Double): Double {
+            val at = time % 1.0
+            fun bump(from: Double, length: Double) = if (at in from..from + length) (1 - cos(2 * PI * (at - from) / length)) / length else 0.0
+            return Math.toRadians(40.0) * (bump(0.1, 0.15) - bump(0.3, 0.25))
+        }
+        val tremor = java.util.Random(5)
+        val queue = ArrayList<Pair<Long, ByteArray>>()
+        val start = player.time
+        val count = (swings * 1000 + 1000) / 15
+        for (i in 0 until count) {
+            val report = report()
+            report[1] = (i * 3).toByte()
+            for (k in 0..2) {
+                val time = (i * 3 + k) * 0.005
+                val moving = if (time < swings) speed(time) + tremor.nextGaussian() * 0.02 else 0.0
+                report.put16(13 + 12 * k + 4, 4096)
+                report.put16(13 + 12 * k + 10, Math.round(moving / scale).toInt())
+            }
+            arrives(i)?.let { late -> queue.add(start + (i * 15L + 15 + late) * ms to report) }
+        }
+        var newest = 0L
+        val first = aim(player.lines.last()).first
+        for ((time, report) in queue) { // in order, as Bluetooth keeps it
+            newest = maxOf(newest + 100_000, time)
+            player.link.read(report, 49, newest) { player.lines.add(it) }
+        }
+        return abs(Math.toDegrees((aim(player.lines.last()).first - first).toDouble()))
+    }
+
+    @Test fun swingsEndWhereTheyBegan() {
+        val random = java.util.Random(3)
+        val far = ArrayList<String>()
+        fun check(name: String, most: Double, arrives: (Int) -> Int?) {
+            val drift = driftAfterSwings(arrives = arrives)
+            if (drift > most) far.add("$name: $drift")
+        }
+        check("steady", 1.0) { 0 }
+        check("late", 1.0) { random.nextInt(25) }
+        check("bursts", 1.0) { i -> (7 - i % 8) * 15 }
+        check("a stall each second", 1.0) { i -> if (i % 66 in 5..20) (20 - i % 66) * 15 else 0 }
+        check("one in ten lost", 8.0) { if (random.nextInt(10) == 0) null else random.nextInt(20) }
+        check("one in three lost", 15.0) { if (random.nextInt(3) == 0) null else random.nextInt(20) }
+        check("runs of losses", 25.0) { i -> if (i % 9 in 3..7) null else 0 }
+        assertEquals(emptyList<String>(), far)
     }
 
     @Test fun beamNeedsASwing() {

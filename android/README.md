@@ -386,7 +386,8 @@ ray. Select presses what it points at, and holding Select drags. With two Joy-Co
 one, and pressing any button of the other hands it over, and so does swinging the other while the first is still. Blue and red models float where your hands may be. That place is a
 guess from how the Joy-Cons are turned: moving a hand without turning it changes nothing. They disappear when unused for 30 seconds. Any direction returns to the highlight; on a web page, up and
 down scroll instead. Click the stick to recenter, unless you bound that button. On phones whose kernel has the Nintendo driver,
-use Minus or Plus. Put the controller down to hide the ray. It senses rotation only, so left and right drift slowly: recenter then. It needs the
+use Minus or Plus. Put the controller down to hide the ray. It senses rotation only, so left and right drift slowly: recenter then. Laying it down for a few seconds
+makes the drift smaller, and so does a good connection: turns made while reports are lost are only estimated. It needs the
 helper, and on most phones probably root. It is off while a VR app runs. Switch it off under **Settings > Controllers**.
 
 In a [3D home](#your-own-3d-home), the right Joy-Con's stick moves you while its ray shows. Use the left stick for menus.
@@ -411,6 +412,7 @@ If something stays wrong, a message says what the helper received from the Joy-C
 | "No helper" above the app grid | Start the helper; on Android 6 or 7 check that root was granted |
 | Joy-Con keeps blinking in VR | Turn Bluetooth off and on and press a button on the Joy-Con. If it still blinks, Android refuses the app's commands |
 | Joy-Con has no ray | Wait for "is ready" above the bar, then swing it. If a message says that pointing is not possible, switch Joy-Con motion off and on to try again |
+| The ray no longer points where the Joy-Con does | Click the stick to recenter. If it goes on, lay the Joy-Con down for a few seconds, and look for "Weak connection" |
 | "Weak connection", lost presses or slow motion | Turn the Joy-Con off (small round button on its side) and on again while VR is open. On Android 6 with root, use Settings > Controllers > Fix Joy-Cons |
 | App screen stays blank | Close it with the X and open it again; read any message above the bottom bar |
 | "Old helper running" | Start the helper again, or restart the phone |

@@ -73,3 +73,8 @@ PR [34](https://github.com/OpenCardboardLink/OpenCardboardLink/pull/34): small f
 ## Windows client, 2026-12-30
 
 PR [35](https://github.com/OpenCardboardLink/OpenCardboardLink/pull/35): an experimental PC client and SteamVR driver for Windows, tested only with a simulated phone and SteamVR.
+
+## Joy-Con drift, 2026-12-31
+
+A short Bluetooth stall made the ray come back up to several degrees off, as time was guessed from when reports arrive. It now follows the
+controller's own counter, and learns the gyroscope's error in a calm hand too.
