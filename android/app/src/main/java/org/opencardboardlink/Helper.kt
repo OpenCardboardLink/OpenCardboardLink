@@ -13,6 +13,7 @@ import java.io.*
 import java.net.*
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -494,10 +495,37 @@ object Helper {
                 out?.println("S " + try { repairPairings() } catch (e: Exception) { "Could not fix the Joy-Cons: $e" })
                 out?.println("K")
             }.start()
+            "P" -> { val file = c.drop(2).joinToString(" "); Thread { out?.println("I " + install(c[1], File(file))) }.start() } // it takes a while
             "V" -> attempt("Watching windows") { sight(c[1] == "1") }
             "M" -> sh("am start -n $PKG/.MainActivity")
             "Q" -> attempt("Close") { synchronized(windows) { windows.values.toList().forEach { stop(it) }; forgetWindows() } }
         }
+    }
+
+    /**
+     * Installs an app that the user chose in the marketplace. The file is copied to where no app can write, and the copy
+     * is checked, so that what is installed has this [sha256]. Returns "ok", or what Android said.
+     */
+    @Synchronized private fun install(sha256: String, file: File): String {
+        val copy = File("/data/local/tmp/opencardboardlink-market.apk")
+        return try {
+            copy.delete()
+            val hash = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { from -> copy.outputStream().use { to ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val count = from.read(buffer)
+                    if (count < 0) break
+                    hash.update(buffer, 0, count)
+                    to.write(buffer, 0, count)
+                }
+            } }
+            if (hex(hash) != sha256) return "the file was changed"
+            copy.setReadable(true, false) // Android itself reads it
+            val said = sh("pm install -r ${copy.path}")
+            println(said)
+            if (said.lines().any { it.trim() == "Success" }) "ok" else said.trim().replace('\n', ' ').ifEmpty { "Android did not answer" }
+        } catch (e: IOException) { "${e.message}".replace('\n', ' ') } finally { copy.delete() }
     }
 
     /** Changes what Bluetooth, which the app has turned off, saved about Joy-Cons. Returns what to tell. */

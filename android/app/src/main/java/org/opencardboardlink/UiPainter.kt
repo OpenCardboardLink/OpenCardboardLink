@@ -22,6 +22,7 @@ private val RED = Color.rgb(255, 112, 102)
 class WindowSpec(
     val title: String, val subtitle: String, val tiles: List<Tile>,
     val heroIcon: Int = 0, val heroText: String = "", val pages: Int = 1, val page: Int = 0,
+    val heroImage: Drawable? = null, // in place of the icon
 )
 
 /** Draws the menu panels into bitmaps, which the renderer shows in the world. */
@@ -38,7 +39,10 @@ class UiPainter(private val context: Context) {
         write(canvas, spec.subtitle, PANEL_WIDTH - 56f, 80f, 28f, MUTED, Paint.Align.RIGHT, maxWidth = 500f)
         paint.color = Color.argb(30, 255, 255, 255)
         canvas.drawRect(40f, 116f, PANEL_WIDTH - 40f, 118f, paint)
-        if (spec.heroIcon != 0) icon(canvas, spec.heroIcon, PANEL_WIDTH / 2f, 270f, 170f, ACCENT)
+        if (spec.heroImage != null) {
+            spec.heroImage.setBounds(PANEL_WIDTH / 2 - 100, 170, PANEL_WIDTH / 2 + 100, 370)
+            spec.heroImage.draw(canvas)
+        } else if (spec.heroIcon != 0) icon(canvas, spec.heroIcon, PANEL_WIDTH / 2f, 270f, 170f, ACCENT)
         if (spec.heroText.isNotEmpty()) spec.heroText.lines().forEachIndexed { i, line ->
             write(canvas, line, PANEL_WIDTH / 2f, 450f + i * 54f, 38f, Color.WHITE, Paint.Align.CENTER, maxWidth = 1160f)
         }

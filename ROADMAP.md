@@ -43,6 +43,7 @@ Status is **done**, **working**, **paused** (waits for another change to the sam
 | 21 | [Third review](#21-third-review) | done | 15 to 20 |
 | 22 | [Two Joy-Con hands](#22-two-joy-con-hands) | done | 13 |
 | 23 | [Custom homes](#23-custom-homes) | done | 20, 22 |
+| 24 | [Marketplace](#24-marketplace) | done | |
 
 ### 0. Popups and notifications in VR
 
@@ -163,6 +164,11 @@ This stays rotation only (3DoF).
 - A [home format](docs/HOMES.md): a 3D model, or only a 360 picture for slow phones. Also opens the `scene.zip` of Quest homes.
 - Teleport and turn in it with the right Joy-Con's stick.
 
+### 24. Marketplace
+
+- Games and apps from a [repository of their own](https://github.com/OpenCardboardLink/marketplace), to which anyone can add one with a pull request.
+- Browse, search, install, update and open in VR.
+
 ## PC VR steps
 
 SteamVR support. The Linux client lives in `linux/`, the Windows client in `windows/`. Each part has its own
@@ -233,6 +239,7 @@ None of the steps count as confirmed until they were tried on a phone. Android 6
 - [ ] Several browser tabs, and they return after a restart
 - [ ] Quick: brightness, music buttons and the timer
 - [ ] Changing a window's size, and saving and opening a layout
+- [ ] Marketplace: the list loads on Android 6, an app installs with the helper and without it, and opens
 - [ ] Photos and videos: flat, 3D, 180 and 360
 - [ ] PC VR: the PC is found over USB, the picture is steady, controllers work, and PS or Home opens its menu
 - [ ] PC VR over Wi-Fi: set up once over the cable, pull it, and the picture returns by itself and stays steady

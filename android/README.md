@@ -193,6 +193,22 @@ Downloaded web pages and SVG files cannot be opened. Which video and sound forma
 
 Pages are laid out about 730 CSS pixels wide on every phone. The size is `DPI` in `Browser.kt`: higher is larger.
 
+## Marketplace
+
+**Apps > Marketplace** has games and apps from the [marketplace repository](https://github.com/OpenCardboardLink/marketplace), where
+[anyone can add one](https://github.com/OpenCardboardLink/marketplace#add-your-app) with a pull request. Filter by **Games**,
+**Apps** or **Installed**, or use **Search**. An arrow in the corner means that there is an update, a check mark that it is installed.
+
+Select an app, then **Install**. Its page says how large it is and what it can use, such as the camera.
+
+- **With the [helper](#helper)** it is installed at once, in VR.
+- **Without it** Android's own installer asks you on the phone's screen. Android first wants you to allow apps from unknown sources for
+  OpenCardboardLink. If popups are not shown in VR, take the phone out of the viewer for this.
+
+One app is installed at a time, and closing VR ends a download. The list from last time is shown when there is no network. A file is
+installed only if it has the checksum that was reviewed. Nobody searches the apps for malware, so install only what you trust. To remove an app,
+use Android's settings.
+
 ## Photos and videos
 
 **Apps > VR Photos** and **VR Videos** show what Android has listed on the phone and SD card. They need the storage permission, but
@@ -419,6 +435,8 @@ If something stays wrong, a message says what the helper received from the Joy-C
 | Taps or typing do nothing | Look for "Touch failed" or "Typing failed" above the bottom bar or keyboard |
 | The keyboard types nowhere, or in another app | Select the text field first. Read the message above the keyboard. If it names another app, close that one |
 | "Screen permission denied" | Open an app again and accept the prompt |
+| "No safe connection to GitHub" in the marketplace | Check the date and time of the phone |
+| An app from the marketplace "was not installed" | The message says why. If the one on the phone is from someone else, uninstall that first |
 | "Allow storage in Android's settings" | Android settings > Apps > OpenCardboardLink > Permissions |
 | Popups or notifications still cover VR | Check that the helper runs, or turn on both services under [Popups and notifications](#popups-and-notifications) |
 | Menus face the wrong way | Look ahead and recenter, or select **Bring here** |
@@ -428,6 +446,8 @@ If something stays wrong, a message says what the helper received from the Joy-C
 - Photos and videos: files Android has not listed are missing, and 360 data inside video files is not read. The second eye hidden in
   VR180 and Cardboard Camera photos is not used. Before Android 8, winding lands on an earlier key frame. Large videos may be too
   much for the phone.
+- The marketplace has only been compiled and unit tested, not run on a device. The certificates for GitHub that Android 6 lacks come
+  with the app.
 - Opening VR apps and returning from them has only been compiled and unit tested, not run on a device.
 - Popups and notifications in VR have only been compiled and unit tested, not run on a device. The way it works was checked against
   the source of stock Android 6 and 14; Samsung's version may differ.

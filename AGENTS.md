@@ -26,6 +26,8 @@ in `linux/` ([guide](linux/README.md)). They talk through OCL Protocol ([docs/PR
 - User-chosen background: JPG image and MP3 sound, picked from storage inside VR.
 - Quick settings (`Quick.kt`, `Music.kt`): brightness, volume, music, timer. Window sizes and saved window layouts (`Layouts.kt`).
 - Photos and videos of the phone (`Media.kt`, `Player.kt`, `MediaScene.kt`): flat, 3D, 180, 360.
+- Marketplace (`Market.kt`, `MarketStore.kt`): catalog from the repository OpenCardboardLink/marketplace, installs through the helper or
+  Android's installer. Not run on a device.
 - WebView browser with tabs (restored after a restart), bookmarks, history, full-screen video and downloads on a private virtual display.
 - 2D apps in up to six draggable windows, each on its own virtual display, controlled through a privileged helper (root, or ADB on Android 8+).
 - VR apps (detected from the manifest, or chosen in Settings) open full screen; the helper returns on PS or Home.
@@ -54,7 +56,7 @@ in `linux/` ([guide](linux/README.md)). They talk through OCL Protocol ([docs/PR
 **Verified on hardware:** only showing an app and pointer taps with a DualSense on a rooted Galaxy Note 4
 (Android 6.0.1), before the current menus. The current menus, app windows, VR apps, popups and notifications, setup, file picker, gaze, browser,
 environment, sound, lens correction, viewer profiles, head tracking prediction, reopening
-windows, battery and heat warnings, ad blocker, theatre, built-in surroundings, browser tabs, quick settings, window sizes and layouts, photos and videos, custom homes, PC VR over Wi-Fi, and start with phone have not been run on any device. The Joy-Con player lights work on that phone (2026-12-30), and so do its buttons and motion since the fix for slow connections (`JoyConPairing.kt`, `JoyConRadio.kt`). Applying that fix by itself on a Note 4 has not been tried. The phone's PC connection code
+windows, battery and heat warnings, ad blocker, theatre, built-in surroundings, browser tabs, quick settings, window sizes and layouts, photos and videos, custom homes, marketplace, PC VR over Wi-Fi, and start with phone have not been run on any device. The Joy-Con player lights work on that phone (2026-12-30), and so do its buttons and motion since the fix for slow connections (`JoyConPairing.kt`, `JoyConRadio.kt`). Applying that fix by itself on a Note 4 has not been tried. The phone's PC connection code
 was run against the real Linux client over TCP on one computer, and so was Wi-Fi with pairing and TLS. SteamVR's own picture
 reached the Note 4 on 2026-12-30, at 1280x720. A game (The Lab) was seen too, then froze; the fix (PR 29), larger pictures and H.265 are not confirmed. Version 1.0.0 as a whole was not run on a phone. The Windows client was only tested on GitHub's Windows machines with a simulated phone and SteamVR, and the Qt window was not tried on a real desktop.
 
@@ -71,7 +73,7 @@ reached the Note 4 on 2026-12-30, at 1280x720. A game (The Lab) was seen too, th
 - targetSdk stays 23 (requested by the maintainer). Android 15+ refuses ordinary installation of such apps.
 - Gaze navigation is unimportant (maintainer's call). The existing gaze selection is not a requirement for new features.
 - Menus are drawn with Canvas into textures; Android views are used only inside the browser.
-- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Setup.kt`, `Files.kt`, `Lens.kt`, `Viewer.kt`, `Bookmarks.kt`, `Library.kt`, `Session.kt`, `Status.kt`, `AdBlock.kt`, `Theatre.kt`, `Motion.kt`, `Hands.kt`, `JoyConModel.kt`, `JoyConPairing.kt`, `Json.kt`, `HomeFiles.kt`, `Gltf.kt`, `Ktx.kt`, `Teleport.kt`, `Scenes.kt`, `Tabs.kt`, `Quick.kt`, `Layouts.kt`, `Media.kt`, `Projection.kt`, `Ocl.kt`, `PcTypes.kt`, `PcStream.kt`, `PcLink.kt`, `PcSession.kt`, `PcInput.kt`, `PcPage.kt`, `PcPairing.kt`, `PcFrames.kt`,
+- Logic without Android dependencies lives in plain Kotlin files (`Ui.kt`, `Setup.kt`, `Files.kt`, `Lens.kt`, `Viewer.kt`, `Bookmarks.kt`, `Library.kt`, `Session.kt`, `Status.kt`, `AdBlock.kt`, `Theatre.kt`, `Motion.kt`, `Hands.kt`, `JoyConModel.kt`, `JoyConPairing.kt`, `Json.kt`, `HomeFiles.kt`, `Gltf.kt`, `Ktx.kt`, `Teleport.kt`, `Scenes.kt`, `Tabs.kt`, `Quick.kt`, `Layouts.kt`, `Market.kt`, `Media.kt`, `Projection.kt`, `Ocl.kt`, `PcTypes.kt`, `PcStream.kt`, `PcLink.kt`, `PcSession.kt`, `PcInput.kt`, `PcPage.kt`, `PcPairing.kt`, `PcFrames.kt`,
   `Workspace.kt`, `Keyboard.kt`, `Tasks.kt`, `Pointer.kt`, `Tracking.kt`, `DualSense.kt`, `Controls.kt`, `DownloadInfo.kt`, `VrApps.kt`, `Alerts.kt`) with tests.
 - Bundled assets `bg.jpg` and `bg.mp3` are CC0. `adblock.txt` is MIT (Anudeep ND). Only add assets that may be redistributed.
 

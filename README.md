@@ -27,6 +27,7 @@ The Android client has:
 - A keyboard for typing in those windows
 - Android's notifications, dialogs and messages shown in VR instead of over it (turned on by the helper, or by hand)
 - Opening apps made for VR, and returning with PS or Home (needs the helper)
+- A [marketplace](https://github.com/OpenCardboardLink/marketplace) of games and apps, to which anyone can add theirs with a pull request
 - Photos and videos from the phone: flat, 3D, 180 and 360, with flat videos in the theatre
 - Quick settings: brightness, volume, music buttons and a timer
 - Saved window layouts, and four built-in surroundings
@@ -44,7 +45,7 @@ The Android client has:
 | PC VR over USB from Linux | SteamVR's own picture and a game (The Lab) were seen on that phone; the game then froze, and the fix is not confirmed |
 | Windows client | Tests pass on GitHub's Windows machines with a simulated phone and SteamVR. **Never tried with a real phone, SteamVR, GPU encoder or Joy-Cons** |
 | Window of the PC client | Not tried on a real desktop |
-| Everything else: PC VR over Wi-Fi, custom homes, current menus, photos and videos, app windows and keyboard, VR apps, setup, file picker, gaze, browser, environment, sound, lens correction, viewer profiles and head tracking prediction | Built, **not run on any device** |
+| Everything else: PC VR over Wi-Fi, custom homes, current menus, marketplace, photos and videos, app windows and keyboard, VR apps, setup, file picker, gaze, browser, environment, sound, lens correction, viewer profiles and head tracking prediction | Built, **not run on any device** |
 | R2 drag, ADB helper, other devices and Android versions | Not verified |
 
 ## Getting started
@@ -70,6 +71,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first. More detail:
 
 - [Architecture](docs/ARCHITECTURE.md): how the client fits together
 - [Development history](docs/HISTORY.md): what changed, when and why
+- [Marketplace](https://github.com/OpenCardboardLink/marketplace#add-your-app): how to add your game or app
 - [AGENTS.md](AGENTS.md): project rules for people and AI coding agents
 
 ## License
