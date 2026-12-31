@@ -12,5 +12,8 @@ android {
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     lint { disable += "ExpiredTargetSdkVersion" } // stays at 23 on purpose, and is not for Google Play
     kotlinOptions { jvmTarget = "17" }
+    lint {
+        disable += "ExpiredTargetSdkVersion"
+    }
 }
 dependencies { testImplementation("junit:junit:4.13.2") }
