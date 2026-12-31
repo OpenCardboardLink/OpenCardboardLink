@@ -69,3 +69,7 @@ PR [23](https://github.com/OpenCardboardLink/OpenCardboardLink/pull/23): 3D home
 ## Version 1.0.0, 2026-12-30
 
 PR [34](https://github.com/OpenCardboardLink/OpenCardboardLink/pull/34): small fixes on the standalone side, updated docs, and the first version that is not a prerelease.
+
+## Windows client, 2026-12-30
+
+PR [35](https://github.com/OpenCardboardLink/OpenCardboardLink/pull/35): an experimental PC client and SteamVR driver for Windows, tested only with a simulated phone and SteamVR.
