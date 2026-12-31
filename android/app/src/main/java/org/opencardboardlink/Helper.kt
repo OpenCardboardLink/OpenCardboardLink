@@ -323,7 +323,7 @@ object Helper {
                         told = true
                         counting = SystemClock.uptimeMillis()
                         before = link.reports
-                        send("S ${pad.name.orEmpty().replace('_', ' ')} is ready" + if (motionOn) ": swing it to point" else "")
+                        send("S ${pad.name.orEmpty().replace('_', ' ')} is ready" + if (!motionOn) "" else if (link.calibrated) ": swing it to point" else ": lay it down for a few seconds, then swing it to point")
                     }
                     if (counting != 0L && SystemClock.uptimeMillis() - counting >= 10_000) {
                         val rate = (link.reports - before) / 10
