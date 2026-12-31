@@ -1,6 +1,6 @@
 # Architecture
 
-This describes the Android client. The PC side is described in [linux/README.md](../linux/README.md).
+This describes the Android client. The PC side is described in [linux/README.md](../linux/README.md) and [windows/README.md](../windows/README.md).
 
 ## Parts
 

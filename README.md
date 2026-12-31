@@ -5,12 +5,13 @@ An open-source VR platform that turns an Android phone in a Cardboard-style view
 It has two goals of equal weight:
 
 - **Standalone VR:** the phone runs everything itself and stays in the viewer.
-- **PC VR:** the phone becomes a display and head tracker for SteamVR, over USB or Wi-Fi. Linux works today, Windows is planned.
+- **PC VR:** the phone becomes a display and head tracker for SteamVR, over USB or Wi-Fi. It has run on Linux; the Windows client is experimental.
 
 **[Download the Android app](https://github.com/OpenCardboardLink/OpenCardboardLink/releases/latest)** and read [how to install it](android/README.md#install).
 
 **Status:** version 1.0.0 of the Android client. It is developed on one phone, a rooted Galaxy Note 4 with Android 6, and many parts have not
-been [tried on a phone](#how-much-of-it-has-been-tested) yet. PC VR with the [Linux client](linux/README.md) is experimental. There is no Windows client.
+been [tried on a phone](#how-much-of-it-has-been-tested) yet. PC VR is experimental: the [Linux client](linux/README.md) has run with a real phone and SteamVR, the
+[Windows client](windows/README.md) only with simulated ones.
 
 ## What works today
 
@@ -30,7 +31,7 @@ The Android client has:
 - Quick settings: brightness, volume, music buttons and a timer
 - Saved window layouts, and four built-in surroundings
 - One or two Joy-Cons as laser pointers with 3D models (rotation only; the place of the hands is a guess)
-- PC VR from the [Linux client](linux/README.md) over USB or Wi-Fi: picture, head rotation and controllers
+- PC VR from the [Linux client](linux/README.md) or the experimental [Windows client](windows/README.md), both with a window for status and setup, over USB or Wi-Fi: picture, head rotation and controllers
 - 3DoF head tracking (rotation only, not position) and recentering
 - Lens correction with an adjustable strength, and viewer profiles
 
@@ -41,6 +42,8 @@ The Android client has:
 | Showing an app and tapping it with a DualSense pointer | Tried on a rooted Samsung Galaxy Note 4 (Android 6.0.1), before the current menus |
 | Joy-Con buttons, motion and player lights | Work well on that phone (2026-12-30) |
 | PC VR over USB from Linux | SteamVR's own picture and a game (The Lab) were seen on that phone; the game then froze, and the fix is not confirmed |
+| Windows client | Tests pass on GitHub's Windows machines with a simulated phone and SteamVR. **Never tried with a real phone, SteamVR, GPU encoder or Joy-Cons** |
+| Window of the PC client | Not tried on a real desktop |
 | Everything else: PC VR over Wi-Fi, custom homes, current menus, photos and videos, app windows and keyboard, VR apps, setup, file picker, gaze, browser, environment, sound, lens correction, viewer profiles and head tracking prediction | Built, **not run on any device** |
 | R2 drag, ADB helper, other devices and Android versions | Not verified |
 
@@ -53,7 +56,7 @@ See the [Android client guide](android/README.md) for building, installing and c
 In rough order. [ROADMAP.md](ROADMAP.md) has the steps:
 
 1. Making PC VR steady on real hardware
-2. Windows support
+2. Trying the Windows client on a real PC
 3. Research: 6DoF, OpenXR, Quest app compatibility
 
 ## Limits of an ordinary Android app

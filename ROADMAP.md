@@ -165,7 +165,7 @@ This stays rotation only (3DoF).
 
 ## PC VR steps
 
-SteamVR support. The Linux client lives in `linux/`; `windows/` stays empty until work on Windows starts. Each part has its own
+SteamVR support. The Linux client lives in `linux/`, the Windows client in `windows/`. Each part has its own
 folder, so that parts can be built side by side.
 
 | # | Step | Status | Waits for |
@@ -181,7 +181,8 @@ folder, so that parts can be built side by side.
 | P9 | Android: PC VR page, reconnecting and messages | done | P8 |
 | P10 | Review of the phone's PC VR parts (done), and a try with a real phone, PC and SteamVR | next | P9 |
 | P12 | PC VR over Wi-Fi: pairing over the cable, TLS, smaller video | built, not tried on hardware | P9 |
-| P11 | Windows client | next | P10 |
+| P11 | [Windows client](windows/README.md) | built, tested only with a simulated phone and SteamVR | |
+| P13 | Window for the PC client, for status, setup and settings | built, not tried on a real desktop | P6 |
 
 On 2026-12-30 SteamVR's own picture reached a Galaxy Note 4 over USB, and so did a game (The Lab), which then froze. The fix for that, larger pictures
 in H.265 and Wi-Fi are not confirmed on hardware.
@@ -205,7 +206,7 @@ Several agents work on this. These rules keep their changes from colliding.
 | `MainActivity.kt`, `VrRenderer.kt`, `Ui.kt`, `UiPainter.kt`, `Theatre.kt`, `Pointer.kt` | nobody | |
 | `Helper.kt`, `Controls.kt`, `Motion.kt` | nobody | |
 | `Browser.kt`, `Downloads.kt`, `DownloadInfo.kt`, `Bookmarks.kt`, `AdBlock.kt`, `Tabs.kt` | nobody | |
-| `linux/`, `windows/`, `docs/PROTOCOL.md`, `.github/workflows/linux.yml` | nobody | P11 |
+| `linux/`, `windows/`, `docs/PROTOCOL.md`, `.github/workflows/linux.yml` | nobody | |
 | `README.md`, `AGENTS.md`, `docs/`, `android/README.md` | Coordinator | |
 | `ROADMAP.md`, `.github/workflows/tests.yml` | Coordinator | |
 
@@ -235,6 +236,7 @@ None of the steps count as confirmed until they were tried on a phone. Android 6
 - [ ] Photos and videos: flat, 3D, 180 and 360
 - [ ] PC VR: the PC is found over USB, the picture is steady, controllers work, and PS or Home opens its menu
 - [ ] PC VR over Wi-Fi: set up once over the cable, pull it, and the picture returns by itself and stays steady
+- [ ] PC VR from Windows: Zadig, the driver in SteamVR, picture and Joy-Cons, as [its guide](windows/README.md#tell-us-how-it-went) asks
 - [ ] 30 minutes of use without overheating
 
 ## After this
