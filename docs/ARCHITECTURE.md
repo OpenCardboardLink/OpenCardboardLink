@@ -38,6 +38,8 @@ Sources are in `android/app/src/main/java/org/opencardboardlink/`.
 | `Lens.kt` | Lens correction math and the slider that adjusts it |
 | `Viewer.kt` | Viewer measurements, reading Google's formats, and the view and lens mesh for each eye |
 | `Tabs.kt` | Browser tabs: limits, new windows, which stay loaded, file format and the text of the list |
+| `Market.kt` | Marketplace: reading the catalog, which addresses are allowed, filters, search and texts |
+| `MarketStore.kt` | Marketplace: catalog, icons, downloads and installing |
 | `Media.kt` | Photos and videos: lists, format guess, remembered formats and places, winding, buttons |
 | `MediaLibrary.kt` | Android's media list, thumbnails, reading photos |
 | `Projection.kt` | Panels, sphere parts and each eye's part of a frame |
@@ -162,6 +164,19 @@ On Android 8 and later the helper does not watch tasks, so new ones open whereve
 A window's size changes its panel and its display's pixels alike, at the same density (`WindowSize`). Sizes are kept by package in the
 `windowSizes` preferences, so they also survive a crash. Layouts are in the `layouts` preferences and hold windows in the format of
 `Session`, with yaws counted from the middle of the row. `SessionKeeper.load` opens them one at a time, like windows after a crash.
+
+## Marketplace
+
+The catalog is `catalog.json` on the branch `published` of the marketplace repository. A workflow there writes it after each merge, from
+what it read in the APKs. It is public and needs no account, server or GitHub API. The app accepts APKs only from that repository
+and from GitHub releases, and only with the SHA-256 in the catalog.
+
+GitHub's file server uses certificates from Let's Encrypt, whose root Android trusts only from 7.1.1 on. `res/raw/market_roots.pem` adds that
+root and two that github.com uses, for the marketplace's own connections only.
+
+To install, the app sends the helper `P <sha256> <file>`. The helper copies the file to `/data/local/tmp`, checks the copy, runs
+`pm install -r` and answers `I ok` or `I <what Android said>`. Without a helper the app gives the file to a `PackageInstaller` session, and Android
+asks the user.
 
 ## Browser tabs
 

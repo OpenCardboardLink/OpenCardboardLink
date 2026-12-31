@@ -81,7 +81,7 @@ private const val PC_NEWS = "A PC is connected: choose PC VR on the bar"
 private val NEEDS_HELPER = if (Build.VERSION.SDK_INT >= 26) "This needs root, or the helper started with ADB" else "This needs root: allow it for OpenCardboardLink"
 private const val HELPER_PATIENCE = 10_000L // before saying that there is none
 
-private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, CONTROLLERS, JOYCONS, RESET, VIEWER, VIEWER_TRIAL, BACKGROUND, PICKER, NOTICES, NOTICE, SESSION, QUICK, LAYOUTS, LAYOUT, PCVR, GALLERY, MEDIA, FORMAT, BROWSER, APP }
+private enum class Page { HOME, LIBRARY, VR_APPS, VR_OPEN, SETTINGS, CONTROLLERS, JOYCONS, RESET, VIEWER, VIEWER_TRIAL, BACKGROUND, PICKER, NOTICES, NOTICE, SESSION, QUICK, LAYOUTS, LAYOUT, PCVR, GALLERY, MEDIA, FORMAT, MARKET, MARKET_APP, BROWSER, APP }
 /** A photo or video stays open on these, so that Back returns to it. */
 private val MEDIA_PAGES = setOf(Page.MEDIA, Page.FORMAT, Page.QUICK, Page.LAYOUTS, Page.LAYOUT)
 /** [declared] is whether the manifest says that the app is for VR. */
@@ -261,6 +261,12 @@ class MainActivity : Activity(), SensorEventListener {
     /** They stand in the app grid like apps. */
     private val photosApp by lazy { App("VR Photos", "$packageName/photos", false) { getDrawable(R.drawable.ic_image)!! } }
     private val videosApp by lazy { App("VR Videos", "$packageName/videos", false) { getDrawable(R.drawable.ic_video)!! } }
+    private val marketApp by lazy { App("Marketplace", "$packageName/market", false) { getDrawable(R.drawable.ic_market)!! } }
+    private val store by lazy { MarketStore(this, { hash, file -> (helper != null).also { if (it) send("P $hash ${file.path}") } },
+        ::marketChanged, { toast(it); repaintDock() }, ::marketInstalled) }
+    private var storeUsed = false // so that closing does not create it
+    private val marketTiles = HashMap<Tile, MarketApp>() // of the current page
+    private var chosenApp: String? = null // the package whose page is open
     private val photos = Gallery()
     private val videos = Gallery()
     private var filming = false // the grid shows videos, not photos
@@ -1006,7 +1012,7 @@ class MainActivity : Activity(), SensorEventListener {
             }
             .sortedBy { it.label.lowercase() }
         icons.clear() // an update may have changed them
-        library.load(listOf(photosApp, videosApp) + apps, ::isKnown)
+        library.load(listOf(marketApp, photosApp, videosApp) + apps, ::isKnown)
     }
 
     /** Whether a package is installed, also if it is disabled or on an SD card that is missing now. */
@@ -1207,6 +1213,79 @@ class MainActivity : Activity(), SensorEventListener {
         return WindowSpec(if (filming) "Videos" else "Photos", status, tiles + arrows(gallery.page, gallery.pages) + header,
             heroText = if (!gallery.empty) "" else if (listing) "Looking for $what" else "Android knows of no $what on this phone",
             pages = gallery.pages, page = gallery.page)
+    }
+
+    private fun openMarket() {
+        storeUsed = true
+        val lit = hover != null
+        go(Page.MARKET)
+        store.open()
+        showMarket()
+        if (lit) focus(windowSpec?.tiles?.firstOrNull())
+    }
+
+    /** Draws the grid, then reads its icons. */
+    private fun showMarket() { render(); store.icons(store.market.onPage) }
+
+    private fun marketSpec(): WindowSpec {
+        marketTiles.clear()
+        val market = store.market
+        val tiles = market.onPage.mapIndexed { i, app ->
+            gridTile(i, app.name, Tile.Kind.FILE, R.drawable.ic_market) { keyboard = null; chosenApp = app.pkg; go(Page.MARKET_APP) }.also {
+                marketTiles[it] = app
+                it.badge = if (market.outdated(app)) R.drawable.ic_download else if (market.installed(app) != null) R.drawable.ic_check else 0
+            }
+        }
+        val header = market.header(::openSearch) { if (keyboard != null && !market.searching) closeSearch() else showMarket() }
+        return WindowSpec("Marketplace", store.work?.text ?: market.status(), tiles + arrows(market.page, market.pages) + header,
+            heroText = market.emptyText(store.problem), pages = market.pages, page = market.page)
+    }
+
+    private fun marketAppSpec(): WindowSpec? {
+        val app = store.market.all?.firstOrNull { it.pkg == chosenApp } ?: return null
+        val problem = unfit(app, Build.VERSION.SDK_INT, Build.SUPPORTED_ABIS.toList())
+        val work = store.work?.takeIf { it.app.pkg == app.pkg }
+        val offer = offer(app, store.market.installed(app), problem == null)
+        fun button(i: Int, label: String, run: () -> Unit) = Tile(320f + i * 340f, 696f, 300f, 76f, label, kind = Tile.Kind.BUTTON, run = run)
+        val main = if (work != null) button(0, "Cancel") { store.cancel() } else if (offer == Offer.NONE) null else button(0, offer.label) {
+            if (offer == Offer.OPEN) openInstalled(app) else store.install(app)
+        }
+        return WindowSpec(app.name, work?.text ?: app.developer, listOfNotNull(main, button(1, "Back") { leaveMarketApp() }),
+            R.drawable.ic_market, marketText(app, problem), heroImage = store.icon(app)?.let { BitmapDrawable(resources, it) })
+    }
+
+    private fun openInstalled(app: MarketApp) {
+        loadApps()
+        apps.firstOrNull { it.pkg == app.pkg }?.let { return launchApp(it) }
+        toast("${app.name} has no screen that can be opened")
+        repaintDock()
+    }
+
+    private fun leaveMarketApp() {
+        go(Page.MARKET)
+        showMarket()
+        marketTiles.entries.firstOrNull { it.value.pkg == chosenApp }?.let { focus(it.key) }
+    }
+
+    /** The catalog, an icon or the progress is new. */
+    private fun marketChanged() {
+        if (isDestroyed) return
+        if (page == Page.MARKET_APP) {
+            // It may have been taken out of the catalog.
+            if (store.market.all?.any { it.pkg == chosenApp } == true) renderChoice() else leaveMarketApp()
+        } else if (page == Page.MARKET) {
+            val focused = hover != null
+            render()
+            if (focused && hover == null) focus(tiles().firstOrNull())
+            if (store.market.onPage.any { it.icon != null && store.needsIcon(it) }) store.icons(store.market.onPage)
+        }
+    }
+
+    private fun marketInstalled(app: MarketApp) {
+        loadApps()
+        // The catalog knows it for apps whose manifest does not say so.
+        apps.firstOrNull { it.pkg == app.pkg }?.let { if (app.vr && !vrChoices.contains(it.pkg)) setOpensInVr(it, true) }
+        if (page == Page.LIBRARY || page == Page.VR_APPS) render()
     }
 
     private fun openMedia(item: MediaItem) {
@@ -1672,7 +1751,7 @@ class MainActivity : Activity(), SensorEventListener {
         val sound = settings.getBoolean("sound", true)
         val open = viewing
         val tiles = listOf(
-            dockTile(0, "Apps", R.drawable.ic_apps, page == Page.LIBRARY || page == Page.VR_OPEN || page == Page.GALLERY || appOpen) { open(Page.LIBRARY) },
+            dockTile(0, "Apps", R.drawable.ic_apps, page == Page.LIBRARY || page == Page.VR_OPEN || page == Page.GALLERY || page == Page.MARKET || page == Page.MARKET_APP || appOpen) { open(Page.LIBRARY) },
             if (theatre.open) dockTile(1, "Leave", R.drawable.ic_theatre, true) { browser?.back() }
             else dockTile(1, "Browser", R.drawable.ic_browser, page == Page.BROWSER) { open(Page.BROWSER) },
             // Most players show their buttons or pause by this. Gaze alone does not press the cinema screen.
@@ -1777,6 +1856,8 @@ class MainActivity : Activity(), SensorEventListener {
             }
             Page.QUICK -> quickSpec()
             Page.GALLERY -> gallerySpec()
+            Page.MARKET -> marketSpec()
+            Page.MARKET_APP -> marketAppSpec()
             Page.FORMAT -> formatSpec()
             Page.LAYOUTS -> layoutsSpec()
             Page.LAYOUT -> chosen?.let { layoutSpec(it) }
@@ -2047,6 +2128,7 @@ class MainActivity : Activity(), SensorEventListener {
             Page.LAYOUTS -> layoutPage to pageCount(layouts.all.size, ROWS_PER_PAGE)
             Page.LIBRARY -> library.page to library.pages
             Page.GALLERY -> gallery.page to gallery.pages
+            Page.MARKET -> store.market.page to store.market.pages
             else -> appPage to pageCount(apps.size)
         }
         val to = at + by
@@ -2058,6 +2140,7 @@ class MainActivity : Activity(), SensorEventListener {
             Page.LAYOUTS -> { layoutPage = to; render() }
             Page.LIBRARY -> { library.turn(by); render() }
             Page.GALLERY -> { gallery.turn(by); showGallery() }
+            Page.MARKET -> { store.market.turn(by); showMarket() }
             else -> { appPage = to; render() }
         }
         tiles().firstOrNull { it.label == arrow }?.let { focus(it) } // stay on the arrow to keep turning
@@ -2105,6 +2188,7 @@ class MainActivity : Activity(), SensorEventListener {
         renderer.window = windowSpec?.let { painter.window(it, hover) { tile ->
             appIcons[tile]?.invoke() ?: fileTiles[tile]?.let { file -> previews[file] }
                 ?: mediaTiles[tile]?.let { item -> mediaLibrary.thumbnail(item) }?.let { image -> BitmapDrawable(resources, image) }
+                ?: marketTiles[tile]?.let { app -> store.icon(app) }?.let { image -> BitmapDrawable(resources, image) }
         } }
     }
 
@@ -2148,10 +2232,12 @@ class MainActivity : Activity(), SensorEventListener {
         repaintKeyboard()
     }
 
-    /** Opens the keyboard for the search field of the app grid. */
+    /** Opens the keyboard for the search field of the app grid or the marketplace. */
     private fun openSearch() {
-        fun showResults() { windowSpec = library(); repaintWindow() }
-        val typing = Keyboard({ library.type(it); showResults() }, { library.delete(); showResults() }, ::closeSearch, ::closeSearch, ::keysChanged)
+        val market = page == Page.MARKET
+        fun showResults() { windowSpec = if (market) marketSpec() else library(); repaintWindow() }
+        val typing = Keyboard({ if (market) store.market.type(it) else library.type(it); showResults() },
+            { if (market) store.market.delete() else library.delete(); showResults() }, ::closeSearch, ::closeSearch, ::keysChanged)
         keyboard = typing
         shownKeys = typing.keys
         if (hover != null && popup == null) hover = shownKeys.first { it.label == "g" } // the middle; a popup keeps the highlight
@@ -2163,7 +2249,10 @@ class MainActivity : Activity(), SensorEventListener {
         val highlighted = hover in shownKeys
         keyboard = null
         shownKeys = emptyList()
-        if (library.query.isEmpty()) library.show(library.filter)
+        if (page == Page.MARKET) {
+            if (store.market.query.isEmpty()) store.market.show(store.market.filter)
+            store.icons(store.market.onPage)
+        } else if (library.query.isEmpty()) library.show(library.filter)
         render()
         if (highlighted) focus(tiles().firstOrNull())
     }
@@ -2782,6 +2871,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun ordered() = opened.map { it.at }
 
     private fun launchApp(app: App) {
+        if (app === marketApp) { library.opened(app); return openMarket() }
         if (app === photosApp || app === videosApp) { library.opened(app); return openGallery(app === videosApp) }
         if (opensInVr(app)) {
             opening = app
@@ -3060,8 +3150,9 @@ class MainActivity : Activity(), SensorEventListener {
         if (Sticks.recenters(token) && !prefs.contains(token)) return recenter()
         if (token == DualSense.token(DualSense.Button.SQUARE) && !prefs.contains(token)) {
             if (appOpen) toggleKeyboard()
-            else if (page == Page.LIBRARY && setup == null && popup == null) {
-                if (keyboard != null) closeSearch() else { library.startSearch(); openSearch() }
+            else if ((page == Page.LIBRARY || page == Page.MARKET) && setup == null && popup == null) {
+                if (keyboard != null) closeSearch()
+                else { if (page == Page.MARKET) store.market.startSearch() else library.startSearch(); openSearch() }
             }
             return
         }
@@ -3159,6 +3250,8 @@ class MainActivity : Activity(), SensorEventListener {
         Page.VR_OPEN -> go(Page.LIBRARY)
         Page.QUICK -> if (viewing != null) go(Page.MEDIA) else home()
         Page.GALLERY -> if (gallery.back()) showGallery() else open(Page.LIBRARY)
+        Page.MARKET -> if (keyboard != null) closeSearch() else if (store.market.back()) showMarket() else open(Page.LIBRARY)
+        Page.MARKET_APP -> leaveMarketApp()
         Page.MEDIA -> leaveMedia()
         Page.FORMAT -> go(Page.MEDIA)
         Page.PCVR -> if (pcFocus.playing) pressPcTile() else home()
@@ -3231,6 +3324,7 @@ class MainActivity : Activity(), SensorEventListener {
                     lines.forEachLine { line ->
                         later {
                             if (line.startsWith("B ")) press(line.substring(2))
+                            else if (line.startsWith("I ")) { if (storeUsed) store.finished(line.substring(2)) }
                             // Those two end in press() as well, where your own Home button is known.
                             else if (!line.startsWith("R ") && !line.startsWith("G ") && handOver() && pc.session.hands.line(line)) {}
                             else if (line.startsWith("S ")) { toast(line.substring(2)); repaintDock() }
@@ -3269,6 +3363,7 @@ class MainActivity : Activity(), SensorEventListener {
                 if (wasConnected) later { render(); watchPopups() }
                 later {
                     if (wasConnected) pc.session.hands.clear()
+                    if (wasConnected && storeUsed) store.helperGone()
                     making?.release("")
                     if (mine == generation) controllers = null
                     sliders.forEach { it.release() }
@@ -3308,6 +3403,7 @@ class MainActivity : Activity(), SensorEventListener {
         readDisplay()
         if (page == Page.BROWSER) browser?.resume()
         if (page == Page.QUICK) { readVolume(); music.start() }
+        if (page == Page.MARKET || page == Page.MARKET_APP) store.open()
         if (!running) { running = true; lastFrame = 0L; nextFrame() }
         updateOverlay()
         render()
@@ -3388,6 +3484,7 @@ class MainActivity : Activity(), SensorEventListener {
         pc.close()
         if (current === this) current = null
         mediaLibrary.close()
+        if (storeUsed) store.close()
         homeScene.close()
         ambient?.release()
         ambient = null
